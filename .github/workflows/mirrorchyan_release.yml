@@ -1,0 +1,47 @@
+name: mirrorchyan_release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        default: ''
+        required: false
+  release:
+    types: [published]
+
+jobs:
+  mirrorchyan:
+    if: ${{ github.repository_owner == 'Tenkinoko-Hen' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: win
+            arch: x64
+            filename: 'PRTS-Stronghold-Full-*-Win64.exe'
+          - os: win
+            arch: ''
+            filename: 'PRTS-Stronghold-Lite-*-Win64.exe'
+          - os: android
+            arch: arm64
+            filename: 'PRTS-Stronghold-[0-9]*-Android.apk'
+          - os: android
+            arch: ''
+            filename: 'PRTS-Stronghold-Lite-*-Android.apk'
+
+    steps:
+      - uses: MirrorChyan/uploading-action@v1
+        with:
+          filetype: latest-release
+          filename: ${{ matrix.filename }}
+          mirrorchyan_rid: prts-stronghold
+          tag: ${{ inputs.tag }}
+
+          os: ${{ matrix.os }}
+          arch: ${{ matrix.arch }}
+
+          owner: Tenkinoko-Hen
+          repo: prts-stronghold
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          upload_token: ${{ secrets.MirrorChyanUploadToken }}

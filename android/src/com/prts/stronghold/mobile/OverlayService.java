@@ -13,9 +13,12 @@ import android.content.pm.ServiceInfo;
 import android.content.res.Configuration;
 import android.graphics.PixelFormat;
 import android.graphics.Point;
+import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
+import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -23,6 +26,8 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.TextUtils;
+import android.view.Display;
+import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
@@ -269,6 +274,19 @@ public class OverlayService extends Service {
     private static BattleCaptureState.TelemetrySnapshot liveTelemetry = null;
 
     private WindowManager manager;
+    private DisplayManager displayManager;
+    private boolean displayListenerRegistered = false;
+    private String lastRibbonLayoutKey = "";
+    private String lastRibbonChipsKey = "";
+    private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int displayId) {}
+        @Override public void onDisplayRemoved(int displayId) {}
+        @Override public void onDisplayChanged(int displayId) {
+            if (displayId == Display.DEFAULT_DISPLAY) {
+                mainHandler().post(() -> handleDisplayMetricsChanged());
+            }
+        }
+    };
 
     // Layer 1: 极顶边居中原生丝带 + [左标:自动 ▾] 下拉菜单 + [收球] 最小化按钮
     private LinearLayout ribbonView;
@@ -301,17 +319,21 @@ public class OverlayService extends Service {
         if (button instanceof TextView) {
             ((TextView) button).setIncludeFontPadding(false);
         }
+        button.setClickable(true);
         button.setOnTouchListener((v, event) -> {
             int actionMasked = event.getActionMasked();
             if (actionMasked == MotionEvent.ACTION_DOWN) {
                 ribbonButtonDown = true;
+                v.setAlpha(0.72f);
                 cancelOutsideDismiss();
             } else if (actionMasked == MotionEvent.ACTION_UP || actionMasked == MotionEvent.ACTION_CANCEL) {
                 ribbonButtonDown = false;
+                v.setAlpha(1f);
             }
             return false;
         });
         button.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
             cancelOutsideDismiss();
             action.run();
         });
@@ -358,6 +380,12 @@ public class OverlayService extends Service {
     private final Runnable telemetryWatchdogTask = new Runnable() {
         @Override public void run() {
             if (!shouldShowFloatingChrome()) return;
+            int prevW = fullScreenWidth, prevH = fullScreenHeight;
+            boolean wasLandscape = isLandscapeScreen();
+            measureScreen();
+            if (fullScreenWidth != prevW || fullScreenHeight != prevH) {
+                applyMeasuredOrientationChange(wasLandscape);
+            }
             if (BattleCaptureState.getStateVersion() != lastSyncedCaptureVersion || liveTelemetry == null
                     || liveTelemetry.vpnRunning != BattleCaptureState.isRunning()) {
                 applyTelemetrySnapshotOnMain(BattleCaptureState.buildTelemetrySnapshot());
@@ -386,10 +414,12 @@ public class OverlayService extends Service {
     private void syncChromeVisibility() {
         mainHandler().removeCallbacks(telemetryWatchdogTask);
         if (shouldShowFloatingChrome()) {
+            measureScreen();
             if (!expanded) attachCollapsedHudViews();
             mainHandler().post(telemetryWatchdogTask);
         } else {
             ribbonButtonDown = false;
+            lastRibbonLayoutKey = "";
             cancelOutsideDismiss();
             dismissLeftModeMenu();
             setPanelFocusable(false);
@@ -1016,6 +1046,11 @@ public class OverlayService extends Service {
         return shape;
     }
 
+    /** 视觉保持 22dp 精致胶囊，触控热区撑满整个 30dp 顶栏高度，消除窄栏点击漏触。 */
+    private Drawable ribbonPillBackground(int color, int radiusDp, int strokeColor) {
+        return new InsetDrawable(background(color, radiusDp, strokeColor), 0, dp(4), 0, dp(4));
+    }
+
     private GradientDrawable bottomRoundedBackground(int color, int radiusDp, int strokeColor) {
         float r = dp(radiusDp);
         GradientDrawable shape = new GradientDrawable();
@@ -1076,6 +1111,13 @@ public class OverlayService extends Service {
         active = this;
         EnemyPortraitAtlas.preloadAsync(this);
         manager = (WindowManager) getSystemService(WINDOW_SERVICE);
+        displayManager = (DisplayManager) getSystemService(DISPLAY_SERVICE);
+        if (displayManager != null && !displayListenerRegistered) {
+            try {
+                displayManager.registerDisplayListener(displayListener, mainHandler());
+                displayListenerRegistered = true;
+            } catch (RuntimeException ignored) {}
+        }
         ensureHudPrefsLoaded(this);
     }
 
@@ -1153,26 +1195,46 @@ public class OverlayService extends Service {
         else startForeground(1, notification);
     }
 
+    @SuppressWarnings("deprecation")
     private void measureScreen() {
-        if (Build.VERSION.SDK_INT >= 30) {
-            android.view.WindowMetrics metrics = manager.getCurrentWindowMetrics();
-            fullScreenWidth = metrics.getBounds().width();
-            fullScreenHeight = metrics.getBounds().height();
-            android.graphics.Insets cutout = metrics.getWindowInsets().getInsetsIgnoringVisibility(WindowInsets.Type.displayCutout());
-            android.graphics.Insets sysBars = metrics.getWindowInsets().getInsetsIgnoringVisibility(WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout());
-            cutoutInsetLeft = cutout.left;
-            cutoutInsetRight = cutout.right;
-            statusBarInsetTop = Math.max(0, sysBars.top);
-        } else {
-            Point size = new Point();
-            manager.getDefaultDisplay().getRealSize(size);
-            fullScreenWidth = size.x;
-            fullScreenHeight = size.y;
-            cutoutInsetLeft = 0;
-            cutoutInsetRight = 0;
-            int resId = getResources().getIdentifier("status_bar_height", "dimen", "android");
-            statusBarInsetTop = resId > 0 ? getResources().getDimensionPixelSize(resId) : dp(28);
+        Display display = displayManager != null ? displayManager.getDisplay(Display.DEFAULT_DISPLAY) : null;
+        if (display == null && manager != null) {
+            try { display = manager.getDefaultDisplay(); } catch (RuntimeException ignored) {}
         }
+        int measuredW = 0, measuredH = 0;
+        int cutLeft = 0, cutRight = 0, cutTop = 0;
+        if (display != null) {
+            Point real = new Point();
+            display.getRealSize(real);
+            measuredW = real.x;
+            measuredH = real.y;
+            if (Build.VERSION.SDK_INT >= 29) {
+                try {
+                    DisplayCutout cutout = display.getCutout();
+                    if (cutout != null) {
+                        cutLeft = Math.max(0, cutout.getSafeInsetLeft());
+                        cutRight = Math.max(0, cutout.getSafeInsetRight());
+                        cutTop = Math.max(0, cutout.getSafeInsetTop());
+                    }
+                } catch (RuntimeException ignored) {}
+            }
+        }
+        if ((measuredW <= 0 || measuredH <= 0) && Build.VERSION.SDK_INT >= 30 && manager != null) {
+            android.view.WindowMetrics metrics = manager.getCurrentWindowMetrics();
+            measuredW = metrics.getBounds().width();
+            measuredH = metrics.getBounds().height();
+            android.graphics.Insets cutout = metrics.getWindowInsets().getInsetsIgnoringVisibility(WindowInsets.Type.displayCutout());
+            cutLeft = Math.max(0, cutout.left);
+            cutRight = Math.max(0, cutout.right);
+            cutTop = Math.max(0, cutout.top);
+        }
+        fullScreenWidth = Math.max(dp(240), measuredW);
+        fullScreenHeight = Math.max(dp(200), measuredH);
+        cutoutInsetLeft = cutLeft;
+        cutoutInsetRight = cutRight;
+        int resId = getResources().getIdentifier("status_bar_height", "dimen", "android");
+        int resStatusBar = resId > 0 ? getResources().getDimensionPixelSize(resId) : dp(28);
+        statusBarInsetTop = Math.max(cutTop, resStatusBar);
         screenInsetLeft = cutoutInsetLeft;
         usableWidth = Math.max(dp(240), fullScreenWidth - cutoutInsetLeft - cutoutInsetRight);
         usableHeight = Math.max(dp(200), isLandscapeScreen() ? fullScreenHeight : Math.max(dp(200), fullScreenHeight - statusBarInsetTop));
@@ -1214,14 +1276,30 @@ public class OverlayService extends Service {
     // ===== Layer 1: 极顶边居中原生丝带 + [左标:自动 ▾] 五项直选下拉 + [收球] =====
 
     private void createRibbon() {
-        final int itemH = dp(22);
+        final int itemH = dp(30);
         ribbonView = new LinearLayout(this);
         ribbonView.setOrientation(LinearLayout.HORIZONTAL);
         ribbonView.setGravity(Gravity.CENTER_VERTICAL);
-        ribbonView.setPadding(dp(6), dp(3), dp(6), dp(3));
+        ribbonView.setPadding(dp(6), 0, dp(6), 0);
         ribbonView.setElevation(dp(6));
+        ribbonView.setClickable(true);
+        ribbonView.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+            cancelOutsideDismiss();
+            toggleDrawer();
+        });
+        if (Build.VERSION.SDK_INT >= 29) {
+            ribbonView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> {
+                int w = r - l, h = b - t;
+                if (w > 0 && h > 0) {
+                    try {
+                        v.setSystemGestureExclusionRects(Collections.singletonList(new Rect(0, 0, w, h)));
+                    } catch (RuntimeException ignored) {}
+                }
+            });
+        }
 
-        // 1. [PRTS] / [LITE] 品牌胶囊（严格水平+垂直居中）
+        // 1. [PRTS] / [LITE] 品牌胶囊（30dp 满高触控热区 + 22dp 视觉胶囊严格居中）
         ribbonBrandView = new TextView(this);
         ribbonBrandView.setText(isLiteTelemetryMode() ? "LITE" : "PRTS");
         ribbonBrandView.setTextSize(9.5f);
@@ -1321,7 +1399,7 @@ public class OverlayService extends Service {
         minLp.leftMargin = dp(4);
         ribbonView.addView(ribbonMinimizeBtn, minLp);
 
-        ribbonParams = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, false, true);
+        ribbonParams = params(WindowManager.LayoutParams.WRAP_CONTENT, dp(30), false, true);
         applyRibbonDockLayoutParams();
 
         // 穿透解锁小钮（保留 enterStrip(true) 兼容路径）
@@ -1342,9 +1420,12 @@ public class OverlayService extends Service {
         String dock = currentDock();
         boolean landscape = isLandscapeScreen();
         ribbonParams.width = WindowManager.LayoutParams.WRAP_CONTENT;
-        ribbonParams.height = WindowManager.LayoutParams.WRAP_CONTENT;
-        ribbonParams.y = landscape ? dp(4) : (statusBarInsetTop + dp(4));
-        applyFullscreenCutoutMode(ribbonParams);
+        ribbonParams.height = dp(30);
+        // 不设 FLAG_LAYOUT_IN_SCREEN / setFitInsetsTypes(0)：由系统自动避让状态栏与灵动岛，杜绝顶部状态栏抢占触控
+        ribbonParams.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+            | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            | (stripLocked ? WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE : 0);
+        ribbonParams.y = landscape ? dp(6) : dp(4);
         if (!landscape) {
             ribbonParams.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
             ribbonParams.x = 0;
@@ -1358,6 +1439,17 @@ public class OverlayService extends Service {
             ribbonParams.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
             ribbonParams.x = 0;
         }
+    }
+
+    private void updateRibbonLayoutIfChanged() {
+        if (ribbonView == null || ribbonParams == null || !ribbonView.isAttachedToWindow()) return;
+        String key = ribbonParams.width + "|" + ribbonParams.height + "|" + ribbonParams.x + "|" + ribbonParams.y
+            + "|" + ribbonParams.gravity + "|" + ribbonParams.flags + "|" + Float.floatToIntBits(ribbonParams.alpha);
+        if (key.equals(lastRibbonLayoutKey)) return;
+        lastRibbonLayoutKey = key;
+        try {
+            manager.updateViewLayout(ribbonView, ribbonParams);
+        } catch (RuntimeException ignored) {}
     }
 
     private void updateRibbonPositionAndTheme() {
@@ -1444,21 +1536,20 @@ public class OverlayService extends Service {
                 | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
             PixelFormat.TRANSLUCENT
         );
-        leftMenuParams.y = (isLandscapeScreen() ? 0 : statusBarInsetTop) + dp(34);
-        applyFullscreenCutoutMode(leftMenuParams);
+        leftMenuParams.y = dp(36);
 
         String dock = currentDock();
         int[] btnLoc = new int[2];
         ribbonLeftModeBtn.getLocationOnScreen(btnLoc);
         if ("right".equals(dock)) {
             leftMenuParams.gravity = Gravity.TOP | Gravity.RIGHT;
-            int btnRight = btnLoc[0] > 0 ? (btnLoc[0] + ribbonLeftModeBtn.getWidth()) : fullScreenWidth;
-            int rightMargin = Math.max(dp(6), Math.min(fullScreenWidth - menuW - dp(6), fullScreenWidth - btnRight));
+            int btnRight = btnLoc[0] > 0 ? (btnLoc[0] - screenInsetLeft + ribbonLeftModeBtn.getWidth()) : usableWidth;
+            int rightMargin = Math.max(dp(6), Math.min(usableWidth - menuW - dp(6), usableWidth - btnRight));
             leftMenuParams.x = Math.max(dp(6), rightMargin);
         } else {
             leftMenuParams.gravity = Gravity.TOP | Gravity.LEFT;
-            int rawX = btnLoc[0] > 0 ? btnLoc[0] : Math.max(dp(8), (fullScreenWidth - menuW) / 2);
-            leftMenuParams.x = Math.max(dp(6), Math.min(rawX, Math.max(dp(6), fullScreenWidth - menuW - dp(6))));
+            int rawX = btnLoc[0] > 0 ? (btnLoc[0] - screenInsetLeft) : Math.max(dp(8), (usableWidth - menuW) / 2);
+            leftMenuParams.x = Math.max(dp(6), Math.min(rawX, Math.max(dp(6), usableWidth - menuW - dp(6))));
         }
 
         try {
@@ -1528,15 +1619,15 @@ public class OverlayService extends Service {
 
         ribbonBrandView.setText(liteMode ? "LITE" : "PRTS");
         ribbonBrandView.setTextColor(pal.accentFg);
-        ribbonBrandView.setBackground(background(pal.accent, 3, pal.accent));
+        ribbonBrandView.setBackground(ribbonPillBackground(pal.accent, 3, pal.accent));
 
-        ribbonRoundBox.setBackground(background(pal.trackBg, 4, pal.line));
+        ribbonRoundBox.setBackground(ribbonPillBackground(pal.trackBg, 4, pal.line));
 
         String roundBadge;
         if (!vpnRunning) {
             roundBadge = "未抓包·开启";
             ribbonRoundText.setTextColor(0xffffd278);
-            ribbonRoundBox.setBackground(background(0xff582811, 4, 0xffffb54b));
+            ribbonRoundBox.setBackground(ribbonPillBackground(0xff582811, 4, 0xffffb54b));
         } else if (activeRound <= 0) {
             roundBadge = "待开局";
             ribbonRoundText.setTextColor(pal.sec);
@@ -1566,35 +1657,39 @@ public class OverlayService extends Service {
         ribbonCompTitle.setTextColor(pal.text);
         ribbonCompTitle.setMaxWidth(!landscape ? dp(86) : (usableWidth >= dp(720) ? dp(112) : dp(72)));
 
-        // 宽屏横屏下展示最多 2 枚本回合重点拿牌芯片，绝不挤占核心按钮
-        ribbonOpChips.removeAllViews();
+        // 宽屏横屏下展示最多 2 枚本回合重点拿牌芯片，内容未变时不重建视图避免打断触控
         boolean showChips = landscape && !liteMode && hasComp && usableWidth >= dp(760)
             && !pendingGrabHint.isEmpty() && !pendingGrabHint.contains("已齐");
-        if (showChips) {
-            String[] parts = pendingGrabHint.split("[·,，、/]+");
-            int added = 0;
-            for (String rawPart : parts) {
-                String name = rawPart == null ? "" : rawPart.trim();
-                if (name.isEmpty()) continue;
-                TextView chip = new TextView(this);
-                chip.setText(name.length() > 5 ? name.substring(0, 5) : name);
-                chip.setTextSize(9f);
-                chip.setTypeface(prtsSans(true));
-                chip.setGravity(Gravity.CENTER);
-                chip.setIncludeFontPadding(false);
-                chip.setSingleLine(true);
-                chip.setTextColor(added == 0 ? pal.accent : pal.textSec);
-                chip.setPadding(dp(4), dp(2), dp(4), dp(2));
-                chip.setBackground(background(pal.cardBg, 3, added == 0 ? withAlpha(pal.accent, 0xa8) : pal.line));
-                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, -2);
-                if (added > 0) clp.leftMargin = dp(3);
-                ribbonOpChips.addView(chip, clp);
-                added++;
-                if (added >= 2) break;
+        String chipsKey = showChips ? (pal.accent + "|" + pendingGrabHint) : "NONE";
+        if (!chipsKey.equals(lastRibbonChipsKey)) {
+            lastRibbonChipsKey = chipsKey;
+            ribbonOpChips.removeAllViews();
+            if (showChips) {
+                String[] parts = pendingGrabHint.split("[·,，、/]+");
+                int added = 0;
+                for (String rawPart : parts) {
+                    String name = rawPart == null ? "" : rawPart.trim();
+                    if (name.isEmpty()) continue;
+                    TextView chip = new TextView(this);
+                    chip.setText(name.length() > 5 ? name.substring(0, 5) : name);
+                    chip.setTextSize(9f);
+                    chip.setTypeface(prtsSans(true));
+                    chip.setGravity(Gravity.CENTER);
+                    chip.setIncludeFontPadding(false);
+                    chip.setSingleLine(true);
+                    chip.setTextColor(added == 0 ? pal.accent : pal.textSec);
+                    chip.setPadding(dp(4), dp(2), dp(4), dp(2));
+                    chip.setBackground(background(pal.cardBg, 3, added == 0 ? withAlpha(pal.accent, 0xa8) : pal.line));
+                    LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, -2);
+                    if (added > 0) clp.leftMargin = dp(3);
+                    ribbonOpChips.addView(chip, clp);
+                    added++;
+                    if (added >= 2) break;
+                }
+                ribbonOpChips.setVisibility(added > 0 ? View.VISIBLE : View.GONE);
+            } else {
+                ribbonOpChips.setVisibility(View.GONE);
             }
-            ribbonOpChips.setVisibility(added > 0 ? View.VISIBLE : View.GONE);
-        } else {
-            ribbonOpChips.setVisibility(View.GONE);
         }
 
         String curLeftMode = currentLeftMode();
@@ -1602,37 +1697,37 @@ public class OverlayService extends Service {
         ribbonLeftModeBtn.setVisibility((stripLocked || !landscape) ? View.GONE : View.VISIBLE);
         if (leftMenuOpen) {
             ribbonLeftModeBtn.setTextColor(pal.accent);
-            ribbonLeftModeBtn.setBackground(background(withAlpha(pal.accent, 0x33), 4, pal.accent));
+            ribbonLeftModeBtn.setBackground(ribbonPillBackground(withAlpha(pal.accent, 0x33), 4, pal.accent));
         } else if (!"off".equals(curLeftMode)) {
             ribbonLeftModeBtn.setTextColor(pal.sec);
-            ribbonLeftModeBtn.setBackground(background(pal.trackBg, 4, withAlpha(pal.sec, 0xa6)));
+            ribbonLeftModeBtn.setBackground(ribbonPillBackground(pal.trackBg, 4, withAlpha(pal.sec, 0xa6)));
         } else {
             ribbonLeftModeBtn.setTextColor(pal.muted);
-            ribbonLeftModeBtn.setBackground(background(pal.trackBg, 4, pal.line));
+            ribbonLeftModeBtn.setBackground(ribbonPillBackground(pal.trackBg, 4, pal.line));
         }
 
         ribbonExpandBtn.setVisibility(stripLocked ? View.GONE : View.VISIBLE);
         if (expanded) {
             ribbonExpandBtn.setText("收起面板 ▴");
             ribbonExpandBtn.setTextColor(pal.accentFg);
-            ribbonExpandBtn.setBackground(background(pal.accent, 4, pal.accent));
+            ribbonExpandBtn.setBackground(ribbonPillBackground(pal.accent, 4, pal.accent));
         } else {
             ribbonExpandBtn.setText(liteMode ? "战报/详情 ▾" : "阵容/换阵 ▾");
             ribbonExpandBtn.setTextColor(pal.accent);
-            ribbonExpandBtn.setBackground(background(withAlpha(pal.accent, 0x2e), 4, withAlpha(pal.accent, 0xb8)));
+            ribbonExpandBtn.setBackground(ribbonPillBackground(withAlpha(pal.accent, 0x2e), 4, withAlpha(pal.accent, 0xb8)));
         }
 
         if (ribbonMinimizeBtn != null) {
             ribbonMinimizeBtn.setVisibility(stripLocked ? View.GONE : View.VISIBLE);
             ribbonMinimizeBtn.setTextColor(pal.textSec);
-            ribbonMinimizeBtn.setBackground(background(pal.trackBg, 4, pal.line));
+            ribbonMinimizeBtn.setBackground(ribbonPillBackground(pal.trackBg, 4, pal.line));
         }
 
         if (unlockChip != null) {
             unlockChip.setTextColor(pal.accent);
             unlockChip.setBackground(background(pal.solidBg, 4, pal.accent));
         }
-        if (ribbonView.isAttachedToWindow()) manager.updateViewLayout(ribbonView, ribbonParams);
+        updateRibbonLayoutIfChanged();
     }
 
     // ===== Layer 2: 左侧 4 队友阶段自适应纯穿透原生伴生条 =====
@@ -2414,6 +2509,7 @@ public class OverlayService extends Service {
         try {
             if (ballMode) {
                 dismissLeftModeMenu();
+                lastRibbonLayoutKey = "";
                 if (ribbonView != null && ribbonView.isAttachedToWindow()) manager.removeView(ribbonView);
                 if (edgeHandle != null && edgeHandle.isAttachedToWindow()) manager.removeView(edgeHandle);
                 if (ball != null) {
@@ -2734,13 +2830,10 @@ public class OverlayService extends Service {
         ribbonParams.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
             | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
             | (locked ? WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE : 0);
-        applyFullscreenCutoutMode(ribbonParams);
         ribbonParams.alpha = locked ? 0.72f : 1.0f;
         refreshRibbonContent();
         try {
-            if (ribbonView.isAttachedToWindow()) {
-                manager.updateViewLayout(ribbonView, ribbonParams);
-            }
+            updateRibbonLayoutIfChanged();
             if (shouldShowFloatingChrome() && locked && unlockChip != null) {
                 unlockParams.gravity = Gravity.TOP | Gravity.RIGHT;
                 unlockParams.x = dp(6);
@@ -2850,10 +2943,16 @@ public class OverlayService extends Service {
         });
     }
 
-    @Override public void onConfigurationChanged(Configuration configuration) {
-        super.onConfigurationChanged(configuration);
+    private void handleDisplayMetricsChanged() {
+        if (!hudInitialized) return;
+        int prevW = fullScreenWidth, prevH = fullScreenHeight;
         boolean wasLandscape = isLandscapeScreen();
         measureScreen();
+        if (fullScreenWidth == prevW && fullScreenHeight == prevH) return;
+        applyMeasuredOrientationChange(wasLandscape);
+    }
+
+    private void applyMeasuredOrientationChange(boolean wasLandscape) {
         boolean nowLandscape = isLandscapeScreen();
         if (wasLandscape != nowLandscape) {
             if (!nowLandscape) {
@@ -2884,12 +2983,19 @@ public class OverlayService extends Service {
                 attachCollapsedHudViews();
             } else if (ribbonView != null && ribbonView.isAttachedToWindow()) {
                 refreshRibbonContent();
-                manager.updateViewLayout(ribbonView, ribbonParams);
+                updateRibbonLayoutIfChanged();
                 refreshLeftCompanion();
                 refreshShopOverlay();
             }
             updateForegroundNotification();
         } catch (RuntimeException error) { fail(); }
+    }
+
+    @Override public void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        boolean wasLandscape = isLandscapeScreen();
+        measureScreen();
+        applyMeasuredOrientationChange(wasLandscape);
     }
 
     private void fail() {
@@ -2899,6 +3005,12 @@ public class OverlayService extends Service {
     }
 
     private void dispose() {
+        if (displayManager != null && displayListenerRegistered) {
+            try { displayManager.unregisterDisplayListener(displayListener); } catch (RuntimeException ignored) {}
+            displayListenerRegistered = false;
+        }
+        lastRibbonLayoutKey = "";
+        lastRibbonChipsKey = "";
         if (hostOnly) { stopForeground(STOP_FOREGROUND_REMOVE); return; }
         mainHandler().removeCallbacks(telemetryWatchdogTask);
         cancelOutsideDismiss();

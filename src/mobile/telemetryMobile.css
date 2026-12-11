@@ -276,6 +276,22 @@
   background: rgba(255, 77, 79, 0.09);
   border-color: rgba(255, 77, 79, 0.58);
 }
+.mlite-seat-card.is-elim {
+  opacity: 0.62;
+  filter: saturate(0.45);
+  border-color: rgba(148, 163, 184, 0.32);
+}
+.mlite-elim-badge {
+  padding: 0 4px;
+  border-radius: 2px;
+  border: 1px solid rgba(248, 113, 113, 0.55);
+  background: rgba(127, 29, 29, 0.45);
+  color: #fecaca;
+  font-size: 9.5px;
+  font-weight: 800;
+  line-height: 1.4;
+  white-space: nowrap;
+}
 
 .mlite-seat-top {
   display: flex;
@@ -491,23 +507,63 @@
 .mlite-boss-rows {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
 }
 .mlite-boss-row {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+  padding: 2.5px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
   font-size: 10.5px;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
+.mlite-boss-row:last-child {
+  border-bottom: 0;
+}
+.mlite-boss-rank {
+  min-width: 20px;
+  flex-shrink: 0;
+}
 .mlite-boss-name {
-  flex: 1;
-  min-width: 0;
+  flex: 0 1 136px;
+  min-width: 68px;
   color: #e2e8f0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+@media (min-width: 640px) {
+  .mlite-boss-name {
+    flex: 0 1 180px;
+    min-width: 110px;
+  }
+}
+.mlite-boss-bar {
+  flex: 1 1 48px;
+  min-width: 28px;
+  height: 6px;
+  background: rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 1px;
+  overflow: hidden;
+}
+.mlite-boss-bar > i {
+  display: block;
+  height: 100%;
+  background: #38bdf8;
+}
+.mlite-boss-bar > i.is-top {
+  background: #f59e0b;
+}
+.mlite-boss-bar > i.is-self {
+  background: #ffe600;
+}
+.mlite-boss-dmg {
+  color: #ffffff;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .mlite-boss-name.is-self {
   color: #67e8f9;
@@ -518,8 +574,10 @@
 }
 .mlite-boss-share {
   color: #94a3b8;
-  min-width: 42px;
+  min-width: 34px;
   text-align: right;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .mlite-link-btn {
   min-height: 28px;
@@ -1778,4 +1836,64 @@ html[data-theme] .mlite-seat-card.is-prep-solo,
   border: 1px solid var(--border-hairline, #263244);
   background: var(--rp-track-bg, #080b12);
   color: var(--d-muted, #9eb0c7);
+}
+
+/* Telemetry Lite 悬浮抽屉系统菜单 HUD 伴生条与丝带控件组（与完整版保持同源工业终端语义变量） */
+.mlite-root .m-ov-sysmenu-hud-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-top: 2px;
+}
+
+.mlite-root .m-ov-comp-ctrl-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--ov-muted, var(--d-muted, #9eb0c7));
+}
+
+.mlite-root .m-ov-comp-ctrl-group > span:first-child {
+  min-width: 52px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ov-muted, var(--d-muted, #9eb0c7));
+  white-space: nowrap;
+}
+
+.mlite-root .m-ov-comp-ctrl-group button {
+  min-height: 24px;
+  padding: 2px 8px;
+  border-radius: 2px;
+  border: 1px solid var(--ov-line, var(--border-hairline, #2b3b54));
+  background: var(--ov-track, var(--rp-track-bg, #0b1220));
+  color: var(--ov-text, var(--rp-text, #cbd5e1));
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.mlite-root .m-ov-comp-ctrl-group button[aria-pressed="true"] {
+  border-color: var(--ov-accent, var(--rp-accent-2, #22d3ee));
+  background: color-mix(in srgb, var(--ov-accent, var(--rp-accent-2, #22d3ee)) 20%, var(--ov-track, var(--rp-track-bg, #0b1220)));
+  color: var(--ov-accent, var(--rp-accent-2, #22d3ee));
+}
+
+.mlite-root .m-ov-comp-ctrl-group button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.mlite-root .m-ov-cutout-val {
+  min-width: 34px;
+  text-align: center;
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ov-text, var(--rp-text, #f1f5f9));
+  font-variant-numeric: tabular-nums;
 }

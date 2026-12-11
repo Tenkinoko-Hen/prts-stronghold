@@ -635,6 +635,32 @@ html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="lg"] .mlite
   font-size: 11px;
 }
 
+/* 3H-2. 手机端主端方案/攻略与安卓悬浮抽屉（lg · 114%） */
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="lg"] .m-plan-title,
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="lg"] .m-guide-workbar > strong {
+  font-size: 15px;
+}
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="lg"] .m-plan-subrow,
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="lg"] .m-turn-op-pill,
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="lg"] .m-ov-pace-banner,
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="lg"] .m-ov-comp-title {
+  font-size: 13px;
+}
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="lg"] .m-ov-tab,
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="lg"] .m-ov-sec-head,
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="lg"] .m-ov-op-name,
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="lg"] .m-ov-loadout-meta,
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="lg"] .m-ov-board-cell-meta strong,
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="lg"] .m-guide-page .ak-operator-caption strong {
+  font-size: 12px;
+}
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="lg"] .m-ov-bond-chip,
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="lg"] .m-ov-wave-hint,
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="lg"] .m-ov-capture-banner-text,
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="lg"] .m-guide-page .ak-operator-caption small {
+  font-size: 11px;
+}
+
 /* 3I. B 类防截断保护（lg） */
 html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="lg"] .d-round-action {
   max-height: none;
@@ -1234,6 +1260,32 @@ html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="xl"] .mlite
 html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="xl"] .mlite-bond-chip,
 html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="xl"] .mlite-track-row,
 html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="xl"] .mlite-enemy-chip b {
+  font-size: 12px;
+}
+
+/* 4H-2. 手机端主端方案/攻略与安卓悬浮抽屉（xl · 128%） */
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="xl"] .m-plan-title,
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="xl"] .m-guide-workbar > strong {
+  font-size: 16.5px;
+}
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="xl"] .m-plan-subrow,
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="xl"] .m-turn-op-pill,
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="xl"] .m-ov-pace-banner,
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="xl"] .m-ov-comp-title {
+  font-size: 14.5px;
+}
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="xl"] .m-ov-tab,
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="xl"] .m-ov-sec-head,
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="xl"] .m-ov-op-name,
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="xl"] .m-ov-loadout-meta,
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="xl"] .m-ov-board-cell-meta strong,
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="xl"] .m-guide-page .ak-operator-caption strong {
+  font-size: 13px;
+}
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="xl"] .m-ov-bond-chip,
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="xl"] .m-ov-wave-hint,
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="xl"] .m-ov-capture-banner-text,
+html:not(.prts-hud-transparent, .prts-hud-safe-gpu)[data-font-scale="xl"] .m-guide-page .ak-operator-caption small {
   font-size: 12px;
 }
 

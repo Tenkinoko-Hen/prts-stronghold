@@ -118,6 +118,9 @@ public final class LanSyncBridgeTest {
         String[] outHost = new String[1];
         int[] port = LanSyncBridge.parseHostPort("http://192.168.31.9:39527/api", outHost);
         check(port != null && port[0] == 39527 && "192.168.31.9".equals(outHost[0]), "parseHostPort with scheme");
+        check(LanSyncBridge.classifyLanError(new java.net.ConnectException("ECONNREFUSED")).contains("防火墙"), "classify refused");
+        check(LanSyncBridge.classifyLanError(new java.net.NoRouteToHostException("unreachable")).contains("Wi-Fi"), "classify no route");
+        check(LanSyncBridge.classifyLanError(new java.net.SocketTimeoutException("timed out")).contains("超时"), "classify timeout");
         check(LanSyncBridge.parseHostPort("8.8.8.8:39527", outHost) == null, "reject public hostPort");
         check(LanSyncBridge.parseHostPort("192.168.1.1:80", outHost) == null, "reject privileged port");
 

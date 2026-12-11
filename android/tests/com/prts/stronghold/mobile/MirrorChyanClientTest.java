@@ -52,6 +52,21 @@ public final class MirrorChyanClientTest {
                 require(c.stagedFile()!=null&&Arrays.equals(Files.readAllBytes(c.stagedFile().toPath()),new byte[]{65}));
                 require(!c.snapshot().toString().contains("private")&&replies.isEmpty());
             }
+            // 同版本再次 check() 不清空已暂存 APK；重启新实例可从磁盘元数据恢复 staged
+            replies.add(new Reply(url,200,success)); c.execute(false);
+            require(c.stagedFile()!=null && "ready".equals(c.snapshot().getString("status")));
+            MirrorChyanClient restored=new MirrorChyanClient(()->config,new MirrorChyanClient.Secret(){
+                String value="token123"; public String get(){return value;} public void set(String v){value=v;}
+            },u->{calls.add(u);return replies.removeFirst();},dir,"test","1.0.0",url.toString(),false);
+            require(restored.stagedFile()!=null && "ready".equals(restored.snapshot().getString("status")));
+            // P1-3 回归：已有校验完好的本地安装包时，离线/7003检查失败不得覆写 ready 状态
+            replies.add(new Reply(url,403,new JSONObject().put("code",7003).toString()));
+            restored.execute(false);
+            require(restored.stagedFile()!=null && "ready".equals(restored.snapshot().getString("status")));
+            // 校验细化错误分类（超时 / 网络失败 / 存储空间不足）
+            require(MirrorChyanClient.classifyTransportError(new SocketTimeoutException("read timed out")).contains("超时"));
+            require(MirrorChyanClient.classifyTransportError(new UnknownHostException("mirrorchyan.com")).contains("网络连接失败"));
+            require(MirrorChyanClient.classifyTransportError(new IOException("write failed: ENOSPC (No space left on device)")).contains("存储空间不足"));
             for(String name:new String[]{"../x.apk","dir/x.apk","x.exe","..x.apk"}){
                 try{ApkUpdateProvider.resolve(dir,name);throw new AssertionError();}catch(IOException expected){}
             }

@@ -31,6 +31,7 @@ export interface GameOverlayAppProps {
   initialCalibrationPreview?: boolean;
   initialDragging?: boolean;
   initialShopUiVisible?: boolean;
+  initialCompanionUiVisible?: boolean;
   initialShopEnabled?: boolean;
   initialViewport?: { width: number; height: number };
   initialTheme?: OverlayThemeKey;
@@ -39,11 +40,12 @@ export interface GameOverlayAppProps {
 
 type GameOverlayExtendedPush = GameOverlayPayloadPush & {
   companions?: HudCompanionOverlayPayload | null;
-  viewport?: { shopUiVisible?: boolean } | null;
+  viewport?: { shopUiVisible?: boolean; companionUiVisible?: boolean } | null;
 };
 
 type GameOverlayExtendedState = GameOverlayBridgeState & {
   shopUiVisible?: boolean;
+  companionUiVisible?: boolean;
 };
 
 export function buildDemoOverlayPayload(uiScale = 100): GameOverlayRenderPayload {
@@ -159,6 +161,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
   initialCalibrationPreview,
   initialDragging = false,
   initialShopUiVisible = true,
+  initialCompanionUiVisible = true,
   initialShopEnabled = true,
   initialViewport,
   initialTheme,
@@ -179,6 +182,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
   const [companions, setCompanions] = useState<HudCompanionOverlayPayload | null>(() => initialCompanions ?? null);
   const [syncedThemeId, setSyncedThemeId] = useState<string | null>(() => initialCompanions?.themeId ?? null);
   const [shopUiVisible, setShopUiVisible] = useState<boolean>(initialShopUiVisible);
+  const [companionUiVisible, setCompanionUiVisible] = useState<boolean>(initialCompanionUiVisible);
   const [shopEnabled, setShopEnabled] = useState<boolean>(initialShopEnabled);
   const [calibrationPreview, setCalibrationPreview] = useState<boolean>(() =>
     initialCalibrationPreview ?? queryDemo.initialCal,
@@ -283,6 +287,9 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
       if (typeof state.shopUiVisible === 'boolean') {
         setShopUiVisible(state.shopUiVisible);
       }
+      if (typeof state.companionUiVisible === 'boolean') {
+        setCompanionUiVisible(state.companionUiVisible);
+      }
       if (typeof state.prefs?.enabled === 'boolean') {
         setShopEnabled(state.prefs.enabled);
       } else if (typeof state.enabled === 'boolean') {
@@ -334,6 +341,9 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
       if (typeof envelope.viewport?.shopUiVisible === 'boolean') {
         setShopUiVisible(envelope.viewport.shopUiVisible);
       }
+      if (typeof envelope.viewport?.companionUiVisible === 'boolean') {
+        setCompanionUiVisible(envelope.viewport.companionUiVisible);
+      }
       if (typeof envelope.calibrationPreview === 'boolean') {
         setCalibrationPreview(envelope.calibrationPreview);
       }
@@ -365,7 +375,8 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
   const showShopCards = Boolean(calibrationPreview || (shopEnabled && shopUiVisible));
   const activeMarkers = showShopCards && payload?.active ? payload.shopMarkers : [];
   const showCompanions = Boolean(
-    companions
+    (calibrationPreview || companionUiVisible)
+    && companions
     && companions.visible
     && companions.view !== 'off'
     && Array.isArray(companions.rows)
@@ -399,6 +410,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
             {(() => {
               const finiteNonNeg = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, v) : 0);
               const visibleCompanionRows = companions.rows.slice(0, 4);
+              const totalCompanionSlots = visibleCompanionRows.length;
               const maxLeakBarTotal = Math.max(
                 1,
                 ...visibleCompanionRows.map(r => finiteNonNeg(r.roundAssisted ?? r.assisted) + finiteNonNeg(r.roundLeaked ?? r.leaked)),
@@ -409,6 +421,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
                 viewport.width,
                 viewport.height,
                 effectiveUiScale,
+                totalCompanionSlots,
               );
               const shopTier = row.ko
                 ? 0

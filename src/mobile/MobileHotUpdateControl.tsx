@@ -350,7 +350,7 @@ export function MobileHotUpdateControl({
               </div>
             )}
 
-            {mcFallbackHint && !mcDownloading && !mcReady && (
+            {mcFallbackHint && !mc.error && !mcDownloading && !mcReady && (
               <p className="m-mc-fallback">
                 未填写有效 CDK，可先通过浏览器下载，或在下方填入 Mirror酱 CDK 享高速直连
               </p>

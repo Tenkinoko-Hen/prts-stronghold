@@ -261,6 +261,12 @@ final class HotUpdateFiles {
                             crc.update(buffer, 0, n);
                             out.write(buffer, 0, n);
                         }
+                    } catch (IOException io) {
+                        String msg = io.getMessage() == null ? "" : io.getMessage().toLowerCase(Locale.ROOT);
+                        if (msg.contains("enospc") || msg.contains("no space left")) {
+                            throw new IOException("手机存储空间不足，请清理后重试");
+                        }
+                        throw io;
                     }
                     if (size != entry.getSize() || crc.getValue() != entry.getCrc()) throw new IOException("补丁文件损坏");
                 }

@@ -289,7 +289,11 @@ export function buildHudLeakData({
   if (!parsed) {
     return { cards: [] as SeatLeakCard[], enemies: [] as EnemyOutcome[], totalLeaks: 0, totalAssisted: 0, totalEscaped: 0 };
   }
+  const populatedMulti = soloMode ? [] : resolvePopulatedMultiSeats(parsed);
   const seats = soloMode ? ([1] as const) : REPORT_SEATS;
+  const activeLeakSeats = soloMode
+    ? ([1] as const)
+    : (populatedMulti.length >= 2 ? populatedMulti : REPORT_SEATS);
   const targetRounds = leakCumulative
     ? parsed.rounds
     : parsed.rounds.filter(r => r.number === leakSelectedRound);
@@ -302,7 +306,7 @@ export function buildHudLeakData({
   const rawEnemies: EnemyOutcome[] = [];
 
   for (const r of targetRounds) {
-    const aliveSeats = seats.filter(id => {
+    const aliveSeats = activeLeakSeats.filter(id => {
       const el = parsed.eliminated[id];
       return el === undefined || r.number <= el;
     });
@@ -1113,28 +1117,36 @@ export function resolveCovenantBondSlug(covenantName: string): string | null {
   return null;
 }
 
-function countPopulatedMultiSeats(parsed: BattleReport): number {
-  const populated = new Set<number>();
+export function resolvePopulatedMultiSeats(parsed: BattleReport): ReportSeat[] {
+  const populated = new Set<ReportSeat>();
   for (const seat of REPORT_SEATS) {
-    if (parsed.names[seat]?.trim()) populated.add(seat);
-    if (parsed.hp[seat] !== undefined) populated.add(seat);
-    if (parsed.eliminated[seat] !== undefined) populated.add(seat);
-    if (parsed.lineups[seat]) populated.add(seat);
+    if (
+      parsed.names[seat]?.trim()
+      || parsed.hp[seat] !== undefined
+      || parsed.eliminated[seat] !== undefined
+      || parsed.lineups[seat]
+      || (parsed.shopLevels?.[seat] !== undefined && parsed.shopLevels[seat]! > 0)
+      || parsed.playerGameStates?.[seat] !== undefined
+      || (parsed.playerConnStates?.[seat] !== undefined && parsed.playerConnStates[seat]! > 0)
+      || parsed.streaks?.[seat] !== undefined
+    ) {
+      populated.add(seat);
+    }
   }
   for (const r of parsed.rounds) {
     for (const seat of REPORT_SEATS) {
       if (
-        r.leaks[seat] !== undefined
-        || r.assists[seat] !== undefined
-        || r.bossDamage[seat] !== undefined
-        || r.bossUplink[seat] !== undefined
-        || r.bossPercent[seat] !== undefined
+        (r.leaks[seat] ?? 0) > 0
+        || (r.assists[seat] ?? 0) > 0
+        || (r.bossDamage[seat] ?? 0) > 0
+        || (r.bossUplink[seat] ?? 0) > 0
+        || (r.bossPercent[seat] ?? 0) > 0
       ) {
         populated.add(seat);
       }
     }
   }
-  return populated.size;
+  return REPORT_SEATS.filter(seat => populated.has(seat));
 }
 
 /**
@@ -1217,12 +1229,13 @@ export function buildHudCompanionOverlayData({
   sortMode?: HudCompanionSortMode;
 }): HudCompanionOverlayPayload {
   const roundNo = parsed?.current || parsed?.rounds.at(-1)?.number || 1;
+  const activeSeats = parsed ? resolvePopulatedMultiSeats(parsed) : [];
   if (
     !parsed
     || mode === 'off'
     || isSoloMode(parsed.mode)
     || parsed.deckPool?.isSingle === true
-    || countPopulatedMultiSeats(parsed) < 2
+    || activeSeats.length < 2
   ) {
     return {
       visible: false,
@@ -1330,7 +1343,7 @@ export function buildHudCompanionOverlayData({
   const seatKoMap = new Map<number, boolean>();
   const coreSeatCounts = new Map<string, number>();
 
-  for (const seat of REPORT_SEATS) {
+  for (const seat of activeSeats) {
     const elimRound = parsed.eliminated[seat];
     const hpRaw = parsed.hp[seat];
     const ko = elimRound !== undefined || (hpRaw !== undefined && hpRaw <= 0);
@@ -1355,7 +1368,7 @@ export function buildHudCompanionOverlayData({
 
   const palette = getThemeChartPalette(themeId);
   const compactStrategist = (raw?: string | null): string => stripStrategistOverlaySuffix(raw);
-  const rawRows: HudCompanionSeatRow[] = REPORT_SEATS.map(seat => {
+  const rawRows: HudCompanionSeatRow[] = activeSeats.map(seat => {
     const card = leakData.cards.find(c => c.seat === seat);
     const roundCard = currentRoundLeakData.cards.find(c => c.seat === seat);
     const bossRow = bossTeamData.rows.find(r => r.seat === seat);

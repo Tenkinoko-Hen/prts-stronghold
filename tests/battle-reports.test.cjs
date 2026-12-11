@@ -2604,3 +2604,104 @@ test('R1 regressions (B-P2-3/4/5/6): mumu-layout rejects Win32 -32000 sentinel, 
     overlay.dispose();
   }
 });
+
+test('terminal prep_trace snapshot and pending coalesced report are delivered before trailing report:null', async () => {
+  const published = [];
+  const children = [];
+  const fakeMain = new EventEmitter();
+  fakeMain.isDestroyed = () => false;
+  fakeMain.webContents = Object.assign(new EventEmitter(), {
+    mainFrame: { url: 'prts://app/' },
+    send: () => {},
+  });
+
+  const br = installBattleReports({
+    app: { isPackaged: false, getAppPath: () => path.resolve(__dirname, '..') },
+    mainWindow: fakeMain,
+    ipcMain: { handle: () => {}, removeHandler: () => {} },
+    product: loadProduct('stronghold'),
+    onPublish: (state) => published.push({ status: state.status, report: state.report }),
+    screenApi: null,
+    telemetryCoalesceMs: 500,
+    spawnFn: () => {
+      const child = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        kill: () => {},
+      });
+      children.push(child);
+      return child;
+    },
+  });
+
+  const waitFor = async (predicate, timeoutMs = 1000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (!predicate() && Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 10));
+    }
+  };
+
+  try {
+    br.start();
+    const child = children[0];
+    child.stdout.write(JSON.stringify({ kind: 'status', status: 'listening' }) + '\n');
+    await waitFor(() => published.some(s => s.status === 'listening'));
+
+    // 1. Regular in-match snapshot without prep_trace
+    const baseReport = {
+      capture: { match: 42, round: 15, phase: 'settle', self: 1, ended: true },
+      players: { 1: '博士' },
+      hp: { 1: 20 },
+      rounds: { 15: { phase: 'settle', leaks: { 1: 0 } } },
+    };
+    child.stdout.write(JSON.stringify({ kind: 'report', report: baseReport }) + '\n');
+    await waitFor(() => published.some(s => s.report?.capture?.match === 42));
+
+    // 2. 50ms later (< 500ms coalesce window): terminal snapshot with prep_trace immediately followed by report:null
+    await new Promise(r => setTimeout(r, 50));
+    const traceFrames = [
+      { seq: 1, round: 1, phase: 'prep', coin: 10 },
+      { seq: 2, round: 2, phase: 'prep', coin: 14 },
+    ];
+    const terminalReport = {
+      ...baseReport,
+      prep_trace: traceFrames,
+      prep_trace_truncated: false,
+    };
+    child.stdout.write(
+      JSON.stringify({ kind: 'report', report: terminalReport }) + '\n'
+      + JSON.stringify({ kind: 'report', report: null }) + '\n',
+    );
+    await waitFor(() => published.at(-1)?.report === null && published.some(s => Array.isArray(s.report?.prep_trace)));
+
+    const traceIdx = published.findIndex(s => Array.isArray(s.report?.prep_trace) && s.report.prep_trace.length === 2);
+    const nullAfterTraceIdx = published.findIndex((s, idx) => idx > traceIdx && s.report === null);
+    assert.ok(traceIdx >= 0, 'terminal snapshot with prep_trace must reach renderer immediately');
+    assert.ok(nullAfterTraceIdx > traceIdx, 'trailing report:null must arrive AFTER terminal prep_trace snapshot');
+
+    // 3. Even a non-structural trailing report sitting in pendingCoalescedReport must flush before report:null
+    const match2Base = {
+      capture: { match: 43, round: 8, phase: 'combat', self: 1, ended: false },
+      players: { 1: '博士' },
+      hp: { 1: 18 },
+      rounds: { 8: { phase: 'combat' } },
+      telemetry: { ticks: 1 },
+    };
+    child.stdout.write(JSON.stringify({ kind: 'report', report: match2Base }) + '\n');
+    await waitFor(() => published.some(s => s.report?.capture?.match === 43));
+
+    const match2Trailing = { ...match2Base, telemetry: { ticks: 99 } };
+    child.stdout.write(
+      JSON.stringify({ kind: 'report', report: match2Trailing }) + '\n'
+      + JSON.stringify({ kind: 'report', report: null }) + '\n',
+    );
+    await waitFor(() => published.some(s => s.report?.telemetry?.ticks === 99) && published.at(-1)?.report === null);
+    const trailingIdx = published.findIndex(s => s.report?.telemetry?.ticks === 99);
+    const trailingNullIdx = published.findIndex((s, idx) => idx > trailingIdx && s.report === null);
+    assert.ok(trailingIdx >= 0, 'buffered non-structural trailing report must flush before report:null');
+    assert.ok(trailingNullIdx > trailingIdx, 'report:null must follow flushed trailing report');
+  } finally {
+    br.dispose();
+  }
+});

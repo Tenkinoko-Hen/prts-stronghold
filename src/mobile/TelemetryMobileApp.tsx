@@ -41,6 +41,7 @@ import {
   buildLanJournalImportPayload,
   isSecondScreenActive,
   MobileLanPanel,
+  useMobileLanHost,
   useMobileLanSync,
   useOverlayInputFocus,
 } from './MobileLanPanel';
@@ -181,7 +182,50 @@ export default function TelemetryMobileApp() {
   }, [capture?.matchSerial, capture?.phase]);
   const [themeId, setThemeId] = useState<DesktopThemeId>(readDesktopTheme);
   useEffect(() => subscribeDesktopTheme(setThemeId), []);
-  const handleSelectTheme = (next: DesktopThemeId) => setThemeId(applyDesktopTheme(next));
+  type LiteOverlayBridge = {
+    getHudPrefsJson?(): string;
+    setHudTheme?(theme: DesktopThemeId): void;
+    setRibbonDock?(dock: 'center' | 'right' | 'left'): void;
+    setLeftCompanionStyle?(style: 'minimal' | 'frosted'): void;
+    setCutoutMarginPct?(pct: number): void;
+    toggleLegacyBall?(): boolean;
+  };
+  const getLiteOverlayBridge = () =>
+    (typeof window !== 'undefined' ? (window.PRTSOverlay as LiteOverlayBridge | undefined) : undefined);
+  useEffect(() => {
+    getLiteOverlayBridge()?.setHudTheme?.(themeId);
+  }, [themeId]);
+  const handleSelectTheme = (next: DesktopThemeId) => {
+    const applied = applyDesktopTheme(next);
+    setThemeId(applied);
+    getLiteOverlayBridge()?.setHudTheme?.(applied);
+  };
+  const [liteHudPrefs, setLiteHudPrefs] = useState<{
+    dock: 'center' | 'right' | 'left';
+    leftStyle: 'minimal' | 'frosted';
+    cutoutMarginPct: number;
+    legacyBall: boolean;
+  }>(() => {
+    try {
+      const raw = getLiteOverlayBridge()?.getHudPrefsJson?.();
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<{
+          dock: 'center' | 'right' | 'left';
+          leftStyle: 'minimal' | 'frosted';
+          cutoutMarginPct: number;
+          legacyBall: boolean;
+        }>;
+        return {
+          dock: parsed.dock === 'left' || parsed.dock === 'right' ? parsed.dock : 'center',
+          leftStyle: parsed.leftStyle === 'frosted' ? 'frosted' : 'minimal',
+          cutoutMarginPct: typeof parsed.cutoutMarginPct === 'number' ? parsed.cutoutMarginPct : -1,
+          legacyBall: Boolean(parsed.legacyBall),
+        };
+      }
+    } catch { /* ignore */ }
+    return { dock: 'center', leftStyle: 'minimal', cutoutMarginPct: -1, legacyBall: false };
+  });
+  const lanHost = useMobileLanHost();
   const [fontScale, setFontScale] = useState<FontScaleId>(() => readFontScale());
   useEffect(() => subscribeFontScale(setFontScale), []);
   const [plazaSession, setPlazaSession] = useState<PlazaSession | null>(() => loadStoredPlazaSession());
@@ -408,16 +452,22 @@ export default function TelemetryMobileApp() {
           <span className="mlite-brand-name">{PRODUCT_BRAND.shortName}</span>
         </div>
         <div className="mlite-topbar-actions">
-          {lanSync.supported && (
+          {(lanSync.supported || lanHost.supported) && (
             <button
               type="button"
-              className={`mlite-top-btn is-lan${lanSync.lan?.status === 'connected' ? ' is-connected' : ''}`}
+              className={`mlite-top-btn is-lan${(lanSync.lan?.status === 'connected' || lanHost.hostState?.enabled) ? ' is-connected' : ''}`}
               aria-label="无线 / USB 副屏与投屏"
               title="无线 / USB 副屏与投屏"
               onClick={() => setLanModal(true)}
             >
               <Wifi size={12} />
-              <span>{lanSync.lan?.status === 'connected' ? '已连' : '副屏'}</span>
+              <span>
+                {lanSync.lan?.status === 'connected'
+                  ? '已连'
+                  : lanHost.hostState?.enabled
+                    ? `广播(${lanHost.hostState.peerCount})`
+                    : '副屏'}
+              </span>
             </button>
           )}
           {hotUpdateSummary?.hasUpdate && (
@@ -458,7 +508,7 @@ export default function TelemetryMobileApp() {
         </div>
       </header>
       {/* Main Content Area (方案 1：精简三页签 实况 / 出怪 / 战报，Keep-Alive 切页保活与独立滚动) */}
-      {visitedTabs.has('live') && (
+      {(visitedTabs.has('live') || tab === 'live') && (
         <main
           className="mlite-tab-panel"
           hidden={tab !== 'live'}
@@ -556,7 +606,7 @@ export default function TelemetryMobileApp() {
         </main>
       )}
 
-      {visitedTabs.has('waves') && (
+      {(visitedTabs.has('waves') || tab === 'waves') && (
         <section
           className="mlite-tab-panel"
           hidden={tab !== 'waves'}
@@ -622,7 +672,7 @@ export default function TelemetryMobileApp() {
         </section>
       )}
 
-      {visitedTabs.has('report') && (
+      {(visitedTabs.has('report') || tab === 'report') && (
         <section
           className="mlite-tab-panel"
           hidden={tab !== 'report'}
@@ -833,6 +883,117 @@ export default function TelemetryMobileApp() {
                   })}
                 </div>
               </div>
+              {overlay && Boolean(getLiteOverlayBridge()?.setRibbonDock) && (
+                <div className="m-sysmenu-theme-row">
+                  <span className="m-sysmenu-row-label"><SlidersHorizontal size={13} /><span>悬浮伴生条与丝带</span></span>
+                  <div className="m-ov-sysmenu-hud-grid">
+                    <div className="m-ov-comp-ctrl-group">
+                      <span>停靠</span>
+                      {(['center', 'right', 'left'] as const).map(d => (
+                        <button
+                          key={d}
+                          type="button"
+                          aria-pressed={liteHudPrefs.dock === d}
+                          onClick={() => {
+                            getLiteOverlayBridge()?.setRibbonDock?.(d);
+                            setLiteHudPrefs(prev => ({ ...prev, dock: d }));
+                          }}
+                        >
+                          {d === 'center' ? '顶中' : d === 'right' ? '顶右' : '顶左'}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="m-ov-comp-ctrl-group">
+                      <span>伴生风</span>
+                      <button
+                        type="button"
+                        aria-pressed={liteHudPrefs.leftStyle === 'minimal'}
+                        onClick={() => {
+                          getLiteOverlayBridge()?.setLeftCompanionStyle?.('minimal');
+                          setLiteHudPrefs(prev => ({ ...prev, leftStyle: 'minimal' }));
+                        }}
+                      >
+                        极简半透
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={liteHudPrefs.leftStyle === 'frosted'}
+                        onClick={() => {
+                          getLiteOverlayBridge()?.setLeftCompanionStyle?.('frosted');
+                          setLiteHudPrefs(prev => ({ ...prev, leftStyle: 'frosted' }));
+                        }}
+                      >
+                        磨砂卡片
+                      </button>
+                    </div>
+                    <div className="m-ov-comp-ctrl-group">
+                      <span>屏距微调</span>
+                      <button
+                        type="button"
+                        aria-pressed={liteHudPrefs.cutoutMarginPct < 0}
+                        onClick={() => {
+                          getLiteOverlayBridge()?.setCutoutMarginPct?.(-1);
+                          setLiteHudPrefs(prev => ({ ...prev, cutoutMarginPct: -1 }));
+                        }}
+                      >
+                        自动
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="减小屏距"
+                        disabled={liteHudPrefs.cutoutMarginPct === 0}
+                        onClick={() => {
+                          const next = liteHudPrefs.cutoutMarginPct < 0 ? 0 : Math.max(0, liteHudPrefs.cutoutMarginPct - 1);
+                          getLiteOverlayBridge()?.setCutoutMarginPct?.(next);
+                          setLiteHudPrefs(prev => ({ ...prev, cutoutMarginPct: next }));
+                        }}
+                      >
+                        -
+                      </button>
+                      <span className="m-ov-cutout-val">
+                        {liteHudPrefs.cutoutMarginPct < 0 ? '自动' : `${liteHudPrefs.cutoutMarginPct}%`}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="增大屏距"
+                        disabled={liteHudPrefs.cutoutMarginPct >= 12}
+                        onClick={() => {
+                          const next = liteHudPrefs.cutoutMarginPct < 0 ? 1 : Math.min(12, liteHudPrefs.cutoutMarginPct + 1);
+                          getLiteOverlayBridge()?.setCutoutMarginPct?.(next);
+                          setLiteHudPrefs(prev => ({ ...prev, cutoutMarginPct: next }));
+                        }}
+                      >
+                        +
+                      </button>
+                    </div>
+                    <div className="m-ov-comp-ctrl-group">
+                      <span>折叠形态</span>
+                      <button
+                        type="button"
+                        aria-pressed={!liteHudPrefs.legacyBall}
+                        onClick={() => {
+                          if (!liteHudPrefs.legacyBall) return;
+                          const next = Boolean(getLiteOverlayBridge()?.toggleLegacyBall?.());
+                          setLiteHudPrefs(prev => ({ ...prev, legacyBall: next }));
+                        }}
+                      >
+                        顶栏丝带
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={liteHudPrefs.legacyBall}
+                        onClick={() => {
+                          if (liteHudPrefs.legacyBall) return;
+                          const next = Boolean(getLiteOverlayBridge()?.toggleLegacyBall?.());
+                          setLiteHudPrefs(prev => ({ ...prev, legacyBall: next }));
+                        }}
+                      >
+                        缩为悬浮球
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
               <TelemetryPrivacyToggle variant="mobile" />
               <div className="m-sysmenu-list">
                 <button type="button" className="m-sysmenu-item" onClick={() => { setSysMenuOpen(false); setTicketModalOpen(true); }}>
@@ -840,11 +1001,17 @@ export default function TelemetryMobileApp() {
                   <span className="m-sysmenu-item-text">工单与意见反馈</span>
                   {adminOpenTickets > 0 ? <span className="m-sysmenu-badge is-alert">{adminOpenTickets} 待处理</span> : <span className="m-sysmenu-badge">截图 / 视频</span>}
                 </button>
-                {lanSync.supported && (
+                {(lanSync.supported || lanHost.supported) && (
                   <button type="button" className="m-sysmenu-item" onClick={() => { setSysMenuOpen(false); setLanModal(true); }}>
                     <Wifi size={14} />
                     <span className="m-sysmenu-item-text">无线 / USB 副屏与投屏</span>
-                    <span className="m-sysmenu-badge">{lanSync.lan?.status === 'connected' ? '已连接' : '配对'}</span>
+                    <span className="m-sysmenu-badge">
+                      {lanSync.lan?.status === 'connected'
+                        ? '已连接'
+                        : lanHost.hostState?.enabled
+                          ? `广播中(${lanHost.hostState.peerCount})`
+                          : '配对'}
+                    </span>
                   </button>
                 )}
                 {window.PRTSUpdate && (
@@ -883,6 +1050,10 @@ export default function TelemetryMobileApp() {
               sharedLan={lanSync.lan}
               onConnect={lanSync.connect}
               onDisconnect={lanSync.disconnect}
+              sharedHost={lanHost.hostState}
+              hostSupported={lanHost.supported}
+              onToggleHost={lanHost.setEnabled}
+              onRefreshHostPin={lanHost.refreshPin}
               onImportReport={handleImportLanReport}
             />
           </section>

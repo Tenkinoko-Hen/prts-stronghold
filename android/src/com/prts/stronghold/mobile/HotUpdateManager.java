@@ -84,13 +84,18 @@ final class HotUpdateManager {
         if (mirror == null) return;
         mirror.setCdk(cdk);
         if (mirror.snapshot().optBoolean("configured")) {
+            mirror.markPending(false);
             new Thread(() -> {
                 mirror.execute(false);
                 try { mergeMirrorNative(null); } catch (org.json.JSONException ignored) {}
             }, "mirror-check").start();
         }
     }
-    void downloadNativeMirrorChyan() { if (mirror != null) new Thread(() -> mirror.execute(true), "mirror-download").start(); }
+    void downloadNativeMirrorChyan() {
+        if (mirror == null) return;
+        mirror.markPending(true);
+        new Thread(() -> mirror.execute(true), "mirror-download").start();
+    }
     void installNativeMirrorChyan(Context ctx) {
         if (mirror == null) return;
         try {
@@ -98,6 +103,10 @@ final class HotUpdateManager {
             if (apk == null) return;
             boolean needsPermission = android.os.Build.VERSION.SDK_INT >= 26 && !ctx.getPackageManager().canRequestPackageInstalls();
             mirror.permission(needsPermission);
+            // 发起系统安装页前将悬浮窗收起为边角迷你悬浮球，避免遮挡系统安装确认钮且取消/授权返回后仍可单击展开
+            if (OverlayService.isServiceRunning()) {
+                OverlayService.minimizeToBallFromBridge();
+            }
             Intent intent = needsPermission
                 ? new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + ctx.getPackageName()))
                 : new Intent(Intent.ACTION_VIEW).setDataAndType(new Uri.Builder().scheme("content").authority(ctx.getPackageName()+".apkprovider")
@@ -432,15 +441,36 @@ final class HotUpdateManager {
         if (oss != null) urls.add(1, oss.replaceAll("/+$", "") + "/manifests/" + product + "-android-stable.json"
             + (manual ? "?_t=" + System.currentTimeMillis() : ""));
         JSONObject m = null;
+        Exception manifestFailure = null;
         for (String candidate : urls) {
             try {
                 m = json(manifestFetch.get(candidate, 1024 * 1024));
                 if (m.optInt("schemaVersion") != 1 || !product.equals(m.opt("product")) || !"android".equals(m.opt("platform")))
                     throw new IOException("更新清单与当前产品不匹配");
+                manifestFailure = null;
                 break;
             } catch (Exception failure) {
-                if (candidate.equals(urls.get(urls.size() - 1)) || Thread.currentThread().isInterrupted()) throw failure;
+                manifestFailure = failure;
+                if (candidate.equals(urls.get(urls.size() - 1)) || Thread.currentThread().isInterrupted()) break;
             }
+        }
+        if (m == null) {
+            // 热更清单不可达时仍独立检查 Mirror酱，不阻断正式包高速更新
+            if (mirror != null) {
+                mirror.execute(false);
+                synchronized (this) {
+                    if (generation != ticket) return;
+                    mergeMirrorNative(null);
+                    if (nativeUpdate != null) {
+                        lastChecked = Instant.now().toString();
+                        error = null;
+                        status = saved.has("pendingUi") && !"pending".equals(kind) ? "ready-to-restart" : "available";
+                        return;
+                    }
+                }
+            }
+            if (manifestFailure != null) throw manifestFailure;
+            throw new IOException("无法获取更新清单");
         }
         JSONObject versions = m.optJSONObject("uiByNative");
         JSONObject ui = versions == null || versions.isNull(nativeVersion) ? m.optJSONObject("ui") : versions.optJSONObject(nativeVersion);

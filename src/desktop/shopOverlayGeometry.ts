@@ -142,21 +142,32 @@ export function computeCompanionSlotGeometry(
   viewportW: number,
   viewportH: number,
   uiScalePercent = 100,
+  totalSlots = 4,
 ): CompanionSlotGeometry {
-  const safeSlot = Math.max(0, Math.min(3, Number.isFinite(slotIndex) ? Math.trunc(slotIndex) : 0));
+  const clampedTotal = Math.max(1, Math.min(4, Number.isFinite(totalSlots) ? Math.trunc(totalSlots) : 4));
+  const safeSlot = Math.max(0, Math.min(clampedTotal - 1, Number.isFinite(slotIndex) ? Math.trunc(slotIndex) : 0));
   const safeW = Number.isFinite(viewportW) && viewportW > 0 ? viewportW : 1920;
   const safeH = Number.isFinite(viewportH) && viewportH > 0 ? viewportH : 1080;
   const uiFactor = clampUiScalePercent(uiScalePercent) / 100;
-  const scale = Math.min(safeW / 1920, safeH / 1080) * uiFactor;
+  const baseScale = Math.min(safeW / 1920, safeH / 1080);
+  const scale = baseScale * uiFactor;
 
-  // Calibrated against uncropped 2000x1125 (16:9) and 2560x1425 (2K @ 1.25x DPR) real-match captures:
-  // - Native square portrait white borders in 1920x1080 Unity reference canvas:
-  //   x = 32.5, width = 109.2, height = 109.2, top0 = 205.5, vertical pitch = 126.8.
+  // Calibrated against uncropped 2000x1125 (16:9), 2560x1425 (2K @ 1.25x DPR) 4-player captures
+  // and 2-player (duo) private room captures:
+  // - Native left portrait column is a vertically centered VerticalLayoutGroup (MiddleLeft pivot y=540):
+  //   - 4 players: slot indices 0, 1, 2, 3 -> y_100 = 205.5, 332.3, 459.1, 585.9
+  //   - 3 players (三排): centered offset +0.5 -> y_100 = 268.9, 395.7, 522.5
+  //   - 2 players (双排): centered offset +1.0 -> y_100 = 332.3, 459.1
+  // - At uiScale < 100%, Unity scales around MiddleLeft (y=540) so 2P/3P/4P stay vertically aligned.
   // - Right-side strip aligns 1:1 with `avatar.y`, starts 8.5 ref-px right of the portrait border,
   //   and occupies ONLY the upper ~44% (~48 ref-px) so the lower ~56% native status animations
   //   (●●○ preparing dots, sword combat icon, ✓ PERFECT! clear badge) remain 100% unobstructed.
+  const centerOffsetSlots = (4 - clampedTotal) * 0.5;
+  const avatarYRef100 = 205.5 + (safeSlot + centerOffsetSlots) * 126.8;
+  const avatarYRef = 540 + (avatarYRef100 - 540) * uiFactor;
+
   const avatarX = Math.round(32.5 * scale * 10) / 10;
-  const avatarY = Math.round((205.5 + safeSlot * 126.8) * scale * 10) / 10;
+  const avatarY = Math.round(avatarYRef * baseScale * 10) / 10;
   const avatarSize = Math.round(109.2 * scale * 10) / 10;
 
   const stripX = Math.round((32.5 + 109.2 + 8.5) * scale * 10) / 10;

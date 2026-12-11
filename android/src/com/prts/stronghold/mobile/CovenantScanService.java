@@ -60,6 +60,8 @@ public class CovenantScanService extends Service {
 
     private final RoundDetector roundDetector = new RoundDetector();
     private long roundGeneration = -1;
+    private final AndroidOverlayGeometry.BoardHudProbeState boardHudProbe = new AndroidOverlayGeometry.BoardHudProbeState();
+    private long lastDetailProbeMs = 0L;
 
     private final Runnable covenantTimeout = () -> {
         if (!finished && "covenant".equals(activeMode)) {
@@ -70,6 +72,7 @@ public class CovenantScanService extends Service {
         if (!finished && "round".equals(activeMode) && RoundScanState.is("capturing")) {
             RoundScanState.stop("等待游戏画面超时，请重新开启回合同步");
             enterStandbyMode();
+            mainHandler.post(OverlayService::showAfterScan);
         }
     };
 
@@ -142,7 +145,13 @@ public class CovenantScanService extends Service {
         boolean validPending = "round".equals(reqMode)
             ? (RoundScanState.matches(reqScanId) && RoundScanState.is("permission"))
             : (CovenantScanState.matches(reqScanId) && CovenantScanState.permissionPending());
-        if (!validPending) { stopSelf(); return START_NOT_STICKY; }
+        if (!validPending) {
+            try { updateNotification(reqMode); } catch (RuntimeException ignored) {}
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            mainHandler.post(OverlayService::showAfterScan);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
 
         try {
             updateNotification(reqMode);
@@ -324,18 +333,140 @@ public class CovenantScanService extends Service {
         return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888);
     }
 
+    private void probeBoardHudFromImage(Image frame, long now) {
+        if (!OverlayService.shouldMonitorDetailAutoHide()) {
+            boardHudProbe.reset();
+            OverlayService.setDetailAutoHidden(false);
+            return;
+        }
+        if (now - lastDetailProbeMs < 220L) return;
+        lastDetailProbeMs = now;
+        try {
+            int w = frame.getWidth();
+            int h = frame.getHeight();
+            if (w < 320 || h < 180 || w <= h) return;
+            Image.Plane plane = frame.getPlanes()[0];
+            ByteBuffer buf = plane.getBuffer();
+            int pixelStride = plane.getPixelStride();
+            int rowStride = plane.getRowStride();
+            int limit = buf.limit();
+            if (pixelStride < 3 || rowStride < w * pixelStride) return;
+
+            AndroidOverlayGeometry.ScreenLayout layout = AndroidOverlayGeometry.computeScreenLayout(w, h, 0, 0, -1);
+            int insetX = layout.gameLeft;
+            boolean exitBlocked = OverlayService.isRibbonDockedLeft();
+
+            float crimPct = 0f;
+            if (!exitBlocked) {
+                crimPct = sampleCrimsonExitDoorPct(buf, limit, w, h, rowStride, pixelStride, insetX);
+                if (insetX > 0 && crimPct < 0.22f) {
+                    float crimZero = sampleCrimsonExitDoorPct(buf, limit, w, h, rowStride, pixelStride, 0);
+                    if (crimZero > crimPct) crimPct = crimZero;
+                }
+            }
+            boolean blueBar = false;
+            if (exitBlocked || (crimPct < 0.08f && !boardHudProbe.boardAnchorSeenOnce)) {
+                blueBar = detectDetailBlueBar(buf, limit, w, h, rowStride, pixelStride, insetX);
+                if (!blueBar && insetX > 0) {
+                    blueBar = detectDetailBlueBar(buf, limit, w, h, rowStride, pixelStride, 0);
+                }
+            }
+            boolean hidden = boardHudProbe.update(exitBlocked, crimPct, blueBar);
+            OverlayService.setDetailAutoHidden(hidden);
+        } catch (RuntimeException ignored) {}
+    }
+
+    private static float sampleCrimsonExitDoorPct(ByteBuffer buf, int limit, int w, int h, int rowStride, int pixelStride, int offsetX) {
+        int gameW = Math.max(1, w - Math.max(0, offsetX) * 2);
+        float scale = Math.min(gameW / 1920f, h / 1080f);
+        if (scale <= 0f) return 0f;
+        int crim = 0, total = 0;
+        for (int iy = 0; iy < 10; iy++) {
+            int py = Math.round((34f + 86f * (iy + 0.5f) / 10f) * scale);
+            if (py < 0 || py >= h) continue;
+            int rowOff = py * rowStride;
+            for (int ix = 0; ix < 12; ix++) {
+                int px = Math.round(offsetX + (42f + 102f * (ix + 0.5f) / 12f) * scale);
+                if (px < 0 || px >= w) continue;
+                int off = rowOff + px * pixelStride;
+                if (off + 2 >= limit) continue;
+                int r = buf.get(off) & 0xff;
+                int g = buf.get(off + 1) & 0xff;
+                int b = buf.get(off + 2) & 0xff;
+                if (AndroidOverlayGeometry.isCrimsonExitPixel(r, g, b)) crim++;
+                total++;
+            }
+        }
+        return total > 0 ? (crim / (float) total) : 0f;
+    }
+
+    private static boolean detectDetailBlueBar(ByteBuffer buf, int limit, int w, int h, int rowStride, int pixelStride, int offsetX) {
+        int gameW = Math.max(1, w - Math.max(0, offsetX) * 2);
+        float scale = Math.min(gameW / 1920f, h / 1080f);
+        if (scale <= 0f) return false;
+        for (int yRef = 450; yRef <= 545; yRef += 2) {
+            int py = Math.round(yRef * scale);
+            if (py < 0 || py >= h) continue;
+            int rowOff = py * rowStride;
+            int rHit = 0, rTot = 0;
+            for (int i = 0; i < 8; i++) {
+                int px = Math.round(offsetX + (400f + 130f * (i + 0.5f) / 8f) * scale);
+                if (px < 0 || px >= w) continue;
+                int off = rowOff + px * pixelStride;
+                if (off + 2 >= limit) continue;
+                if (AndroidOverlayGeometry.isDetailBlueBarPixel(buf.get(off) & 0xff, buf.get(off + 1) & 0xff, buf.get(off + 2) & 0xff)) rHit++;
+                rTot++;
+            }
+            if (rTot < 6 || (rHit / (float) rTot) < 0.55f) continue;
+
+            int spanHit = 0, spanTot = 0;
+            for (int i = 0; i < 20; i++) {
+                int px = Math.round(offsetX + (40f + 490f * (i + 0.5f) / 20f) * scale);
+                if (px < 0 || px >= w) continue;
+                int off = rowOff + px * pixelStride;
+                if (off + 2 >= limit) continue;
+                if (AndroidOverlayGeometry.isDetailBlueBarPixel(buf.get(off) & 0xff, buf.get(off + 1) & 0xff, buf.get(off + 2) & 0xff)) spanHit++;
+                spanTot++;
+            }
+            if (spanTot < 12 || (spanHit / (float) spanTot) < 0.45f) continue;
+
+            int darkCnt = 0, darkTot = 0;
+            for (int dy = 22; dy <= 52; dy += 10) {
+                int pyD = Math.round((yRef + dy) * scale);
+                if (pyD < 0 || pyD >= h) continue;
+                int dRowOff = pyD * rowStride;
+                for (int ix = 0; ix < 10; ix++) {
+                    int pxD = Math.round(offsetX + (150f + 380f * (ix + 0.5f) / 10f) * scale);
+                    if (pxD < 0 || pxD >= w) continue;
+                    int off = dRowOff + pxD * pixelStride;
+                    if (off + 2 >= limit) continue;
+                    float lum = 0.299f * (buf.get(off) & 0xff) + 0.587f * (buf.get(off + 1) & 0xff) + 0.114f * (buf.get(off + 2) & 0xff);
+                    if (lum <= 95f) darkCnt++;
+                    darkTot++;
+                }
+            }
+            if (darkTot >= 10 && (darkCnt / (float) darkTot) >= 0.45f) return true;
+        }
+        return false;
+    }
+
     private void onFrameAvailable(ImageReader source) {
         if (finished) return;
         String mode = activeMode;
         if ("standby".equals(mode)) {
-            // 排空队列但不分配任何 Bitmap，待机 CPU 几乎为零
-            try (Image ignored = source.acquireLatestImage()) {} catch (RuntimeException ignored) {}
+            // 零 Bitmap 分配：有左伴生条时仅采样约 140 像素检测干员详情页自动避让，否则直接排空队列
+            try (Image frame = source.acquireLatestImage()) {
+                if (frame != null) probeBoardHudFromImage(frame, SystemClock.elapsedRealtime());
+            } catch (RuntimeException ignored) {}
             return;
         }
         Bitmap bitmap = null;
         try (Image frame = source.acquireLatestImage()) {
             if (frame == null || busy) return;
             long now = SystemClock.elapsedRealtime();
+            if ("round".equals(mode)) {
+                probeBoardHudFromImage(frame, now);
+            }
             long minInterval = "round".equals(mode) ? 900 : 260;
             if (now - lastFrame < minInterval) return;
 
@@ -812,8 +943,8 @@ public class CovenantScanService extends Service {
         else if ("covenant".equals(mode) && CovenantScanState.matches(scanId)) {
             if (error) CovenantScanState.set("error", message);
             else CovenantScanState.finish(message);
-            mainHandler.post(OverlayService::showAfterScan);
         }
+        mainHandler.post(OverlayService::showAfterScan);
         release();
         stopSelf();
     }
@@ -835,6 +966,8 @@ public class CovenantScanService extends Service {
         mainHandler.removeCallbacks(roundCalibrateTimeout);
         pendingRescue = false;
         busy = false;
+        boardHudProbe.reset();
+        OverlayService.setDetailAutoHidden(false);
         if (display != null) { display.release(); display = null; }
         if (reader != null) { reader.close(); reader = null; }
         if (projection != null) { MediaProjection old = projection; projection = null; old.stop(); }

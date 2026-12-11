@@ -224,7 +224,7 @@ function createFixture({
   let failWatcher = null;
   const shopConfigWrites = [];
   let shopSeq = 0;
-  let lastShopCfg = { checkShopUi: false, uiScale: 100, totalSlots: 5, preferredClient: 'none' };
+  let lastShopCfg = { checkShopUi: false, checkCompanionUi: false, uiScale: 100, totalSlots: 5, preferredClient: 'none' };
   const createViewportWatcher = (opts) => {
     watcherStarts += 1;
     watcherOptions = opts;
@@ -236,6 +236,7 @@ function createFixture({
     if (withShopCheckWatcher) {
       w.setShopCheckConfig = ({
         checkShopUi = false,
+        checkCompanionUi = false,
         uiScale = 100,
         totalSlots = 5,
         preferredClient = 'none',
@@ -243,11 +244,13 @@ function createFixture({
       } = {}) => {
         const next = {
           checkShopUi: Boolean(checkShopUi),
+          checkCompanionUi: Boolean(checkCompanionUi),
           uiScale,
           totalSlots,
           preferredClient,
         };
         const changed = next.checkShopUi !== lastShopCfg.checkShopUi
+          || next.checkCompanionUi !== lastShopCfg.checkCompanionUi
           || next.uiScale !== lastShopCfg.uiScale
           || next.totalSlots !== lastShopCfg.totalSlots
           || next.preferredClient !== lastShopCfg.preferredClient;
@@ -1996,5 +1999,113 @@ test('game-overlay swallows rejected setVisualZoomLevelLimits promise without un
   } finally {
     process.removeListener('unhandledRejection', onReject);
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('companionUiVisible auto-hides left companion strip when operator detail drawer opens without hiding active shop highlights', () => {
+  // 1. Pure computeGameOverlayShouldShow contract
+  const baseVp = {
+    client: 'pc',
+    dipRect: { x: 0, y: 0, width: 1920, height: 1080 },
+    foreground: true,
+    prtsFocused: false,
+    occluded: false,
+    prtsOccluded: false,
+    shopUiVisible: false,
+    companionUiVisible: true,
+  };
+  assert.equal(computeGameOverlayShouldShow({ enabled: true, viewport: baseVp, hasShopContent: false, hasCompanionContent: true }), true);
+  assert.equal(
+    computeGameOverlayShouldShow({ enabled: true, viewport: { ...baseVp, companionUiVisible: false }, hasShopContent: false, hasCompanionContent: true }),
+    false,
+    'when only companions are active and operator detail hides board HUD, overlay window should hide cleanly',
+  );
+  assert.equal(
+    computeGameOverlayShouldShow({
+      enabled: true,
+      viewport: { ...baseVp, shopUiVisible: true, companionUiVisible: false },
+      hasShopContent: true,
+      hasCompanionContent: true,
+    }),
+    true,
+    'when shop highlights are also active, overlay stays visible so renderer hides ONLY left companions',
+  );
+  assert.equal(
+    computeGameOverlayShouldShow({
+      enabled: true,
+      viewport: { ...baseVp, companionUiVisible: false },
+      hasShopContent: false,
+      hasCompanionContent: true,
+      calibrationPreview: true,
+    }),
+    true,
+    'calibration preview overrides companionUiVisible auto-hide',
+  );
+
+  // 2. End-to-end installGameOverlay + watcher checkCompanionUi toggling & IPC propagation
+  const f = createFixture({ withShopCheckWatcher: true });
+  try {
+    f.overlay.syncCompanions({
+      visible: true,
+      view: 'bonds',
+      rows: [{ seat: 1, name: '博士', shopLevel: 3, bonds: [] }],
+    });
+    assert.equal(f.shopConfigWrites.at(-1).checkCompanionUi, true, 'syncCompanions(visible) arms watcher checkCompanionUi');
+
+    f.emitViewport({
+      client: 'pc', x: 0, y: 0, width: 1920, height: 1080,
+      foreground: true, prtsFocused: false, occluded: false,
+      shopUiVisible: false, companionUiVisible: true, shopCheckSeq: 1,
+    });
+    assert.equal(f.overlay.getState().visible, true);
+    assert.equal(f.overlay.getState().companionUiVisible, true);
+
+    // Clicking an operator opens the detail panel -> watcher reports companionUiVisible: false
+    f.emitViewport({
+      client: 'pc', x: 0, y: 0, width: 1920, height: 1080,
+      foreground: true, prtsFocused: false, occluded: false,
+      shopUiVisible: false, companionUiVisible: false, shopCheckSeq: 1,
+    });
+    assert.equal(f.overlay.getState().visible, false);
+    assert.equal(f.overlay.getState().companionUiVisible, false);
+
+    // If shop is also open while operator detail is open, overlay window stays shown with viewport.companionUiVisible = false
+    f.overlay.syncPayload({
+      matchKey: 'm1',
+      active: true,
+      shopMarkers: [{ visualSlot: 5, kind: 'operator', name: '风絮', tier: 'key', badge: '核心', subtag: '' }],
+      totalSlots: 5,
+    });
+    const seq = f.shopConfigWrites.at(-1).seq;
+    f.emitViewport({
+      client: 'pc', x: 0, y: 0, width: 1920, height: 1080,
+      foreground: true, prtsFocused: false, occluded: false,
+      shopUiVisible: true, companionUiVisible: false, shopCheckSeq: seq,
+    });
+    assert.equal(f.overlay.getState().visible, true);
+    assert.equal(f.overlay.getState().companionUiVisible, false);
+    const lastPush = f.instances[0].sent.filter(s => s.channel === 'game-overlay-payload-push').at(-1);
+    assert.ok(lastPush, 'should send game-overlay-payload-push to overlay window');
+    assert.equal(lastPush.payload.viewport.companionUiVisible, false);
+
+    // Pressing ESC closes operator detail -> companionUiVisible returns true immediately
+    f.emitViewport({
+      client: 'pc', x: 0, y: 0, width: 1920, height: 1080,
+      foreground: true, prtsFocused: false, occluded: false,
+      shopUiVisible: true, companionUiVisible: true, shopCheckSeq: seq,
+    });
+    assert.equal(f.overlay.getState().companionUiVisible, true);
+
+    // Turning off companions disarms checkCompanionUi
+    f.overlay.syncCompanions({ visible: false, view: 'off', rows: [] });
+    assert.equal(f.shopConfigWrites.at(-1).checkCompanionUi, false);
+
+    // Ensure watcher C# script includes board-HUD & detail-panel evaluators
+    assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /MeasureCrimsonExitDoorPct/);
+    assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /EvaluateOperatorDetailBlueBar/);
+    assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /EvaluateBoardHudState/);
+    assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /IsRoiCoveredByOwnPrtsWindow/);
+  } finally {
+    f.cleanup();
   }
 });

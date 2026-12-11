@@ -142,7 +142,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: nowrap;
+  gap: 6px;
   padding: 8px 10px;
   min-height: 36px;
   font-size: 12px;
@@ -160,6 +161,15 @@
   align-items: center;
   gap: 5px;
   min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.m-update-dialog .m-mc-summary-left > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .m-update-dialog .m-mc-summary-left svg {
@@ -169,6 +179,7 @@
 
 .m-update-dialog .m-mc-status {
   margin-left: auto;
+  flex-shrink: 0;
   padding: 1px 6px;
   border-radius: 2px;
   border: 1px solid rgba(148, 163, 184, 0.3);

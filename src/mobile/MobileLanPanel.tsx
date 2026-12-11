@@ -689,24 +689,39 @@ export function MobileLanPanel({
             </>
           ) : hasHostBridge ? (
             <div style={{ display: 'grid', gap: '8px' }}>
-              <div className={`m-lan-host-status${hostActive ? ' is-active' : ''}`}>
-                <div className="m-lan-host-status-meta">
-                  <strong className="m-lan-host-status-title">
-                    <Radio size={13} color={hostActive ? '#34d399' : '#94a3b8'} style={{ flexShrink: 0 }} />
-                    <span>{hostActive ? `广播运行中 · 已连 ${hostState?.peerCount ?? 0} 台` : '本机副屏广播未开启'}</span>
-                  </strong>
-                  <small className="m-muted">
-                    {hostActive ? '手机填写下方地址与配对码即可投屏' : '开启后本机将作为局域网战术主机'}
-                  </small>
-                </div>
-                <button
-                  type="button"
-                  className={`${hostActive ? 'm-secondary' : 'm-primary'} m-lan-host-toggle-btn`}
-                  onClick={() => toggleHost(!hostActive)}
-                >
-                  {hostActive ? '停止广播' : '开启广播'}
-                </button>
-              </div>
+              {(() => {
+                const noLanIp = hostActive && (hostState?.addresses?.length ?? 0) === 0;
+                return (
+                  <div className={`m-lan-host-status${hostActive ? (noLanIp ? ' is-warn' : ' is-active') : ''}`}>
+                    <div className="m-lan-host-status-meta">
+                      <strong className="m-lan-host-status-title">
+                        <Radio size={13} color={hostActive ? (noLanIp ? '#fbbf24' : '#34d399') : '#94a3b8'} style={{ flexShrink: 0 }} />
+                        <span>
+                          {!hostActive
+                            ? '本机副屏广播未开启'
+                            : noLanIp
+                              ? '未连 Wi-Fi/热点 · 仅限 USB 直连'
+                              : `广播运行中 · 已连 ${hostState?.peerCount ?? 0} 台`}
+                        </span>
+                      </strong>
+                      <small className="m-muted">
+                        {!hostActive
+                          ? '开启后本机将作为局域网战术主机'
+                          : noLanIp
+                            ? '当前未检测到局域网 IPv4（如纯 5G 流量），请开启 Wi-Fi 或个人热点供副屏连接'
+                            : '手机填写下方地址与配对码即可投屏'}
+                      </small>
+                    </div>
+                    <button
+                      type="button"
+                      className={`${hostActive ? 'm-secondary' : 'm-primary'} m-lan-host-toggle-btn`}
+                      onClick={() => toggleHost(!hostActive)}
+                    >
+                      {hostActive ? '停止广播' : '开启广播'}
+                    </button>
+                  </div>
+                );
+              })()}
 
               {hostState?.error && <p className="m-warning" style={{ margin: 0 }}>{hostState.error}</p>}
 

@@ -29,7 +29,8 @@ public class ReportFiles extends Activity {
         @JavascriptInterface public String save(String kind,String stem,String encoded) {
             String prefix = context.getString(R.string.report_export_prefix);
             if (!("image".equals(kind)||"document".equals(kind)) || stem==null ||
-                !stem.matches(Pattern.quote(prefix) + "_[0-9-]{8,30}") || encoded==null || encoded.length()>16_000_000) return "导出内容无效";
+                !stem.matches(Pattern.quote(prefix) + "_[0-9-]{8,30}") || encoded==null) return "导出内容无效";
+            if (encoded.length()>16_000_000) return "导出内容过大（超过 16MB 安全上限）";
             File file=null;
             try {
                 byte[] bytes=Base64.decode(encoded,Base64.DEFAULT);
@@ -96,15 +97,27 @@ public class ReportFiles extends Activity {
     @Override public void onRequestPermissionsResult(int request,String[] perms,int[] grants){
         super.onRequestPermissionsResult(request,perms,grants);
         if(request!=20)return;
-        if(grants.length==0||grants[0]!=PackageManager.PERMISSION_GRANTED){done("未获相册写入权限");return;}
-        try{gallery(this,file,name);done(getString(R.string.report_album_saved));}catch(Exception e){done("相册写入失败");}
+        if(grants.length==0||grants[0]!=PackageManager.PERMISSION_GRANTED){
+            boolean permanent = !shouldShowRequestPermissionRationale(android.Manifest.permission.WRITE_EXTERNAL_STORAGE);
+            if (permanent) {
+                try {
+                    startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:" + getPackageName())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                } catch (RuntimeException ignored) {}
+                done("存储权限已被永久拒绝，请在应用设置中开启存储权限后重试");
+            } else {
+                done("未获相册写入权限，请在弹窗中允许后重试");
+            }
+            return;
+        }
+        try{gallery(this,file,name);done(getString(R.string.report_album_saved));}catch(Exception e){done("相册写入失败，请检查存储空间");}
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
         if(request!=21)return;
-        if(result!=RESULT_OK||data==null||data.getData()==null){done(null);return;}
+        if(result!=RESULT_OK||data==null||data.getData()==null){done("已取消保存文档");return;}
         try{copy(file,getContentResolver().openOutputStream(data.getData(),"wt"));done("文档已保存");}
-        catch(Exception e){done("文档保存失败");}
+        catch(Exception e){done("文档保存失败，请检查存储空间");}
     }
     private void done(String message){if(file!=null)file.delete();if(message!=null)Toast.makeText(this,message,Toast.LENGTH_SHORT).show();finish();}
 }

@@ -216,6 +216,8 @@ function buildReportStructuralSignature(report, status) {
     Array.isArray(report.bond_stack_curves)
       ? report.bond_stack_curves.map(c => `${c?.bond_id}:${c?.current_base}:${c?.current_temp}:${c?.generators?.length ?? 0}`).join(',')
       : '',
+    Array.isArray(report.prep_trace) ? report.prep_trace.length : 0,
+    report.prep_trace_truncated ? 1 : 0,
   ]);
 }
 
@@ -327,6 +329,10 @@ function installBattleReports({
     const structuralChanged = report === null
       || state.report === null
       || nextSig !== lastReportStructuralSig;
+
+    if (report === null && pendingCoalescedReport) {
+      flushTelemetryCoalesce();
+    }
 
     if (effectiveWindow <= 0 || structuralChanged || elapsed >= effectiveWindow) {
       clearTelemetryCoalesce();

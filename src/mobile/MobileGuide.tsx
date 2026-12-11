@@ -298,6 +298,7 @@ export const MobileGuide = memo(function MobileGuide({
       keyPrefix: string,
     ) => {
       const clean = canonicalOpName(op.name);
+      const displayTier = resolveOperatorAvatars(op.name)[0]?.canonicalTier || op.tier;
       const state = ownedMap[clean];
       const banned = isGuideOpBanned(op.name);
       const checkSym = state === 'elite' ? '★' : state === 'owned' ? '✓' : '+';
@@ -320,9 +321,9 @@ export const MobileGuide = memo(function MobileGuide({
             onClick={() => onToggleOwned(clean)}
           >
             <div className="m-ov-op-art">
-              <OperatorAvatar name={op.name} tier={op.tier} size="sm" showName={false} showTier={false} eager={idx < 8} />
+              <OperatorAvatar name={op.name} tier={displayTier} size="sm" showName={false} showTier={false} eager={idx < 8} />
               <span className="m-ov-op-check" aria-hidden="true">{checkSym}</span>
-              {op.tier && <span className="m-ov-op-tier">{op.tier}</span>}
+              {displayTier && <span className="m-ov-op-tier">{displayTier}</span>}
               {banned && <span className="m-ov-op-ban">禁</span>}
             </div>
             <span className="m-ov-op-name">{clean}</span>
@@ -332,7 +333,7 @@ export const MobileGuide = memo(function MobileGuide({
             className="m-ov-op-info"
             aria-label={`查看 ${clean} 技能与特质详情`}
             title="干员详情"
-            onClick={() => setOperator({ name: op.name, tier: op.tier, role: op.role || '阵容干员', note: op.note })}
+            onClick={() => setOperator({ name: op.name, tier: displayTier, role: op.role || '阵容干员', note: op.note })}
           >
             <Info size={10} />
           </button>
@@ -429,11 +430,15 @@ export const MobileGuide = memo(function MobileGuide({
             ) : liveCapture?.running ? (
               <MobileLiveWaveStrip capture={liveCapture} />
             ) : (
-              <div className="m-ov-wave-hint">
-                <span>开启本机实时抓包后，自动推送近两波出怪实机图标与 4 席实时漏兜预警。</span>
+              <div className={`m-ov-wave-hint${liveCapture?.status === 'error' ? ' is-error' : ''}`}>
+                <span>
+                  {liveCapture?.status === 'error' && liveCapture.message
+                    ? liveCapture.message
+                    : '开启本机实时抓包后，自动推送近两波出怪实机图标与 4 席实时漏兜预警。'}
+                </span>
                 {captureSupported && onStartCapture && (
                   <button type="button" className="m-ov-inline-cta" onClick={onStartCapture}>
-                    <Radio size={11} /> 开启抓包
+                    <Radio size={11} /> {liveCapture?.status === 'error' ? '重试抓包' : '开启抓包'}
                   </button>
                 )}
               </div>

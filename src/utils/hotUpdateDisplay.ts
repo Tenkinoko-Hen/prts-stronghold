@@ -105,6 +105,9 @@ export function formatHotUpdateError(error?: string | null): string | null {
   if (/SHA-256 mismatch|size or SHA-256/i.test(raw)) {
     return `补丁包校验未通过（可能下载中断），请重新点击更新（${raw}）`;
   }
+  if (/ENOSPC|No space left|存储空间不足/i.test(raw)) {
+    return '手机存储空间不足，请清理空间后重试';
+  }
   if (/\bHTTP\s*5\d{2}\b/i.test(raw)) {
     return `更新服务器暂时异常，请稍后重试（${raw}）`;
   }

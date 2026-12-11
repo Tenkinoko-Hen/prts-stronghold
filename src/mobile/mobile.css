@@ -121,7 +121,7 @@
 @media (max-height:520px) { .m-header { padding:5px 12px; } .m-header small { display:none; } .m-wordmark { font-size:16px; } .m-icon-button { height:38px; width:38px; } .m-scroll { padding:12px; } .m-bottom-nav button { min-height:44px; flex-direction:row; gap:6px; } .m-round-controls { padding:5px 10px; } .m-round-controls button { min-height:40px; padding:7px; } .mobile-app h1 { font-size:20px; } }
 
 /* 固定工具栏与回合区；只有详情视口滚动，内容不能穿过子标签。 */
-.mobile-app { font-size:14px; line-height:1.55; max-width:1080px; }
+.mobile-app { font-size:14px; line-height:1.55; max-width:100%; }
 .m-workbar { flex:none; display:flex; align-items:center; gap:6px; min-height:calc(40px + env(safe-area-inset-top, 0px)); padding:calc(4px + env(safe-area-inset-top, 0px)) 8px 4px; box-sizing:border-box; background:#0e1b24; border-bottom:1px solid var(--m-line); }
 .m-workbar>strong { flex:1; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-size:13px; }
 .m-workbar .m-icon-button,.m-close { width:36px; height:36px; border:0; background:transparent; }
@@ -753,7 +753,8 @@ html[data-theme="closure"] .m-card-check.is-elite .m-card-check-badge { backgrou
 .m-plan-compact.is-selected { border-color:var(--accent-prts); box-shadow:inset 2px 0 0 var(--accent-prts); }
 .m-plan-toprow { display:flex; align-items:center; gap:5px; min-width:0; max-width:100%; }
 .m-plan-rank { flex:none; font:800 10px var(--font-mono); color:var(--m-muted); }
-.m-plan-title { flex:1; min-width:0; margin:0!important; font-size:12.5px!important; line-height:1.25!important; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.mobile-app .m-plan-title,
+.m-plan-title { flex:1; min-width:0; margin:0!important; font-size:12.5px; line-height:1.25; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .m-plan-score { flex:none; font:800 13px/1 var(--font-mono); color:var(--accent-endfield); }
 .m-star-sm { width:30px!important; min-height:30px!important; border:1px solid var(--m-line)!important; border-radius:2px; }
 .m-plan-go { flex:none; display:inline-flex; align-items:center; gap:2px; min-height:30px; padding:3px 9px; border:1px solid var(--accent-endfield); background:var(--accent-endfield); color:#0b0d11; font-size:11.5px; font-weight:800; white-space:nowrap; }
@@ -826,19 +827,23 @@ html[data-theme="closure"] .m-card-check.is-elite .m-card-check-badge { backgrou
   display:grid; place-items:center; background:rgba(255,255,255,0.09); color:var(--text-primary);
 }
 .m-ref-tab-strip {
-  display:flex; gap:4px; overflow-x:auto; scrollbar-width:none; max-width:100%;
+  display:flex; flex-wrap:nowrap; gap:3px; overflow-x:auto; scrollbar-width:none; max-width:100%;
 }
 .m-ref-tab-strip::-webkit-scrollbar { display:none; }
 .m-ref-tab-btn {
-  flex:none; display:inline-flex; align-items:center; gap:4px; min-height:30px; padding:4px 8px;
+  flex:1 1 auto; display:inline-flex; align-items:center; justify-content:center; gap:3px; min-height:30px; padding:4px 5px;
   border:1px solid var(--m-line); border-radius:4px;
-  background:var(--bg-elevated, #17242e); color:var(--m-muted); font-size:11.5px; font-weight:700; white-space:nowrap;
+  background:var(--bg-elevated, #17242e); color:var(--m-muted); font-size:11px; font-weight:700; white-space:nowrap;
 }
 .m-ref-tab-btn[aria-selected="true"] {
   background:var(--accent-endfield, #ffe600); border-color:var(--accent-endfield, #ffe600);
   color:var(--accent-endfield-fg, #0b0d11);
 }
-.m-ref-tab-cnt { font:700 10px/1 var(--font-mono); font-style:normal; opacity:0.82; }
+.m-ref-tab-cnt { font:700 9.5px/1 var(--font-mono); font-style:normal; opacity:0.82; }
+@media (max-width: 355px) {
+  .m-ref-tab-strip { flex-wrap:wrap; overflow-x:visible; }
+  .m-ref-tab-btn { flex:1 1 calc(33% - 3px); }
+}
 
 .m-ref-controls { display:flex; flex-direction:column; gap:6px; padding-top:2px; min-width:0; }
 .m-ref-seg-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:5px; }
@@ -1482,15 +1487,11 @@ html[data-theme="closure"] .m-op-ban-tabs button[aria-selected="true"] {
   }
   .m-guide-page[data-tab="阵容"] .m-turn-ops-pills {
     display: flex;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 5px;
-    overflow-x: auto;
-    scrollbar-width: none;
+    gap: 4px 5px;
+    overflow-x: visible;
     padding: 2px 0;
-  }
-  .m-guide-page[data-tab="阵容"] .m-turn-ops-pills::-webkit-scrollbar {
-    display: none;
   }
 }
 .m-turn-ops-pills-label {
@@ -1686,6 +1687,34 @@ html[data-theme="closure"] .m-op-ban-tabs button[aria-selected="true"] {
   .m-chips-compact {
     flex: 1 0 100%;
     min-width: 0;
+  }
+}
+
+@media (max-width: 360px) {
+  .m-guide-workbar {
+    gap: 3px;
+    padding-left: 5px;
+    padding-right: 5px;
+  }
+  .m-guide-workbar .m-icon-button {
+    width: 30px;
+    height: 30px;
+  }
+  .m-guide-workbar .m-round-trigger {
+    padding: 2px 5px;
+    font-size: 11.5px !important;
+  }
+  .m-guide-workbar .m-auto-round {
+    padding: 3px 5px;
+  }
+  .m-guide-workbar .m-auto-round span {
+    display: none;
+  }
+  .mobile-app .m-guide-workbar .m-guide-top-btn {
+    padding: 0 6px;
+  }
+  .mobile-app .m-guide-workbar .m-guide-top-btn span:not(.m-menu-dot) {
+    display: none;
   }
 }
 
@@ -2455,23 +2484,40 @@ html[data-theme="endfield"] .mobile-app.is-overlay.is-overlay-hud-v2 {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 4px 8px;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  padding: 5px 8px;
   border-radius: 2px;
   background: color-mix(in srgb, var(--ov-warn, #fb923c) 14%, var(--ov-head));
   border-bottom: 1px solid color-mix(in srgb, var(--ov-warn, #fb923c) 45%, var(--ov-line));
   border-left: 3px solid var(--ov-warn, #fb923c);
 }
+.m-ov-capture-banner.is-error {
+  background: color-mix(in srgb, #f43f5e 18%, var(--ov-head));
+  border-bottom-color: rgba(244, 63, 94, 0.55);
+  border-left-color: #f43f5e;
+}
 .m-ov-capture-banner-text {
-  flex: 1 1 auto;
+  flex: 1 1 160px;
   min-width: 0;
   font-size: 10.5px;
   font-weight: 700;
-  line-height: 1.25;
+  line-height: 1.3;
   color: #fde68a;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.m-ov-capture-banner.is-error .m-ov-capture-banner-text {
+  white-space: normal;
+  color: #ffe4e6;
+}
+.m-ov-capture-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  margin-left: auto;
 }
 .mobile-app .m-ov-capture-banner-btn {
   flex: none;
@@ -2486,17 +2532,30 @@ html[data-theme="endfield"] .mobile-app.is-overlay.is-overlay-hud-v2 {
   line-height: 1.2;
   white-space: nowrap;
 }
+.mobile-app .m-ov-capture-banner-btn.is-force {
+  border-color: rgba(255, 230, 0, 0.72);
+  background: rgba(255, 230, 0, 0.16);
+  color: #ffe600;
+}
+.mobile-app .m-ov-capture-banner-btn.is-force.is-armed {
+  border-color: #f43f5e;
+  background: rgba(225, 29, 72, 0.32);
+  color: #ffffff;
+}
 .m-ov-picker-sheet {
   flex: 0 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  max-height: calc(100% - 68px);
+  gap: 5px;
+  max-height: calc(100% - 48px);
   overflow: hidden;
-  padding: 7px 8px;
+  padding: 6px 8px 8px;
   background: var(--ov-track);
   border-bottom: 1.5px solid var(--ov-accent);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.78);
+  position: relative;
+  z-index: 6;
 }
 .m-ov-picker-search-row {
   display: flex;
@@ -2624,9 +2683,13 @@ html[data-theme="endfield"] .mobile-app.is-overlay.is-overlay-hud-v2 {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  max-height: min(156px, 36dvh);
+  max-height: min(172px, 46dvh);
   overflow-y: auto;
   overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ov-accent) rgba(255, 255, 255, 0.08);
+  padding-right: 2px;
+  padding-bottom: 8px;
 }
 .mobile-app .m-ov-picker-item {
   width: 100%;
@@ -2847,6 +2910,44 @@ html[data-theme="endfield"] .mobile-app.is-overlay.is-overlay-hud-v2 {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(58px, 1fr));
   gap: 6px;
+}
+@media (min-width: 560px) {
+  .m-ov-op-grid {
+    grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+    gap: 8px;
+  }
+}
+@media (min-width: 600px) {
+  .m-turn-operators,
+  .m-guide-info .m-operators {
+    grid-template-columns: repeat(auto-fill, minmax(112px, 144px));
+    gap: 8px;
+  }
+  .m-guide-info .ak-operator-card .ak-operator-art {
+    max-height: 126px;
+    aspect-ratio: 1 / 1;
+  }
+}
+@media (min-width: 720px) {
+  .m-plan-grid.m-plan-grid-compact {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    align-items: start;
+  }
+}
+.mobile-app .m-sysmenu-item.is-danger {
+  border-color: rgba(244, 63, 94, 0.45);
+  color: #fda4af;
+}
+.m-lan-host-status.is-warn {
+  border-color: rgba(251, 191, 36, 0.55);
+  background: rgba(251, 191, 36, 0.1);
+}
+.m-ov-wave-hint.is-error {
+  border-color: rgba(244, 63, 94, 0.55);
+  background: rgba(244, 63, 94, 0.12);
+  color: #ffe4e6;
 }
 .m-ov-op-card {
   position: relative;

@@ -423,6 +423,12 @@ export function MobileCaptureToggle({
   const isTelemetry = variant
     ? variant === 'telemetry'
     : (PRODUCT_BRAND.id === 'telemetry' || PRODUCT_BRAND.mode === 'telemetry');
+  const [confirmForce, setConfirmForce] = useState(false);
+  useEffect(() => {
+    if (!confirmForce) return;
+    const t = window.setTimeout(() => setConfirmForce(false), 5000);
+    return () => window.clearTimeout(t);
+  }, [confirmForce]);
   const msgSuffix = typeof capture?.messages === 'number' ? ` · ${capture.messages} 帧` : '';
   const statusSubtitle = running
     ? (isTelemetry
@@ -466,7 +472,7 @@ export function MobileCaptureToggle({
             <AlertTriangle size={12} /> {capture.message}
           </span>
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-            {!running && /加速器|其他 VPN/.test(capture.message) && (
+            {!running && /加速器|其他 VPN|梯子/.test(capture.message) && (
               <button
                 type="button"
                 className="m-secondary"
@@ -475,14 +481,22 @@ export function MobileCaptureToggle({
                   padding: '2px 8px',
                   borderRadius: 2,
                   fontSize: 10.5,
-                  borderColor: 'rgba(255, 230, 0, 0.72)',
-                  background: 'rgba(255, 230, 0, 0.14)',
-                  color: '#ffe600',
+                  borderColor: confirmForce ? '#f43f5e' : 'rgba(255, 230, 0, 0.72)',
+                  background: confirmForce ? 'rgba(225, 29, 72, 0.28)' : 'rgba(255, 230, 0, 0.14)',
+                  color: confirmForce ? '#ffe4e6' : '#ffe600',
                   fontWeight: 700,
                 }}
-                onClick={() => (window.PRTSCapture?.startForce ? window.PRTSCapture.startForce() : onStart())}
+                onClick={() => {
+                  if (!confirmForce) {
+                    setConfirmForce(true);
+                    return;
+                  }
+                  setConfirmForce(false);
+                  if (window.PRTSCapture?.startForce) window.PRTSCapture.startForce();
+                  else onStart();
+                }}
               >
-                强行接管开启
+                {confirmForce ? '将断开梯子 · 点此确认' : '强行接管开启'}
               </button>
             )}
             <button
@@ -745,8 +759,9 @@ export function MobileSeatCards({
           return (
             <div
               key={s.seat}
-              className={`mlite-seat-card${s.isSelf ? ' is-self' : ''}${clampedEscaped > 0 ? ' is-escaped' : ''}${seatPrep?.isSoloBottleneck ? ' is-prep-solo' : ''}`}
+              className={`mlite-seat-card${s.isSelf ? ' is-self' : ''}${isElim ? ' is-elim' : ''}${clampedEscaped > 0 ? ' is-escaped' : ''}${seatPrep?.isSoloBottleneck ? ' is-prep-solo' : ''}`}
               data-prep-solo={seatPrep?.isSoloBottleneck ? 'true' : undefined}
+              data-elim={isElim ? 'true' : undefined}
             >
               <div className="mlite-seat-top">
                 <span className="mlite-seat-name" title={s.name}>
@@ -754,6 +769,7 @@ export function MobileSeatCards({
                   <span className="mlite-seat-name-text">{s.name}</span>
                 </span>
                 <span className="mlite-hp-tier">
+                  {isElim && <span className="mlite-elim-badge">已淘汰</span>}
                   {seatPrep && (
                     <span
                       className={`mlite-prep-badge is-${seatPrep.state}`}
@@ -951,22 +967,29 @@ export function MobileBossRankCard({
         </span>
       </div>
       <div className="mlite-boss-rows">
-        {players.map(p => {
-          const rawPct = typeof p.bossHpPct === 'number' && Number.isFinite(p.bossHpPct)
-            ? p.bossHpPct
-            : (Number.isFinite(p.sharePct) ? p.sharePct : 0);
-          const pct = Math.max(0, Math.min(100, Math.floor(rawPct)));
-          return (
-            <div key={p.seat} className="mlite-boss-row">
-              <b style={{ color: p.rank === 1 ? '#fde047' : '#94a3b8', minWidth: 20 }}>#{p.rank}</b>
-              <span className={`mlite-boss-name${p.isSelf ? ' is-self' : ''}`}>
-                {p.isSelf ? '我·' : ''}{p.name}
-              </span>
-              <b style={{ color: '#ffffff' }}>{fmtTelemetryWan(p.damage ?? 0)}</b>
-              <span className="mlite-boss-share">{pct}%</span>
-            </div>
-          );
-        })}
+        {(() => {
+          const maxDmg = Math.max(1, ...players.map(item => item.damage ?? 0));
+          return players.map(p => {
+            const rawPct = typeof p.bossHpPct === 'number' && Number.isFinite(p.bossHpPct)
+              ? p.bossHpPct
+              : (Number.isFinite(p.sharePct) ? p.sharePct : 0);
+            const pct = Math.max(0, Math.min(100, Math.floor(rawPct)));
+            const barWidth = Math.max(4, Math.min(100, Math.round(((p.damage ?? 0) / maxDmg) * 100)));
+            return (
+              <div key={p.seat} className="mlite-boss-row">
+                <b className="mlite-boss-rank" style={{ color: p.rank === 1 ? '#fde047' : '#94a3b8' }}>#{p.rank}</b>
+                <span className={`mlite-boss-name${p.isSelf ? ' is-self' : ''}`} title={p.name}>
+                  {p.isSelf ? '我·' : ''}{p.name}
+                </span>
+                <span className="mlite-boss-bar" aria-hidden="true">
+                  <i className={p.isSelf ? 'is-self' : p.rank === 1 ? 'is-top' : undefined} style={{ width: `${barWidth}%` }} />
+                </span>
+                <b className="mlite-boss-dmg">{fmtTelemetryWan(p.damage ?? 0)}</b>
+                <span className="mlite-boss-share">{pct}%</span>
+              </div>
+            );
+          });
+        })()}
       </div>
     </section>
   );

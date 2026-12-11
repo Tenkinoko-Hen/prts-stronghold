@@ -112,6 +112,8 @@ export interface GameOverlayViewportState {
   prtsFocused: boolean;
   occluded: boolean;
   prtsOccluded?: boolean;
+  shopUiVisible?: boolean;
+  companionUiVisible?: boolean;
   dragging: boolean;
 }
 
@@ -137,6 +139,8 @@ export interface GameOverlayBridgeState {
   prtsFocused?: boolean;
   occluded?: boolean;
   prtsOccluded?: boolean;
+  shopUiVisible?: boolean;
+  companionUiVisible?: boolean;
   clientSource?: 'pc' | 'mumu' | 'ldplayer' | 'none';
   viewportWidth?: number;
   viewportHeight?: number;

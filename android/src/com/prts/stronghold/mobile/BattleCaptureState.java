@@ -582,6 +582,9 @@ final class BattleCaptureState {
         return Collections.unmodifiableList(new ArrayList<>(bannedCovenants));
     }
 
+    static synchronized String currentStatus() { return status; }
+    static synchronized String currentMessage() { return message; }
+
     static synchronized void setStatus(boolean active, String nextStatus, String detail) {
         stateVersion++;
         running = active;

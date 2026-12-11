@@ -109,7 +109,21 @@ final class GuideWebView {
         view.addJavascriptInterface(new DisplayBridge(context.getApplicationContext()), "PRTSDisplay");
         view.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
-                return MainActivity.openFileChooserFromWebView(context, filePathCallback, fileChooserParams);
+                if (overlay) {
+                    new Handler(Looper.getMainLooper()).post(() ->
+                        android.widget.Toast.makeText(context.getApplicationContext(),
+                            "悬浮窗内无法直接选择截图/视频，请切回主应用打开工单上传附件",
+                            android.widget.Toast.LENGTH_LONG).show());
+                    return false;
+                }
+                boolean opened = MainActivity.openFileChooserFromWebView(context, filePathCallback, fileChooserParams);
+                if (!opened) {
+                    new Handler(Looper.getMainLooper()).post(() ->
+                        android.widget.Toast.makeText(context.getApplicationContext(),
+                            "无法打开系统文件选择器，请在主应用内重新打开工单上传",
+                            android.widget.Toast.LENGTH_LONG).show());
+                }
+                return opened;
             }
         });
         view.setWebViewClient(new WebViewClient() {
@@ -138,7 +152,10 @@ final class GuideWebView {
             }
             @Override public boolean onRenderProcessGone(WebView web, RenderProcessGoneDetail detail) {
                 activeViews.remove(web);
-                updates.handleRendererCrash();
+                // 仅在渲染进程真正崩溃时才触发待确认热更回滚；系统低内存(LMK)回收后台进程不误杀健康补丁
+                if (detail == null || detail.didCrash()) {
+                    updates.handleRendererCrash();
+                }
                 // 返回 true 拦截系统默认崩溃，防止《明日方舟》高内存压力回收 WebView 渲染进程时连带杀掉悬浮球与抓包服务
                 if (onRendererGone != null) {
                     new Handler(Looper.getMainLooper()).post(onRendererGone);
@@ -192,6 +209,18 @@ final class GuideWebView {
                         .putExtra("scanId", id)
                         .putExtra("mode", "covenant")
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS));
+                    // 国产 ROM（小米/OPPO/vivo/华为）静默拦截后台弹出界面时 5s 自动恢复悬浮窗并提示引导
+                    main.postDelayed(() -> {
+                        if (CovenantScanState.matches(id) && CovenantScanState.permissionPending() && !CapturePermissionActivity.isActive()) {
+                            CovenantScanState.set("error", "系统拦截了后台截屏弹窗，请在系统权限中开启「后台弹出界面」或切回主应用授权");
+                            OverlayService.showAfterScan();
+                            try {
+                                android.widget.Toast.makeText(context,
+                                    "系统拦截了后台弹窗，请到应用权限中开启「后台弹出界面」后重试",
+                                    android.widget.Toast.LENGTH_LONG).show();
+                            } catch (RuntimeException ignored) {}
+                        }
+                    }, 5000L);
                 } catch (RuntimeException error) {
                     CovenantScanState.set("error", "无法打开截屏授权，请从应用内重新启动识别");
                     OverlayService.showAfterScan();
@@ -231,6 +260,17 @@ final class GuideWebView {
                         .putExtra("mode", "round")
                         .putExtra("roundMode", true)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS));
+                    main.postDelayed(() -> {
+                        if (RoundScanState.matches(id) && RoundScanState.is("permission") && !CapturePermissionActivity.isActive()) {
+                            RoundScanState.stop("系统拦截了后台截屏弹窗，请开启「后台弹出界面」权限或从主应用授权");
+                            OverlayService.showAfterScan();
+                            try {
+                                android.widget.Toast.makeText(context,
+                                    "系统拦截了后台弹窗，请到应用权限中开启「后台弹出界面」后重试",
+                                    android.widget.Toast.LENGTH_LONG).show();
+                            } catch (RuntimeException ignored) {}
+                        }
+                    }, 5000L);
                 } catch (RuntimeException error) {
                     RoundScanState.stop("无法打开截屏授权，请重试");
                     OverlayService.showAfterScan();
@@ -356,6 +396,9 @@ final class GuideWebView {
         }
         @JavascriptInterface public void collapseDrawer() {
             OverlayService.collapseDrawerFromBridge();
+        }
+        @JavascriptInterface public void stopOverlay() {
+            OverlayService.stopActive();
         }
     }
 

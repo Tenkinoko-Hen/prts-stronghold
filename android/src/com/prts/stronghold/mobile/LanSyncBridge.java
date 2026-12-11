@@ -7,8 +7,11 @@ import android.webkit.JavascriptInterface;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.ConnectException;
 import java.net.InetSocketAddress;
+import java.net.NoRouteToHostException;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -234,8 +237,33 @@ final class LanSyncBridge {
         disconnectStatic();
     }
 
+    static String classifyLanError(Throwable ex) {
+        if (ex == null) return "连接副屏主机失败，请确认同一 Wi-Fi 且主机端已开启广播";
+        if (ex instanceof ConnectException) {
+            return "连接被拒绝：请确认主机端已开启无线副屏广播，并放行电脑防火墙端口";
+        }
+        if (ex instanceof NoRouteToHostException) {
+            return "无法访问该局域网地址：请确认手机已连接同一 Wi-Fi 或个人热点（勿使用纯流量）";
+        }
+        if (ex instanceof SocketTimeoutException) {
+            return "连接超时：请确认双端在同一 Wi-Fi / 热点下、未开启路由器 AP 隔离且关闭梯子";
+        }
+        String msg = ex.getMessage();
+        if (msg != null) {
+            String lower = msg.toLowerCase(java.util.Locale.ROOT);
+            if (lower.contains("enetunreach") || lower.contains("network is unreachable") || lower.contains("ehostunreach")) {
+                return "当前未连接可用局域网：请开启 Wi-Fi 或个人热点后重试";
+            }
+            if (lower.contains("econnrefused") || lower.contains("connection refused")) {
+                return "连接被拒绝：请确认主机端已开启无线副屏广播，并放行电脑防火墙端口";
+            }
+        }
+        return "连接副屏主机失败，请确认同一 Wi-Fi 且配对地址与端口正确";
+    }
+
     private static void pollLoop(int runGen, String targetHost, int targetPort, String pin) {
         int consecutiveErrors = 0;
+        boolean everConnected = false;
         while (true) {
             synchronized (LOCK) {
                 if (!active || generation != runGen) return;
@@ -257,6 +285,7 @@ final class LanSyncBridge {
                     return;
                 }
                 consecutiveErrors = 0;
+                everConnected = true;
                 long now = System.currentTimeMillis();
                 String prodName = json.optString("productName", "PC");
                 synchronized (LOCK) {
@@ -270,20 +299,31 @@ final class LanSyncBridge {
                 pushOverlayHint(json);
             } catch (Exception ex) {
                 consecutiveErrors += 1;
+                String diagnosed = classifyLanError(ex);
+                boolean fastFail = (ex instanceof ConnectException || ex instanceof NoRouteToHostException
+                    || diagnosed.contains("未连接可用局域网") || diagnosed.contains("连接被拒绝"));
                 synchronized (LOCK) {
                     if (generation != runGen) return;
-                    if (consecutiveErrors >= 6) {
-                        active = false;
-                        status = "error";
-                        error = "连接电脑端超时，请确认同一 Wi-Fi 且电脑端已开启无线副屏";
-                        return;
+                    if (!everConnected) {
+                        int limit = fastFail ? 2 : 4;
+                        if (consecutiveErrors >= limit) {
+                            active = false;
+                            status = "error";
+                            error = diagnosed;
+                            return;
+                        }
+                        status = "connecting";
+                        error = "正在连接主机…（" + consecutiveErrors + "/" + limit + "）";
+                    } else {
+                        // 已成功配对进入副屏后遇到网络波动：保留副屏并持续退避自动重连，不强制踢回主页
+                        status = "reconnecting";
+                        error = "网络波动，正在自动重连主机… " + diagnosed;
                     }
-                    status = "reconnecting";
-                    error = "正在重连电脑端…";
                 }
             }
+            long sleepMs = consecutiveErrors <= 0 ? 1000L : Math.min(3500L, 1000L + consecutiveErrors * 500L);
             try {
-                Thread.sleep(1000L);
+                Thread.sleep(sleepMs);
             } catch (InterruptedException interrupted) {
                 return;
             }

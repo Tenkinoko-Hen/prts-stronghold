@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { META_COMPS, type MetaCompGuide } from '../data/strongholdData';
+import { resolveOperatorAvatars } from '../data/prtsAvatars';
 import { CURRENT_SEQUENCE_ID, getActiveSeasonCatalog, resolveCompSequence } from '../data/seasonCatalog';
 import { buildPlazaGuidesAndMaps, loadCachedPlazaState } from '../shared/plazaSyncStore';
 import {
@@ -236,7 +237,7 @@ function MobileBossPlayersCard({
   return (
     <section className="ms-card" aria-label="Boss 战 4 人伤害与 DPS 排行">
       <header className="ms-card-head">
-        <span><b className="d-prts-slash">//</b>{boss.name || '首领'} · Boss 战 4 人伤害与 DPS 排行</span>
+        <span className="ms-boss-head-title"><b className="d-prts-slash">//</b>{boss.name || '首领'} · Boss 伤害与 DPS 排行</span>
         {headerAction ?? (
           <small>
             全队 {formatTelemetryTotal(boss.teamDamage)}
@@ -762,9 +763,10 @@ export function MobileSecondScreen({
     }),
     [isTelemetryBrand, lan.payload, lanPoolTargets, report, reportEnded],
   );
+  const hasLiveMatch = Boolean(report || (mobileCapture && ((mobileCapture.round ?? 0) > 0 || mobileCapture.running)));
   const statusText = isReconnecting
     ? '重连中…'
-    : !report
+    : !hasLiveMatch
       ? '待开局'
       : reportEnded
         ? `回放 · R${String(liveRound).padStart(2, '0')}`
@@ -776,7 +778,7 @@ export function MobileSecondScreen({
       <header className="ms-topbar" data-tab-count={tabs.length}>
         <div className="ms-brand">
           <span className="ms-chip" title={brandTitle}>{brandChipLabel}</span>
-          <span className="ms-live-pill" data-tone={isReconnecting ? 'warn' : report && !reportEnded ? 'live' : 'idle'}>
+          <span className="ms-live-pill" data-tone={isReconnecting ? 'warn' : hasLiveMatch && !reportEnded ? 'live' : 'idle'}>
             <i />
             {statusText}
           </span>
@@ -1283,12 +1285,13 @@ export function MobileSecondScreen({
                   <div className="ms-core-ops">
                     {(activePhase?.fieldOperators ?? []).map((op, idx) => {
                       const isBannedOp = bannedOpNormSet.has(normalizeBanOperatorName(op.name));
+                      const displayTier = resolveOperatorAvatars(op.name)[0]?.canonicalTier || op.tier;
                       return (
                         <div key={`${op.name}-${idx}`} className={`ms-core-op-chip${isBannedOp ? ' is-banned' : ''}`}>
                           <CompactOperatorBadge name={op.name} size={22} />
                           <div>
                             <strong>{op.name}{isBannedOp ? ' · 禁' : ''}</strong>
-                            <small>{op.tier}阶 · {op.role}</small>
+                            <small>{displayTier}阶 · {op.role}</small>
                           </div>
                         </div>
                       );
@@ -1512,12 +1515,13 @@ export function MobileSecondScreen({
               <div className="ms-core-ops">
                 {(activePhase?.fieldOperators ?? []).map((op, i) => {
                   const isBannedOp = bannedOpNormSet.has(normalizeBanOperatorName(op.name));
+                  const displayTier = resolveOperatorAvatars(op.name)[0]?.canonicalTier || op.tier;
                   return (
                     <div key={`${op.name}-${i}`} className={`ms-core-op-chip${isBannedOp ? ' is-banned' : ''}`}>
                       <CompactOperatorBadge name={op.name} size={22} />
                       <div>
                         <strong>{op.name}{isBannedOp ? ' · 禁' : ''}</strong>
-                        <small>{op.tier}阶 · {op.role}</small>
+                        <small>{displayTier}阶 · {op.role}</small>
                       </div>
                     </div>
                   );

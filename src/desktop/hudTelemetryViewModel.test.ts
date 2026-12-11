@@ -40,6 +40,7 @@ import {
   resolveHudChosenWaveRound,
   resolveHudLegacySyncLockTransition,
   resolveHudV2BossStageTransition,
+  resolvePopulatedMultiSeats,
   shouldAutoSwitchDpsOnHudV2Expand,
   sortCompanionSeatsToMatchNativeHud,
   stepHudV2GuideFontPx,
@@ -3302,4 +3303,113 @@ test('stripStrategistOverlaySuffix removes skill suffix while preserving clean b
   assert.match(html, />苏苏洛</);
   assert.match(html, />伊奥莱塔·罗素</);
   assert.doesNotMatch(html, />[^<]*(?:强制休整|统御号令)[^<]*</);
+});
+
+test('2-player duo and 3-player trio private rooms filter unfilled phantom seats, vertically center left companion frames, and hide cleanly when companionUiVisible=false', async () => {
+  const { computeCompanionSlotGeometry } = await import('./shopOverlayGeometry');
+  const { default: GameOverlayApp } = await import('./GameOverlayApp');
+
+  // 1. 2-player (duo) private room with legacy zero-leak placeholders on empty seats 3 & 4
+  const duoReport = readBattleReport({
+    capture: { match: 9801, round: 9, self: 2, phase: 'prep' },
+    live_phase: 'prep',
+    battle_config: { mode_id: 'mode_multi_hard' },
+    players: { 1: '缪尔赛思博士', 2: '复奏博士' },
+    hp: { 1: 25, 2: 8 },
+    shop_levels: { 1: 5, 2: 5 },
+    player_conn_states: { 1: 1, 2: 1 },
+    player_game_states: { 1: 2, 2: 3 },
+    rounds: {
+      9: { phase: 'prep', leaks: { 1: 14, 2: 15, 3: 0, 4: 0 }, assists: { 1: 1, 2: 11 } },
+    },
+  });
+  assert.deepEqual(resolvePopulatedMultiSeats(duoReport), [1, 2], 'duo room ignores zero-leak empty seats 3 & 4');
+  const duoComp = buildHudCompanionOverlayData({ parsed: duoReport, mode: 'auto', style: 'minimal' });
+  assert.equal(duoComp.visible, true);
+  assert.deepEqual(duoComp.rows.map(r => r.seat), [1, 2]);
+  assert.equal(duoComp.rows.length, 2);
+
+  // 2. 3-player (trio) private room including a KO teammate (must retain KO teammate!)
+  const trioReport = readBattleReport({
+    capture: { match: 9802, round: 11, self: 1, phase: 'prep' },
+    live_phase: 'prep',
+    battle_config: { mode_id: 'mode_multi_hard' },
+    players: { 1: '甲', 2: '乙', 3: '丙' },
+    hp: { 1: 20, 2: 0, 3: 14 },
+    eliminated: { 2: 10 },
+    shop_levels: { 1: 5, 2: 4, 3: 5 },
+    rounds: { 11: { phase: 'prep' } },
+  });
+  assert.deepEqual(resolvePopulatedMultiSeats(trioReport), [1, 2, 3], 'trio room retains KO teammate and excludes empty seat 4');
+  const trioComp = buildHudCompanionOverlayData({ parsed: trioReport, mode: 'auto', style: 'minimal' });
+  assert.deepEqual(trioComp.rows.map(r => r.seat), [1, 2, 3]);
+  assert.equal(trioComp.rows[1].ko, true);
+
+  // 3. Non-contiguous 2-player room (host seat 1 + friend seat 3)
+  const nonContigDuo = readBattleReport({
+    capture: { match: 9803, round: 5, self: 1, phase: 'prep' },
+    battle_config: { mode_id: 'mode_multi_hard' },
+    players: { 1: '房主', 3: '好友' },
+    hp: { 1: 24, 3: 22 },
+    rounds: { 5: { phase: 'prep' } },
+  });
+  assert.deepEqual(resolvePopulatedMultiSeats(nonContigDuo), [1, 3]);
+
+  // 4. Vertical centering geometry for 2P / 3P / 4P at 100% & 90% uiScale
+  const f4s0 = computeCompanionSlotGeometry(0, 1920, 1080, 100, 4);
+  const f4s1 = computeCompanionSlotGeometry(1, 1920, 1080, 100, 4);
+  const f4s2 = computeCompanionSlotGeometry(2, 1920, 1080, 100, 4);
+  const f4s3 = computeCompanionSlotGeometry(3, 1920, 1080, 100, 4);
+  const center4 = (f4s0.avatar.y + f4s3.avatar.y + f4s0.avatar.height) / 2;
+
+  const f2s0 = computeCompanionSlotGeometry(0, 1920, 1080, 100, 2);
+  const f2s1 = computeCompanionSlotGeometry(1, 1920, 1080, 100, 2);
+  const center2 = (f2s0.avatar.y + f2s1.avatar.y + f2s0.avatar.height) / 2;
+  assert.equal(f2s0.avatar.y, f4s1.avatar.y, 'duo slot 0 aligns with 4-player slot 1');
+  assert.equal(f2s1.avatar.y, f4s2.avatar.y, 'duo slot 1 aligns with 4-player slot 2');
+  assert.ok(Math.abs(center2 - center4) <= 0.2, 'duo column shares exact vertical midpoint with 4-player column');
+
+  const f3s0 = computeCompanionSlotGeometry(0, 1920, 1080, 100, 3);
+  const f3s1 = computeCompanionSlotGeometry(1, 1920, 1080, 100, 3);
+  const f3s2 = computeCompanionSlotGeometry(2, 1920, 1080, 100, 3);
+  const center3 = (f3s0.avatar.y + f3s2.avatar.y + f3s0.avatar.height) / 2;
+  assert.ok(Math.abs(center3 - center4) <= 0.2, 'trio column shares exact vertical midpoint with 4-player column');
+  assert.ok(f3s0.avatar.y > f4s0.avatar.y && f3s0.avatar.y < f4s1.avatar.y, 'trio slot 0 sits halfway between 4P slots 0 and 1');
+  assert.ok(Math.abs((f3s1.avatar.y - f3s0.avatar.y) - 126.8) <= 0.2);
+
+  // At 90% uiScale, duo column scales around MiddleLeft y=540 (matching real 2P 90% UI screenshot ~356 / 470)
+  const f2s0_90 = computeCompanionSlotGeometry(0, 1920, 1080, 90, 2);
+  const f2s1_90 = computeCompanionSlotGeometry(1, 1920, 1080, 90, 2);
+  assert.ok(Math.abs(f2s0_90.avatar.y - 353.1) <= 1.0, `duo 90% slot 0 aligns near 353px (got ${f2s0_90.avatar.y})`);
+  assert.ok(Math.abs(f2s1_90.avatar.y - 467.2) <= 1.0, `duo 90% slot 1 aligns near 467px (got ${f2s1_90.avatar.y})`);
+
+  // 5. GameOverlayApp renders ONLY 2 centered slots for duo and auto-hides when companionUiVisible=false
+  const duoHtml = renderToStaticMarkup(createElement(GameOverlayApp, {
+    initialCompanions: duoComp,
+    initialShopUiVisible: false,
+    initialViewport: { width: 1920, height: 1080 },
+  }));
+  assert.match(duoHtml, /data-testid="overlay-avatar-frame-1"/);
+  assert.match(duoHtml, /data-testid="overlay-avatar-frame-2"/);
+  assert.doesNotMatch(duoHtml, /data-testid="overlay-avatar-frame-3"/);
+  assert.doesNotMatch(duoHtml, /data-testid="overlay-avatar-frame-4"/);
+  assert.match(duoHtml, /top:332\.3px/, 'duo avatar 0 rendered at centered slot 1 top');
+  assert.match(duoHtml, /top:459\.1px/, 'duo avatar 1 rendered at centered slot 2 top');
+
+  const hiddenDetailHtml = renderToStaticMarkup(createElement(GameOverlayApp, {
+    initialCompanions: duoComp,
+    initialShopUiVisible: false,
+    initialCompanionUiVisible: false,
+    initialViewport: { width: 1920, height: 1080 },
+  }));
+  assert.doesNotMatch(hiddenDetailHtml, /data-testid="overlay-left-companions"/, 'operator detail auto-hide removes left companions');
+
+  const calOverrideHtml = renderToStaticMarkup(createElement(GameOverlayApp, {
+    initialCompanions: duoComp,
+    initialShopUiVisible: false,
+    initialCompanionUiVisible: false,
+    initialCalibrationPreview: true,
+    initialViewport: { width: 1920, height: 1080 },
+  }));
+  assert.match(calOverrideHtml, /data-testid="overlay-left-companions"/, 'calibration preview overrides companionUiVisible auto-hide');
 });

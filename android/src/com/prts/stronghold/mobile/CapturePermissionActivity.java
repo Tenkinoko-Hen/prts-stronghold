@@ -9,6 +9,9 @@ import android.os.Build;
 import android.os.Bundle;
 
 public class CapturePermissionActivity extends Activity {
+    private static volatile boolean active;
+    static boolean isActive() { return active; }
+
     private String scanId;
     private String mode;
 
@@ -27,6 +30,7 @@ public class CapturePermissionActivity extends Activity {
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
+        active = true;
         scanId = getIntent().getStringExtra("scanId");
         mode = getIntent().getStringExtra("mode");
         if (mode == null || mode.isEmpty()) {
@@ -70,5 +74,10 @@ public class CapturePermissionActivity extends Activity {
             fail("已取消截屏授权，当前条件未更改");
         }
         finish();
+    }
+
+    @Override protected void onDestroy() {
+        active = false;
+        super.onDestroy();
     }
 }

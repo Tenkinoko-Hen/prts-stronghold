@@ -237,6 +237,7 @@ interface PrtsOverlayHudV2Bridge {
   cyclePanelAlpha?(): number;
   toggleLegacyBall?(): boolean;
   collapseDrawer?(): void;
+  stopOverlay?(): void;
   setShopTargets?(json: string): void;
   setShopHighlightEnabled?(enabled: boolean): void;
   setCutoutMarginPct?(pct: number): void;
@@ -563,6 +564,12 @@ export default function MobileApp(props: MobileAppProps) {
   const [zoom, setZoom] = useState(100);
   const [help, setHelp] = useState(false);
   const [lanModal, setLanModal] = useState(false);
+  const [ovForceArmed, setOvForceArmed] = useState(false);
+  useEffect(() => {
+    if (!ovForceArmed) return;
+    const t = window.setTimeout(() => setOvForceArmed(false), 5000);
+    return () => window.clearTimeout(t);
+  }, [ovForceArmed]);
   const [correcting, setCorrecting] = useState(false);
   const [reportCum, setReportCum] = useState(() => savedMobileUi?.reportCum ?? true);
   const [reportRound, setReportRound] = useState(() => savedMobileUi?.reportRound ?? 1);
@@ -1667,25 +1674,52 @@ export default function MobileApp(props: MobileAppProps) {
           </div>
         </header>
 
-        {showOvCaptureBanner && (
-          <div className="m-ov-capture-banner" role="status">
-            <span className="m-ov-capture-banner-text">
-              未开启本机抓包 · 回合/左框/商店描框暂不同步
-            </span>
-            <button
-              type="button"
-              className="m-ov-capture-banner-btn"
-              onClick={() => {
-                if (window.PRTSCapture?.start) {
-                  window.PRTSCapture.start();
-                  captureSync.poll(true);
-                }
-              }}
-            >
-              开启抓包
-            </button>
-          </div>
-        )}
+        {showOvCaptureBanner && (() => {
+          const capErr = captureSync.capture?.status === 'error' ? captureSync.capture.message : '';
+          const isVpnConflict = Boolean(capErr && /加速器|其他 VPN|梯子/.test(capErr));
+          return (
+            <div className={`m-ov-capture-banner${capErr ? ' is-error' : ''}`} role={capErr ? 'alert' : 'status'}>
+              <span className="m-ov-capture-banner-text">
+                {capErr || '未开启本机抓包 · 回合/左框/商店描框暂不同步'}
+              </span>
+              <div className="m-ov-capture-banner-actions">
+                {isVpnConflict && window.PRTSCapture?.startForce && (
+                  <button
+                    type="button"
+                    className={`m-ov-capture-banner-btn is-force${ovForceArmed ? ' is-armed' : ''}`}
+                    onClick={() => {
+                      if (!ovForceArmed) {
+                        setOvForceArmed(true);
+                        return;
+                      }
+                      setOvForceArmed(false);
+                      window.PRTSCapture?.startForce?.();
+                      captureSync.poll(true);
+                    }}
+                  >
+                    {ovForceArmed ? '确认顶掉梯子' : '强行接管'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="m-ov-capture-banner-btn"
+                  onClick={() => {
+                    setOvForceArmed(false);
+                    if (capErr && window.PRTSCapture?.restart) {
+                      window.PRTSCapture.restart();
+                      captureSync.poll(true);
+                    } else if (window.PRTSCapture?.start) {
+                      window.PRTSCapture.start();
+                      captureSync.poll(true);
+                    }
+                  }}
+                >
+                  {capErr ? '重试' : '开启抓包'}
+                </button>
+              </div>
+            </div>
+          );
+        })()}
 
         {ovPickerOpen && (
           <section className="m-ov-picker-sheet" aria-label="内联换阵面板">
@@ -1893,7 +1927,7 @@ export default function MobileApp(props: MobileAppProps) {
     </header>
     {storageError && <p role="alert" className="m-warning">本机未能保存进度，关闭前请记下当前回合。</p>}
     <main className={`m-scroll ${session.step === 'guide' ? 'is-guide' : session.step === 'ban' ? 'is-scan' : session.step === 'library' ? 'is-library' : ''}`} ref={scrollRef} onScroll={handleMainScroll}>
-      {visitedSteps.has('ban') && (
+      {(visitedSteps.has('ban') || session.step === 'ban') && (
         <div className="m-step-panel" hidden={session.step !== 'ban'}>
           <div className="m-scan-layout"><section className="m-scan-controls" aria-label="识别与校正">
         <MobileCaptureToggle
@@ -2011,7 +2045,7 @@ export default function MobileApp(props: MobileAppProps) {
         </div>
       )}
 
-      {visitedSteps.has('plans') && (
+      {(visitedSteps.has('plans') || session.step === 'plans') && (
         <div className="m-step-panel" hidden={session.step !== 'plans'}>
         <div className="m-plans-search-bar">
           <Search size={14} className="m-plans-search-icon" aria-hidden="true" />
@@ -2113,8 +2147,14 @@ export default function MobileApp(props: MobileAppProps) {
         {session.scanComplete === false && <p className="m-warning">本次盟约尚未读全，以下为候选方案。</p>}
         {plazaSyncError && planPool === 's1' && filtered.length > 0 && (
           <div className="m-warning" role="alert" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <span>线上刷新失败：{plazaSyncError}</span>
-            <button type="button" className="m-text-button" disabled={plazaSyncing} onClick={() => void refreshPlaza(false)}>
+            <span style={{ flex: 1, minWidth: 0 }}>线上刷新失败：{plazaSyncError}</span>
+            <button
+              type="button"
+              className="m-text-button"
+              style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
+              disabled={plazaSyncing}
+              onClick={() => void refreshPlaza(false)}
+            >
               {plazaSyncing ? '重试中…' : '重试'}
             </button>
           </div>
@@ -2236,7 +2276,7 @@ export default function MobileApp(props: MobileAppProps) {
         </div>
       )}
 
-      {visitedSteps.has('guide') && (
+      {(visitedSteps.has('guide') || session.step === 'guide') && (
         <div className="m-step-panel is-guide-panel" hidden={session.step !== 'guide'}>
           {!comp ? (
             <div className="m-card" style={{ marginTop: 8 }}>
@@ -2271,7 +2311,7 @@ export default function MobileApp(props: MobileAppProps) {
         </div>
       )}
 
-      {visitedSteps.has('report') && (
+      {(visitedSteps.has('report') || session.step === 'report') && (
         <div className="m-step-panel" hidden={session.step !== 'report'}>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div className="d-report-domain-switch is-mobile" role="tablist" aria-label="战报视图切换">
@@ -2467,7 +2507,7 @@ export default function MobileApp(props: MobileAppProps) {
           </div>
         </div>
       )}
-      {visitedSteps.has('library') && (
+      {(visitedSteps.has('library') || session.step === 'library') && (
         <div className="m-step-panel m-library-keepalive" hidden={session.step !== 'library'}>
           <Suspense fallback={<div style={{ padding: 16 }}>正在载入资料库…</div>}>
             <MobileReference bans={session.bans} onOpenImage={openImage} />
@@ -2594,7 +2634,7 @@ export default function MobileApp(props: MobileAppProps) {
         {banCount > 0 && <button className="m-text-button" onClick={() => { window.PRTSScan?.reset(); dispatch({ type: 'clearBans' }); }}>清空 Ban 选择</button>}
       </div>
     </dialog>
-    {help && <div className="m-modal-backdrop" onClick={() => setHelp(false)}><section className="m-confirm" role="dialog" aria-modal="true" aria-label="使用帮助" onClick={e => e.stopPropagation()}><button className="m-icon-button m-close" aria-label="关闭帮助" onClick={() => setHelp(false)}><X size={18} /></button><h2>识别 → 选方案 → 跟进</h2><p><b>本机实时抓包（免 Root）</b>：开启后仅旁路解析明日方舟对局 TCP 帧，自动同步本局 Ban、回合、<b>下回合出怪种类</b>与<b>实时漏怪/协防兜底数</b>（与系统梯子/加速器互斥，不点开启则保持纯离线模式）。</p><p><b>悬浮入口与自动同步</b>：单击展开侧栏、长按切换顶边战术迷你条；开启本机抓包后自动同步禁选、回合、左框与商店描框；迷你条支持 2~3 行完整显示不截断，点正文可一键折叠，右上角可随时切「兜底」查看应急止损。</p><p><b>核心打卡与分享码</b>：点击干员角标打卡（<b>✓ 已到手 / ★ 已精锐</b>）同步缺卡清单；支持一键导入 <b>PRTS#</b> 超短分享码直达跟打；常用阵容可点星标收藏置顶。</p></section></div>}
+    {help && <div className="m-modal-backdrop" onClick={() => setHelp(false)}><section className="m-confirm" role="dialog" aria-modal="true" aria-label="使用帮助" onClick={e => e.stopPropagation()}><button className="m-icon-button m-close" aria-label="关闭帮助" onClick={() => setHelp(false)}><X size={18} /></button><h2>识别 → 选方案 → 跟进</h2><p><b>本机实时抓包（免 Root）</b>：开启后仅旁路解析明日方舟对局 TCP 帧，自动同步本局 Ban、回合、<b>下回合出怪种类</b>与<b>实时漏怪/协防兜底数</b>（与系统梯子/加速器互斥，建议进局前开启，不点开启则保持纯离线模式）。</p><p><b>悬浮入口与自动同步</b>：进游默认显示顶栏与左侧 4 席伴生条，点顶栏「收球」缩为迷你悬浮球；单击悬浮球展开顶栏，点顶栏展开侧边抽屉，切回桌面自动收球；开启本机抓包后自动同步禁选、回合、左框与商店描框。</p><p><b>核心打卡与分享码</b>：点击干员角标打卡（<b>✓ 已到手 / ★ 已精锐</b>）同步缺卡清单；支持一键导入 <b>PRTS#</b> 超短分享码直达跟打；常用阵容可点星标收藏置顶。</p></section></div>}
     {sysMenuOpen && (
       <div className="m-modal-backdrop" onClick={() => setSysMenuOpen(false)}>
         <section className="m-sysmenu-card" role="dialog" aria-modal="true" aria-label="系统与账号菜单" onClick={e => e.stopPropagation()}>
@@ -2713,6 +2753,34 @@ export default function MobileApp(props: MobileAppProps) {
                 <CircleHelp size={14} />
                 <span className="m-sysmenu-item-text">使用帮助</span>
               </button>
+              {overlay && window.PRTSScan?.isProjectionReady?.() && (
+                <button
+                  type="button"
+                  className="m-sysmenu-item"
+                  onClick={() => {
+                    setSysMenuOpen(false);
+                    getOverlayBridge()?.stopScreenShare?.();
+                  }}
+                >
+                  <X size={14} />
+                  <span className="m-sysmenu-item-text">关闭屏幕共享待机</span>
+                  <span className="m-sysmenu-badge">省电</span>
+                </button>
+              )}
+              {overlay && getOverlayBridge()?.stopOverlay && (
+                <button
+                  type="button"
+                  className="m-sysmenu-item is-danger"
+                  onClick={() => {
+                    setSysMenuOpen(false);
+                    getOverlayBridge()?.stopOverlay?.();
+                  }}
+                >
+                  <X size={14} />
+                  <span className="m-sysmenu-item-text">关闭悬浮助手</span>
+                  <span className="m-sysmenu-badge">退出</span>
+                </button>
+              )}
             </div>
             <button
               type="button"

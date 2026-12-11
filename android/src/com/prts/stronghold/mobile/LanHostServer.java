@@ -22,6 +22,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
 import java.io.IOException;
 import java.io.InputStream;
@@ -36,6 +38,11 @@ final class LanHostServer {
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final Map<String, List<Long>> FAILURES = new HashMap<>();
     private static final Map<String, Long> PEERS = new HashMap<>();
+    private static final ExecutorService CLIENT_POOL = Executors.newFixedThreadPool(4, r -> {
+        Thread t = new Thread(r, "PRTS-LanHost-Worker");
+        t.setDaemon(true);
+        return t;
+    });
     private static ServerSocket server;
     private static volatile boolean enabled;
     private static int port = DEFAULT_PORT;
@@ -81,6 +88,20 @@ final class LanHostServer {
         if (lower.startsWith("wlan") || lower.startsWith("ap") || lower.startsWith("swlan")) return 0;
         if (lower.startsWith("rndis") || lower.startsWith("usb") || lower.startsWith("eth")) return 1;
         return 2;
+    }
+
+    static void ensureKeepalive(Context context) {
+        if (context == null || !enabled) return;
+        Context app = context.getApplicationContext();
+        if (!StrongholdVpnService.isRunning() && !OverlayService.isServiceRunning()) {
+            try {
+                app.startForegroundService(new Intent(app, OverlayService.class).setAction(OverlayService.HOST_KEEPALIVE));
+            } catch (RuntimeException failure) {
+                synchronized (LOCK) {
+                    error = "副屏主机仍在运行，但后台保活续起失败：" + failure.getMessage();
+                }
+            }
+        }
     }
 
     static String setEnabled(Context context, boolean value) {
@@ -200,62 +221,69 @@ final class LanHostServer {
 
     private static void serve(ServerSocket listener) {
         while (!listener.isClosed()) {
-            try (Socket client = listener.accept()) {
-                client.setSoTimeout(2200);
-                String remote = client.getInetAddress().getHostAddress();
-                if (!LanSyncBridge.isPrivateLanIpv4(remote)) {
-                    send(client, 403, failure("仅允许局域网访问"));
-                    continue;
-                }
-                String request = readRequest(client.getInputStream());
-                String[] parts = request.split(" ", 3);
-                if (parts.length != 3 || !"GET".equals(parts[0])) {
-                    send(client, 405, failure("仅支持 GET"));
-                    continue;
-                }
-                URI uri = new URI(parts[1]);
-                String provided = "";
-                for (String pair : String.valueOf(uri.getRawQuery()).split("&")) {
-                    if (pair.startsWith("pin=")) provided = pair.substring(4);
-                }
-                boolean stateRequest = "/api/v1/state".equals(uri.getPath());
-                boolean pairRequest = "/api/v1/pair".equals(uri.getPath());
-                JSONObject body;
-                long now = System.currentTimeMillis();
-                int code;
-                synchronized (LOCK) {
-                    if (listener != server) continue;
-                    List<Long> attempts = FAILURES.computeIfAbsent(remote, key -> new ArrayList<>());
-                    attempts.removeIf(time -> now - time >= 60_000L);
-                    if (attempts.size() >= 8) code = 429;
-                    else if (!validPin(provided)) {
-                        attempts.add(now);
-                        code = attempts.size() >= 8 ? 429 : 401;
-                    } else if (!stateRequest && !pairRequest) code = 404;
-                    else code = 200;
-                    if (code == 200) {
-                        PEERS.put(remote, now);
-                        FAILURES.remove(remote);
-                        lastSyncAt = now;
-                        body = new JSONObject().put("ok", true).put("at", now).put("seq", seq.get())
-                            .put("hostKind", "android").put("product", product).put("productName", productName);
-                        if (stateRequest) body.put("guide", new JSONObject(guideJson));
-                    } else body = failure(code == 401 ? "配对码错误" : code == 429 ? "配对尝试过多" : "路径不存在");
-                }
-                if (code == 200 && stateRequest) {
-                    synchronized (BattleCaptureState.class) {
-                        JSONObject capture = new JSONObject(BattleCaptureState.jsonForLivePoll());
-                        boolean running = capture.optBoolean("running");
-                        boolean hasMatch = capture.optInt("matchSerial") > 0 || capture.optBoolean("bansConfirmed") || capture.optInt("round") > 0;
-                        body.put("status", capture.optString("status", "idle"))
-                            .put("reportEnded", hasMatch && (!running || "end".equals(capture.optString("phase"))))
-                            .put("mobileCapture", running || hasMatch ? capture : JSONObject.NULL)
-                            .put("report", hasMatch ? report(capture) : JSONObject.NULL);
-                    }
-                }
-                send(client, code, body);
-            } catch (Exception ignored) { /* A closed or incomplete client does not end the listener. */ }
+            try {
+                final Socket client = listener.accept();
+                CLIENT_POOL.execute(() -> handleClient(listener, client));
+            } catch (Exception ignored) { /* Closed listener or transient accept error */ }
         }
+    }
+
+    private static void handleClient(ServerSocket listener, Socket client) {
+        try (Socket sock = client) {
+            sock.setSoTimeout(2200);
+            String remote = sock.getInetAddress().getHostAddress();
+            if (!LanSyncBridge.isPrivateLanIpv4(remote)) {
+                send(sock, 403, failure("仅允许局域网访问"));
+                return;
+            }
+            String request = readRequest(sock.getInputStream());
+            String[] parts = request.split(" ", 3);
+            if (parts.length != 3 || !"GET".equals(parts[0])) {
+                send(sock, 405, failure("仅支持 GET"));
+                return;
+            }
+            URI uri = new URI(parts[1]);
+            String provided = "";
+            for (String pair : String.valueOf(uri.getRawQuery()).split("&")) {
+                if (pair.startsWith("pin=")) provided = pair.substring(4);
+            }
+            boolean stateRequest = "/api/v1/state".equals(uri.getPath());
+            boolean pairRequest = "/api/v1/pair".equals(uri.getPath());
+            JSONObject body;
+            long now = System.currentTimeMillis();
+            int code;
+            synchronized (LOCK) {
+                if (listener != server) return;
+                List<Long> attempts = FAILURES.computeIfAbsent(remote, key -> new ArrayList<>());
+                attempts.removeIf(time -> now - time >= 60_000L);
+                if (attempts.size() >= 8) code = 429;
+                else if (!validPin(provided)) {
+                    attempts.add(now);
+                    code = attempts.size() >= 8 ? 429 : 401;
+                } else if (!stateRequest && !pairRequest) code = 404;
+                else code = 200;
+                if (code == 200) {
+                    PEERS.put(remote, now);
+                    FAILURES.remove(remote);
+                    lastSyncAt = now;
+                    body = new JSONObject().put("ok", true).put("at", now).put("seq", seq.get())
+                        .put("hostKind", "android").put("product", product).put("productName", productName);
+                    if (stateRequest) body.put("guide", new JSONObject(guideJson));
+                } else body = failure(code == 401 ? "配对码错误" : code == 429 ? "配对尝试过多" : "路径不存在");
+            }
+            if (code == 200 && stateRequest) {
+                synchronized (BattleCaptureState.class) {
+                    JSONObject capture = new JSONObject(BattleCaptureState.jsonForLivePoll());
+                    boolean running = capture.optBoolean("running");
+                    boolean hasMatch = capture.optInt("matchSerial") > 0 || capture.optBoolean("bansConfirmed") || capture.optInt("round") > 0;
+                    body.put("status", capture.optString("status", "idle"))
+                        .put("reportEnded", hasMatch && (!running || "end".equals(capture.optString("phase"))))
+                        .put("mobileCapture", running || hasMatch ? capture : JSONObject.NULL)
+                        .put("report", hasMatch ? report(capture) : JSONObject.NULL);
+                }
+            }
+            send(sock, code, body);
+        } catch (Exception ignored) { /* A closed or incomplete client does not end the listener. */ }
     }
 
     private static String readRequest(InputStream input) throws IOException {

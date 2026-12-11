@@ -21,8 +21,9 @@ public final class OverlayRoundContinuityTest {
             {2000,899,97,222,172,105,454,644,194,246},
             {2400,1080,115,265,207,126,545,774,233,295},
             {2520,1080,175,325,207,126,605,774,233,295},
-            {2560,1600,0,200,276,168,240,1192,311,393},
-            {2048,1536,0,160,221,135,192,1209,249,315}
+            // 平板 16:10 (excessY=160 -> +80) 与 4:3 (excessY=384 -> +192) 自动居中补偿
+            {2560,1600,0,200,356,168,240,1192,311,393},
+            {2048,1536,0,160,413,135,192,1209,249,315}
         };
         for (int[] row : screens) {
             AndroidOverlayGeometry.ScreenLayout layout = AndroidOverlayGeometry.computeScreenLayout(row[0], row[1], 0, 0, -1);
@@ -39,10 +40,19 @@ public final class OverlayRoundContinuityTest {
                 && bounds.y + bounds.height == Math.min(row[1], first.y + first.height + 6), "shop strip bounds");
         }
         for (int slot = 0; slot < 6; slot++) check(AndroidOverlayGeometry.resolveVisualShopSlot(slot) == 5-slot, "slot reversal");
-        check(AndroidOverlayGeometry.resolveHorizontalInset(2000, 899, 13, 62, -1) == 62, "cutout precedence");
+        // 超宽屏+挖孔取 max(cutout, ultraWide)，不再被单侧小挖孔短路导致暴偏
+        check(AndroidOverlayGeometry.resolveHorizontalInset(2000, 899, 13, 62, -1) == 97, "ultra-wide + cutout takes max");
+        check(AndroidOverlayGeometry.resolveHorizontalInset(2640, 1080, 120, 0, -1) == 235, "22:9 + notch takes ultra-wide safe zone");
+        check(AndroidOverlayGeometry.resolveHorizontalInset(2316, 904, 100, 0, -1) == 249, "23:9 cover screen + notch takes ultra-wide safe zone");
+        check(AndroidOverlayGeometry.resolveHorizontalInset(2400, 1080, 120, 0, -1) == 120, "20:9 deep notch still honored");
         check(AndroidOverlayGeometry.resolveHorizontalInset(2000, 899, 13, 62, 0) == 0, "manual zero");
         check(AndroidOverlayGeometry.resolveHorizontalInset(2000, 899, 13, 62, 7) == 140, "manual margin");
         check(AndroidOverlayGeometry.resolveHorizontalInset(2000, 899, 500, 0, -1) == 240, "cutout cap");
+        // 大折叠近方/竖偏内屏判为宽画布 HUD，普通手机竖屏/折叠窄外屏保持缩球模式
+        check(AndroidOverlayGeometry.isWideHudCanvas(2000, 2000, 3.0f), "foldable 1:1 inner screen enables wide HUD");
+        check(AndroidOverlayGeometry.isWideHudCanvas(1812, 2176, 3.0f), "foldable portrait-biased inner screen enables wide HUD");
+        check(!AndroidOverlayGeometry.isWideHudCanvas(1080, 2400, 3.0f), "phone portrait stays compact ball mode");
+        check(!AndroidOverlayGeometry.isWideHudCanvas(904, 2316, 2.75f), "foldable narrow cover portrait stays ball mode");
         check(OverlayService.normalizeCutoutMarginPct(-5) == -1 && OverlayService.normalizeCutoutMarginPct(19) == 12
             && OverlayService.normalizeCutoutMarginPct(0) == 0, "margin preference limits");
         for (String phase : Arrays.asList("idle", "lobby", "end"))
@@ -319,6 +329,65 @@ public final class OverlayRoundContinuityTest {
             2, "队友B", false, 24, 2, 0, 1, 0, 0, yanAndSwift, "鸭爵", 3, 1);
         check("鸭爵".equals(richSeat.strategist) && richSeat.deployedCount == 3 && richSeat.goldenCount == 1,
             "SeatLeakRow carries strategist and unit counts");
+
+        // 2-player (duo) & 3-player (trio) room filtering and vertical centering geometry
+        List<BattleCaptureState.SeatLeakRow> duoRaw = Arrays.asList(
+            new BattleCaptureState.SeatLeakRow(1, "缪尔赛思博士", false, 25, 5, 14, 1, 0, 0, Collections.<BattleCaptureState.BondStatus>emptyList()),
+            new BattleCaptureState.SeatLeakRow(2, "复奏博士", true, 8, 5, 15, 11, 0, 0, Collections.<BattleCaptureState.BondStatus>emptyList()),
+            new BattleCaptureState.SeatLeakRow(3, "3P", false, -1, 0, 0, 0, 0, 0, Collections.<BattleCaptureState.BondStatus>emptyList()),
+            new BattleCaptureState.SeatLeakRow(4, "4P", false, -1, 0, 0, 0, 0, 0, Collections.<BattleCaptureState.BondStatus>emptyList())
+        );
+        List<BattleCaptureState.SeatLeakRow> duoFiltered = OverlayService.filterPopulatedCompanionSeats(duoRaw);
+        check(duoFiltered.size() == 2 && duoFiltered.get(0).seat == 1 && duoFiltered.get(1).seat == 2,
+            "Duo private room drops unfilled phantom seats 3 & 4");
+
+        List<BattleCaptureState.SeatLeakRow> trioRaw = Arrays.asList(
+            new BattleCaptureState.SeatLeakRow(1, "甲", true, 20, 5, 0, 0, 0, 0, Collections.<BattleCaptureState.BondStatus>emptyList()),
+            new BattleCaptureState.SeatLeakRow(2, "乙", false, 0, 4, 3, 0, 0, 0, Collections.<BattleCaptureState.BondStatus>emptyList()),
+            new BattleCaptureState.SeatLeakRow(3, "丙", false, 14, 5, 1, 2, 0, 0, Collections.<BattleCaptureState.BondStatus>emptyList()),
+            new BattleCaptureState.SeatLeakRow(4, "4P", false, -1, 0, 0, 0, 0, 0, Collections.<BattleCaptureState.BondStatus>emptyList())
+        );
+        List<BattleCaptureState.SeatLeakRow> trioFiltered = OverlayService.filterPopulatedCompanionSeats(trioRaw);
+        check(trioFiltered.size() == 3 && trioFiltered.get(1).seat == 2,
+            "Trio private room retains KO teammate and drops unfilled seat 4");
+
+        AndroidOverlayGeometry.ScreenLayout fhd = AndroidOverlayGeometry.computeScreenLayout(1920, 1080, 0, 0, -1, 3.0f);
+        int y4_0 = AndroidOverlayGeometry.leftCompanionSlotY(fhd, 0, 4);
+        int y4_1 = AndroidOverlayGeometry.leftCompanionSlotY(fhd, 1, 4);
+        int y4_2 = AndroidOverlayGeometry.leftCompanionSlotY(fhd, 2, 4);
+        int y2_0 = AndroidOverlayGeometry.leftCompanionSlotY(fhd, 0, 2);
+        int y2_1 = AndroidOverlayGeometry.leftCompanionSlotY(fhd, 1, 2);
+        int y3_0 = AndroidOverlayGeometry.leftCompanionSlotY(fhd, 0, 3);
+        int y3_2 = AndroidOverlayGeometry.leftCompanionSlotY(fhd, 2, 3);
+        check(y2_0 == y4_1 && y2_1 == y4_2, "Android duo slots align vertically with 4-player slots 1 & 2");
+        check(y3_0 > y4_0 && y3_0 < y4_1 && Math.abs((y3_0 + y3_2) - (y4_0 + AndroidOverlayGeometry.leftCompanionSlotY(fhd, 3, 4))) <= 2,
+            "Android trio slots center symmetrically around 4-player column midpoint");
+
+        // Operator detail pixel predicates & hysteresis state machine
+        check(AndroidOverlayGeometry.isCrimsonExitPixel(170, 24, 32), "Crimson exit door red matches");
+        check(!AndroidOverlayGeometry.isCrimsonExitPixel(160, 155, 150), "Neutral gray is not crimson exit door");
+        check(AndroidOverlayGeometry.isDetailBlueBarPixel(0, 152, 245), "Cyan-blue operator detail HP bar matches");
+        check(!AndroidOverlayGeometry.isDetailBlueBarPixel(200, 210, 220), "Light gray is not detail blue bar");
+
+        AndroidOverlayGeometry.BoardHudProbeState probe = new AndroidOverlayGeometry.BoardHudProbeState();
+        // Fail-open when board exit door never seen and no blue bar
+        check(!probe.update(false, 0f, false) && !probe.update(false, 0f, false),
+            "BoardHudProbeState fails open when exit door never seen and no blue bar");
+        // Latch on seeing crimson exit door -> 2-tick hide on Operator Detail -> 1-tick instant restore
+        check(!probe.update(false, 0.80f, false) && probe.boardAnchorSeenOnce, "Crimson exit door latches boardAnchorSeenOnce");
+        check(!probe.update(false, 0f, true), "First missing-exit tick debounces without flicker");
+        check(probe.update(false, 0f, true), "Second missing-exit tick auto-hides left companion for Operator Detail");
+        check(!probe.update(false, 0.80f, false), "Returning to board restores left companion in 1 tick");
+
+        // Left-docked ribbon fallback relies on blue bar
+        AndroidOverlayGeometry.BoardHudProbeState blockedProbe = new AndroidOverlayGeometry.BoardHudProbeState();
+        check(!blockedProbe.update(true, 0f, true), "Left-docked ribbon debounces first blue-bar tick");
+        check(blockedProbe.update(true, 0f, true), "Left-docked ribbon auto-hides on 2nd blue-bar tick");
+        check(!blockedProbe.update(true, 0f, false), "Left-docked ribbon restores when blue bar disappears");
+
+        check(OverlayService.shouldHideLeftCompanionForDetail(true, false), "Auto-hide suppresses left companion");
+        check(OverlayService.shouldHideLeftCompanionForDetail(false, true), "Quick-hide toggle suppresses left companion");
+        check(!OverlayService.shouldHideLeftCompanionForDetail(false, false), "Both false keeps left companion visible");
 
         System.out.println("OverlayRoundContinuity: " + checks + " checks passed");
     }

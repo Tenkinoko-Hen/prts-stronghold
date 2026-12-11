@@ -13,10 +13,14 @@ import android.net.ConnectivityManager;
 import android.net.LinkAddress;
 import android.net.LinkProperties;
 import android.net.Network;
+import android.net.NetworkRequest;
 import android.net.VpnService;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
+import android.widget.Toast;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -31,11 +35,13 @@ import java.nio.channels.SocketChannel;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import android.net.NetworkCapabilities;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -52,15 +58,26 @@ public final class StrongholdVpnService extends VpnService {
     static final String ACTION_RESTART = "com.prts.stronghold.mobile.VPN_RESTART";
 
     static final String EXTRA_FORCE_TAKEOVER = "force_takeover";
-    static final String VPN_CONFLICT = "检测到系统已开启加速器或其他 VPN：为防明日方舟掉线已暂停接管。请先关闭加速器后重试，或在开局前再次点击强行接管";
+    static final String VPN_CONFLICT = "检测到系统已开启加速器/梯子或其他 VPN：为防明日方舟掉线已暂停接管。建议先关闭加速器后重试；若强行接管将立刻断开当前梯子/加速器，关闭抓包后需手动重开";
     private static final String TUN_ADDRESS = "10.215.173.1";
     private static final byte[] WINDOW_PROBE = {0};
+    private static volatile Handler mainHandler;
+    private static Handler mainHandler() {
+        Handler h = mainHandler;
+        if (h == null) {
+            h = new Handler(Looper.getMainLooper());
+            mainHandler = h;
+        }
+        return h;
+    }
 
     private static final String CHANNEL_ID = "prts_vpn_capture";
     private static final int NOTIFICATION_ID = 4102;
     private static final int MTU = 1500;
     private static final int MSS = 1400;
     private static final int MAX_TCP_INFLIGHT = 65535;
+    private static final int MAX_TCP_SESSIONS = 512;
+    private static final int MAX_UDP_SESSIONS = 256;
     private static final long TCP_CONNECT_TIMEOUT_MS = 10_000L;
     private static final long TCP_IDLE_MS = 180_000L;
     private static final long TCP_CLOSING_MS = 15_000L;
@@ -79,33 +96,68 @@ public final class StrongholdVpnService extends VpnService {
         "tw.txwy.and.arknights"
     };
 
-    private static volatile StrongholdVpnService active;
-    static boolean isRunning() { return active != null; }
+    private static final class TunnelRun {
+        final ParcelFileDescriptor tunFd;
+        final FileInputStream tunIn;
+        final FileOutputStream tunOut;
+        final Selector selector;
+        final ConcurrentLinkedQueue<byte[]> inboundPackets = new ConcurrentLinkedQueue<>();
+        final AtomicInteger inboundQueueSize = new AtomicInteger(0);
+        final Map<SessionKey, TcpSession> tcpSessions = new HashMap<>();
+        final Map<SessionKey, UdpSession> udpSessions = new HashMap<>();
+        final ByteBuffer ioBuf = ByteBuffer.allocate(16384);
+        volatile boolean open = true;
+        volatile boolean networkSwitched = false;
+        int consecutiveUpstreamFailures = 0;
+        long strongholdDisconnectedAtMs = 0L;
 
-    private ParcelFileDescriptor tunFd;
-    private FileInputStream tunIn;
-    private FileOutputStream tunOut;
-    private volatile boolean running;
-    private Selector selector;
-    private Thread tunReaderThread;
-    private Thread reactorThread;
-    private final ConcurrentLinkedQueue<byte[]> inboundPackets = new ConcurrentLinkedQueue<>();
-    private final AtomicInteger inboundQueueSize = new AtomicInteger(0);
-    private final Map<SessionKey, TcpSession> tcpSessions = new HashMap<>();
-    private final Map<SessionKey, UdpSession> udpSessions = new HashMap<>();
+        TunnelRun(ParcelFileDescriptor tunFd, Selector selector) {
+            this.tunFd = tunFd;
+            this.tunIn = new FileInputStream(tunFd.getFileDescriptor());
+            this.tunOut = new FileOutputStream(tunFd.getFileDescriptor());
+            this.selector = selector;
+        }
+    }
+
+    private static volatile StrongholdVpnService active;
+    static boolean isRunning() {
+        StrongholdVpnService s = active;
+        if (s == null) return false;
+        TunnelRun r = s.currentRun;
+        return r != null && r.open;
+    }
+
+    private volatile TunnelRun currentRun;
+    private ConnectivityManager.NetworkCallback physNetworkCallback;
+    private volatile Network activePhysicalNet;
     private final Random random = new Random();
-    private final ByteBuffer ioBuf = ByteBuffer.allocate(16384);
-    private int consecutiveUpstreamFailures = 0;
+
+    private void showToast(final String message) {
+        if (message == null || message.isEmpty()) return;
+        final Context app = getApplicationContext();
+        mainHandler().post(() -> {
+            try { Toast.makeText(app, message, Toast.LENGTH_LONG).show(); }
+            catch (RuntimeException ignored) {}
+        });
+    }
+
+    private boolean isLiteMode() {
+        try {
+            return getPackageName().contains("telemetry") || !getResources().getBoolean(R.bool.covenant_scan_enabled);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
 
     /** 极端崩溃兜底：第一时间关闭 TUN 描述符，毫秒级恢复《明日方舟》系统直连，绝不断网。 */
     static void emergencyCloseStatic() {
         StrongholdVpnService s = active;
         if (s != null) {
-            s.running = false;
-            ParcelFileDescriptor fd = s.tunFd;
-            s.tunFd = null;
-            if (fd != null) {
-                try { fd.close(); } catch (Throwable ignored) {}
+            TunnelRun run = s.currentRun;
+            s.currentRun = null;
+            if (run != null) {
+                run.open = false;
+                try { run.tunFd.close(); } catch (Throwable ignored) {}
             }
         }
     }
@@ -114,7 +166,6 @@ public final class StrongholdVpnService extends VpnService {
         if (context == null) return;
         Context app = context.getApplicationContext();
         if (!isRunning() && blockExternalVpn(app)) return;
-        stopActive(app);
         try {
             if (VpnService.prepare(app) == null) {
                 Intent start = new Intent(app, StrongholdVpnService.class)
@@ -123,6 +174,7 @@ public final class StrongholdVpnService extends VpnService {
                 if (Build.VERSION.SDK_INT >= 26) app.startForegroundService(start);
                 else app.startService(start);
             } else {
+                stopActive(app);
                 app.startActivity(new Intent(app, VpnPermissionActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS));
             }
@@ -134,46 +186,47 @@ public final class StrongholdVpnService extends VpnService {
     static void stopActive(Context context) {
         StrongholdVpnService s = active;
         if (s != null) {
-            s.shutdownTunnel("已停止本机实时抓包");
+            s.shutdownTunnel("已停止本机实时抓包", "idle", false, true);
             s.stopSelf();
         } else if (context != null) {
             try { context.stopService(new Intent(context, StrongholdVpnService.class)); } catch (RuntimeException ignored) {}
             BattleCaptureState.setStatus(false, "idle", "已停止本机实时抓包");
+            LanHostServer.ensureKeepalive(context.getApplicationContext());
         }
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
-            shutdownTunnel("已停止本机实时抓包");
+            shutdownTunnel("已停止本机实时抓包", "idle", false, true);
             stopSelf();
             return START_NOT_STICKY;
         }
         if (intent != null && ACTION_RESTART.equals(intent.getAction())) {
-            shutdownTunnel(null);
+            shutdownTunnel(null, null, false, false);
             StrongholdEnemyCatalog.ensureLoaded(getApplicationContext());
             EnemyPortraitAtlas.preloadAsync(getApplicationContext());
             startForegroundNotification();
             startTunnel(true);
-            return START_STICKY;
+            return START_NOT_STICKY;
         }
-        if (running) {
-            return START_STICKY;
+        if (currentRun != null && currentRun.open) {
+            return START_NOT_STICKY;
         }
         StrongholdEnemyCatalog.ensureLoaded(getApplicationContext());
         EnemyPortraitAtlas.preloadAsync(getApplicationContext());
         startForegroundNotification();
         startTunnel(intent != null && intent.getBooleanExtra(EXTRA_FORCE_TAKEOVER, false));
-        return START_STICKY;
+        return START_NOT_STICKY;
     }
 
     @Override public void onRevoke() {
-        shutdownTunnel("本机抓包被系统或其他 VPN 接管已停止");
+        shutdownTunnel("本机抓包被系统或其他 VPN 接管（游戏直连不受影响），关闭外部 VPN 后可点顶栏重连", "error", true, true);
         stopSelf();
         super.onRevoke();
     }
 
     @Override public void onDestroy() {
-        shutdownTunnel(null);
+        shutdownTunnel(null, null, false, true);
         super.onDestroy();
     }
 
@@ -188,10 +241,13 @@ public final class StrongholdVpnService extends VpnService {
         PendingIntent stopPi = PendingIntent.getService(this, 1, stopIntent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Intent openIntent = new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent openPi = PendingIntent.getActivity(this, 2, openIntent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        boolean lite = isLiteMode();
         Notification notice = new Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_overlay_ball)
-            .setContentTitle("PRTS 实时抓包运行中")
-            .setContentText("仅旁路解析明日方舟对局包 · 出怪预告与漏怪兜底已就绪")
+            .setContentTitle(getString(R.string.app_name) + " · 实时抓包运行中")
+            .setContentText(lite
+                ? "仅旁路解析明日方舟对局包 · 实时血量、漏兜与首领伤害已就绪"
+                : "仅旁路解析明日方舟对局包 · 禁选、出怪预告与漏怪兜底已就绪")
             .setOngoing(true)
             .setContentIntent(openPi)
             .addAction(new Notification.Action.Builder(null, "停止抓包", stopPi).build())
@@ -276,7 +332,7 @@ public final class StrongholdVpnService extends VpnService {
         return true;
     }
 
-    private static boolean addPhysicalDns(Builder builder, ConnectivityManager cm, Network net) {
+    private static boolean addPhysicalDns(Builder builder, ConnectivityManager cm, Network net, Set<String> seen) {
         NetworkCapabilities caps = net == null ? null : cm.getNetworkCapabilities(net);
         if (caps == null || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
                 || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return false;
@@ -285,43 +341,96 @@ public final class StrongholdVpnService extends VpnService {
         if (lp != null) {
             for (InetAddress addr : lp.getDnsServers()) {
                 if (addr instanceof Inet4Address) {
-                    builder.addDnsServer(addr);
-                    added = true;
+                    String host = addr.getHostAddress();
+                    if (host != null && seen.add(host)) {
+                        builder.addDnsServer(addr);
+                        added = true;
+                    }
                 }
             }
         }
         return added;
     }
 
+    private void registerPhysicalNetworkMonitor(ConnectivityManager cm) {
+        unregisterPhysicalNetworkMonitor();
+        if (cm == null) return;
+        try {
+            NetworkRequest req = new NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build();
+            ConnectivityManager.NetworkCallback cb = new ConnectivityManager.NetworkCallback() {
+                @Override public void onAvailable(Network network) {
+                    Network prev = activePhysicalNet;
+                    activePhysicalNet = network;
+                    if (prev != null && !prev.equals(network)) {
+                        TunnelRun run = currentRun;
+                        if (run != null && run.open) {
+                            run.networkSwitched = true;
+                            try { run.selector.wakeup(); } catch (Exception ignored) {}
+                        }
+                    }
+                }
+                @Override public void onLost(Network network) {
+                    if (network != null && network.equals(activePhysicalNet)) {
+                        TunnelRun run = currentRun;
+                        if (run != null && run.open) {
+                            run.networkSwitched = true;
+                            try { run.selector.wakeup(); } catch (Exception ignored) {}
+                        }
+                    }
+                }
+            };
+            cm.registerNetworkCallback(req, cb);
+            physNetworkCallback = cb;
+        } catch (Throwable ignored) {}
+    }
+
+    private void unregisterPhysicalNetworkMonitor() {
+        ConnectivityManager.NetworkCallback cb = physNetworkCallback;
+        physNetworkCallback = null;
+        activePhysicalNet = null;
+        if (cb != null) {
+            try {
+                ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+                if (cm != null) cm.unregisterNetworkCallback(cb);
+            } catch (Throwable ignored) {}
+        }
+    }
+
     private void startTunnel(boolean forceTakeover) {
         try {
             Builder builder = new Builder()
-                .setSession("PRTS 卫戍战报抓包")
+                .setSession(getString(R.string.app_name) + " 抓包")
                 .setMtu(MTU)
                 .addAddress(TUN_ADDRESS, 32)
                 .addRoute("0.0.0.0", 0);
 
             ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
-            boolean dnsAdded = cm != null && addPhysicalDns(builder, cm, cm.getActiveNetwork());
+            Set<String> seenDns = new HashSet<>();
+            boolean dnsAdded = cm != null && addPhysicalDns(builder, cm, cm.getActiveNetwork(), seenDns);
             if (cm != null && !dnsAdded) {
                 Network[] allNetworks = cm.getAllNetworks();
                 if (allNetworks != null) {
                     for (Network net : allNetworks) {
-                        if (addPhysicalDns(builder, cm, net)) {
+                        if (addPhysicalDns(builder, cm, net, seenDns)) {
                             dnsAdded = true;
                             break;
                         }
                     }
                 }
             }
-            if (!dnsAdded) {
-                builder.addDnsServer("223.5.5.5");
-                builder.addDnsServer("119.29.29.29");
-            }
+            // 始终追加公共 DNS 兜底，防止 Wi-Fi 切 5G 后旧路由内网 DNS 失效导致卡顿
+            if (seenDns.add("223.5.5.5")) builder.addDnsServer("223.5.5.5");
+            if (seenDns.add("119.29.29.29")) builder.addDnsServer("119.29.29.29");
 
             List<String> matchedPackages = findInstalledArknights();
             if (matchedPackages.isEmpty()) {
-                BattleCaptureState.setStatus(false, "error", "未检测到已安装的明日方舟客户端");
+                String msg = "未检测到已安装的明日方舟客户端（若已安装，请在系统权限中允许本应用读取应用列表）";
+                BattleCaptureState.setStatus(false, "error", msg);
+                showToast(msg);
+                stopForeground(STOP_FOREGROUND_REMOVE);
                 stopSelf();
                 return;
             }
@@ -331,33 +440,45 @@ public final class StrongholdVpnService extends VpnService {
                 } catch (PackageManager.NameNotFoundException ignored) {}
             }
 
-            if (!running && !forceTakeover && blockExternalVpn(this)) {
+            if ((currentRun == null || !currentRun.open) && !forceTakeover && blockExternalVpn(this)) {
+                showToast(VPN_CONFLICT);
+                stopForeground(STOP_FOREGROUND_REMOVE);
                 stopSelf();
                 return;
             }
-            tunFd = builder.establish();
-            if (tunFd == null) {
-                BattleCaptureState.setStatus(false, "error", "无法建立本机 VPN 通道，请重试授权");
+            ParcelFileDescriptor established = builder.establish();
+            if (established == null) {
+                String msg = "无法建立本机 VPN 通道：请检查是否开启了其他应用的「始终开启的 VPN」，关闭后重试授权";
+                BattleCaptureState.setStatus(false, "error", msg);
+                showToast(msg);
+                stopForeground(STOP_FOREGROUND_REMOVE);
                 stopSelf();
                 return;
             }
-            tunIn = new FileInputStream(tunFd.getFileDescriptor());
-            tunOut = new FileOutputStream(tunFd.getFileDescriptor());
-            selector = Selector.open();
-            clearBoundedQueue(inboundPackets, inboundQueueSize);
-            running = true;
+            Selector openedSelector;
+            try {
+                openedSelector = Selector.open();
+            } catch (IOException selectorErr) {
+                try { established.close(); } catch (IOException ignored) {}
+                throw selectorErr;
+            }
+            final TunnelRun run = new TunnelRun(established, openedSelector);
+            currentRun = run;
             active = this;
+            registerPhysicalNetworkMonitor(cm);
 
-            tunReaderThread = new Thread(this::runTunReader, "prts-vpn-tun-in");
-            tunReaderThread.setDaemon(true);
-            reactorThread = new Thread(this::runReactor, "prts-vpn-reactor");
-            reactorThread.setDaemon(true);
-            tunReaderThread.start();
-            reactorThread.start();
+            Thread reader = new Thread(() -> runTunReader(run), "prts-vpn-tun-in");
+            reader.setDaemon(true);
+            Thread reactor = new Thread(() -> runReactor(run), "prts-vpn-reactor");
+            reactor.setDaemon(true);
+            reader.start();
+            reactor.start();
 
-            BattleCaptureState.setStatus(true, "running", "实时抓包已开启 · 仅代理明日方舟，进局自动同步出怪与漏怪");
+            BattleCaptureState.setStatus(true, "running", isLiteMode()
+                ? "实时抓包已开启 · 仅代理明日方舟，进局自动采集血量、漏兜与首领伤害"
+                : "实时抓包已开启 · 仅代理明日方舟，进局自动同步禁选、出怪与漏怪");
         } catch (Exception error) {
-            shutdownTunnel("启动本机抓包失败：" + error.getMessage());
+            shutdownTunnel("启动本机抓包失败：" + error.getMessage(), "error", true, true);
             stopSelf();
         }
     }
@@ -402,116 +523,149 @@ public final class StrongholdVpnService extends VpnService {
         if (queueSize != null) queueSize.set(0);
     }
 
-    private void shutdownTunnel(String finalMessage) {
-        running = false;
+    private void shutdownTunnel(String finalMessage, String finalStatus, boolean notifyToast, boolean checkLanKeepalive) {
+        TunnelRun run = currentRun;
+        currentRun = null;
+        unregisterPhysicalNetworkMonitor();
         if (active == this) active = null;
-        clearBoundedQueue(inboundPackets, inboundQueueSize);
-        if (selector != null) {
-            try { selector.wakeup(); } catch (Exception ignored) {}
+        if (run != null) {
+            run.open = false;
+            clearBoundedQueue(run.inboundPackets, run.inboundQueueSize);
+            try { run.selector.wakeup(); } catch (Exception ignored) {}
+            try { run.tunFd.close(); } catch (IOException ignored) {}
         }
-        if (tunFd != null) {
-            try { tunFd.close(); } catch (IOException ignored) {}
-            tunFd = null;
-        }
-        tunIn = null;
-        tunOut = null;
         if (finalMessage != null) {
-            BattleCaptureState.setStatus(false, "idle", finalMessage);
+            BattleCaptureState.setStatus(false, finalStatus != null ? finalStatus : "idle", finalMessage);
+            if (notifyToast) showToast(finalMessage);
         } else if (BattleCaptureState.isRunning()) {
             BattleCaptureState.setStatus(false, "idle", "已停止本机实时抓包");
         }
+        if (checkLanKeepalive) {
+            LanHostServer.ensureKeepalive(getApplicationContext());
+        }
     }
 
-    private void runTunReader() {
+    private void runTunReader(TunnelRun run) {
         byte[] buf = new byte[32768];
         try {
-            while (running) {
-                FileInputStream in = tunIn;
-                if (in == null) break;
-                int len = in.read(buf);
+            while (run.open && currentRun == run) {
+                int len = run.tunIn.read(buf);
                 if (len <= 0) {
                     if (len < 0) break;
                     continue;
                 }
-                if (inboundQueueSize.get() >= MAX_INBOUND_QUEUE) {
+                if (run.inboundQueueSize.get() >= MAX_INBOUND_QUEUE) {
                     continue;
                 }
                 byte[] copy = new byte[len];
                 System.arraycopy(buf, 0, copy, 0, len);
-                if (offerBoundedPacket(inboundPackets, inboundQueueSize, copy, MAX_INBOUND_QUEUE)) {
-                    Selector sel = selector;
-                    if (sel != null) sel.wakeup();
+                if (offerBoundedPacket(run.inboundPackets, run.inboundQueueSize, copy, MAX_INBOUND_QUEUE)) {
+                    run.selector.wakeup();
                 }
             }
         } catch (Throwable ignored) {
             // 读取异常或正常关闭
         } finally {
-            if (running) {
-                shutdownTunnel("本机抓包通道已自动切回系统直连（不影响游戏运行），可点击一键重连");
+            if (run.open && currentRun == run) {
+                shutdownTunnel("本机抓包通道已自动切回系统直连（不影响游戏运行），可点击「一键重连」", "error", true, true);
                 stopSelf();
             }
         }
     }
 
-    private void runReactor() {
+    private void runReactor(TunnelRun run) {
         PacketCodec.ParsedPacket pkt = new PacketCodec.ParsedPacket();
         long lastSweep = System.currentTimeMillis();
         try {
-            while (running) {
-                drainInbound(pkt);
-                Selector sel = selector;
-                if (sel == null || !sel.isOpen()) break;
-                int ready = sel.select(200);
-                if (!running) break;
+            while (run.open && currentRun == run) {
+                if (run.networkSwitched) {
+                    run.networkSwitched = false;
+                    run.consecutiveUpstreamFailures = 0;
+                    // 切网时快速清理卡在 CONNECTING 状态的旧连接，避免死等超时
+                    List<TcpSession> stale = null;
+                    for (TcpSession s : run.tcpSessions.values()) {
+                        if (s.state == TcpSession.STATE_CONNECTING) {
+                            if (stale == null) stale = new ArrayList<>();
+                            stale.add(s);
+                        }
+                    }
+                    if (stale != null) {
+                        for (TcpSession s : stale) closeTcpSession(run, s, true);
+                    }
+                }
+                drainInbound(run, pkt);
+                if (!run.selector.isOpen()) break;
+                int ready = run.selector.select(200);
+                if (!run.open || currentRun != run) break;
                 if (ready > 0) {
-                    Iterator<SelectionKey> it = sel.selectedKeys().iterator();
+                    Iterator<SelectionKey> it = run.selector.selectedKeys().iterator();
                     while (it.hasNext()) {
                         SelectionKey key = it.next();
                         it.remove();
                         if (!key.isValid()) continue;
                         Object att = key.attachment();
                         if (att instanceof TcpSession) {
-                            handleTcpChannelEvent((TcpSession) att, key);
+                            handleTcpChannelEvent(run, (TcpSession) att, key);
                         } else if (att instanceof UdpSession) {
-                            handleUdpChannelEvent((UdpSession) att, key);
+                            handleUdpChannelEvent(run, (UdpSession) att, key);
                         }
                     }
                 }
-                drainInbound(pkt);
+                drainInbound(run, pkt);
                 long now = System.currentTimeMillis();
                 if (now - lastSweep >= 200L) {
                     lastSweep = now;
-                    periodicMaintenance(now);
+                    periodicMaintenance(run, now);
                 }
             }
         } catch (Throwable error) {
             // 任何未预期异常（含 OOM）立即释放 TUN 描述符恢复游戏直连，绝不黑洞丢包
-            if (running) {
-                shutdownTunnel("抓包引擎遇到异常已自动切回游戏直连保障不断线，可点「一键重连」恢复");
+            if (run.open && currentRun == run) {
+                shutdownTunnel("抓包引擎遇到异常已自动切回游戏直连保障不断线，可点「一键重连」恢复", "error", true, true);
                 stopSelf();
             }
         } finally {
-            closeAllSessions();
+            closeAllSessions(run);
         }
     }
 
-    private void drainInbound(PacketCodec.ParsedPacket pkt) {
+    private void drainInbound(TunnelRun run, PacketCodec.ParsedPacket pkt) {
         byte[] raw;
-        while ((raw = pollBoundedPacket(inboundPackets, inboundQueueSize)) != null) {
+        while ((raw = pollBoundedPacket(run.inboundPackets, run.inboundQueueSize)) != null) {
             if (!PacketCodec.parse(raw, raw.length, pkt)) continue;
             if (pkt.protocol == PacketCodec.PROTO_TCP) {
-                handleInboundTcp(raw, pkt);
+                handleInboundTcp(run, raw, pkt);
             } else if (pkt.protocol == PacketCodec.PROTO_UDP) {
-                handleInboundUdp(raw, pkt);
+                handleInboundUdp(run, raw, pkt);
             }
         }
     }
 
-    private void handleInboundUdp(byte[] raw, PacketCodec.ParsedPacket pkt) {
+    private void evictOldestUdpIfFull(TunnelRun run) {
+        if (run.udpSessions.size() < MAX_UDP_SESSIONS) return;
+        UdpSession oldest = null;
+        for (UdpSession u : run.udpSessions.values()) {
+            if (oldest == null || u.lastActiveAt < oldest.lastActiveAt) oldest = u;
+        }
+        if (oldest != null) closeUdpSession(run, oldest);
+    }
+
+    private void evictOldestTcpIfFull(TunnelRun run) {
+        if (run.tcpSessions.size() < MAX_TCP_SESSIONS) return;
+        TcpSession oldest = null;
+        for (TcpSession s : run.tcpSessions.values()) {
+            if (s.sawStrongholdEvent) continue;
+            if (oldest == null || s.lastActiveAt < oldest.lastActiveAt) oldest = s;
+        }
+        if (oldest != null) closeTcpSession(run, oldest, false);
+    }
+
+    private void handleInboundUdp(TunnelRun run, byte[] raw, PacketCodec.ParsedPacket pkt) {
         SessionKey key = new SessionKey(pkt.srcIp, pkt.srcPort, pkt.dstIp, pkt.dstPort);
-        UdpSession session = udpSessions.get(key);
+        UdpSession session = run.udpSessions.get(key);
         long now = System.currentTimeMillis();
         if (session == null) {
+            evictOldestUdpIfFull(run);
             try {
                 DatagramChannel ch = DatagramChannel.open();
                 ch.configureBlocking(false);
@@ -521,8 +675,8 @@ public final class StrongholdVpnService extends VpnService {
                 }
                 ch.connect(new InetSocketAddress(PacketCodec.toInetAddress(pkt.dstIp), pkt.dstPort));
                 session = new UdpSession(key, ch, now);
-                session.selectionKey = ch.register(selector, SelectionKey.OP_READ, session);
-                udpSessions.put(key, session);
+                session.selectionKey = ch.register(run.selector, SelectionKey.OP_READ, session);
+                run.udpSessions.put(key, session);
             } catch (IOException ignored) {
                 return;
             }
@@ -532,32 +686,32 @@ public final class StrongholdVpnService extends VpnService {
             try {
                 session.channel.write(ByteBuffer.wrap(raw, pkt.payloadOffset, pkt.payloadLength));
             } catch (IOException ignored) {
-                closeUdpSession(session);
+                closeUdpSession(run, session);
             }
         }
     }
 
-    private void handleUdpChannelEvent(UdpSession session, SelectionKey key) {
+    private void handleUdpChannelEvent(TunnelRun run, UdpSession session, SelectionKey key) {
         if (!key.isReadable()) return;
-        ioBuf.clear();
+        run.ioBuf.clear();
         try {
-            int n = session.channel.read(ioBuf);
+            int n = session.channel.read(run.ioBuf);
             if (n <= 0) return;
             session.lastActiveAt = System.currentTimeMillis();
             byte[] reply = PacketCodec.buildUdpPacket(
                 session.key.dstIp, session.key.dstPort,
                 session.key.srcIp, session.key.srcPort,
-                ioBuf.array(), 0, n
+                run.ioBuf.array(), 0, n
             );
-            writeTun(reply);
+            writeTun(run, reply);
         } catch (IOException ignored) {
-            closeUdpSession(session);
+            closeUdpSession(run, session);
         }
     }
 
-    private void handleInboundTcp(byte[] raw, PacketCodec.ParsedPacket pkt) {
+    private void handleInboundTcp(TunnelRun run, byte[] raw, PacketCodec.ParsedPacket pkt) {
         SessionKey key = new SessionKey(pkt.srcIp, pkt.srcPort, pkt.dstIp, pkt.dstPort);
-        TcpSession session = tcpSessions.get(key);
+        TcpSession session = run.tcpSessions.get(key);
         boolean syn = (pkt.tcpFlags & PacketCodec.TCP_SYN) != 0;
         boolean ack = (pkt.tcpFlags & PacketCodec.TCP_ACK) != 0;
         boolean fin = (pkt.tcpFlags & PacketCodec.TCP_FIN) != 0;
@@ -565,7 +719,7 @@ public final class StrongholdVpnService extends VpnService {
         long now = System.currentTimeMillis();
 
         if (rst) {
-            if (session != null) closeTcpSession(session, false);
+            if (session != null) closeTcpSession(run, session, false);
             return;
         }
 
@@ -576,19 +730,20 @@ public final class StrongholdVpnService extends VpnService {
                     return; // 正在连上游，忽略重复 SYN
                 }
                 if (session.state == TcpSession.STATE_SYN_RECEIVED && session.clientIsn == pkt.tcpSeq) {
-                    sendTcp(session, session.serverIsn, session.clientNextSeq, PacketCodec.TCP_SYN | PacketCodec.TCP_ACK, null, 0, 0);
+                    sendTcp(run, session, session.serverIsn, session.clientNextSeq, PacketCodec.TCP_SYN | PacketCodec.TCP_ACK, null, 0, 0);
                     return;
                 }
-                closeTcpSession(session, false);
+                closeTcpSession(run, session, false);
             }
+            evictOldestTcpIfFull(run);
             try {
                 SocketChannel ch = SocketChannel.open();
                 ch.configureBlocking(false);
                 ch.socket().setTcpNoDelay(true);
                 if (!protect(ch.socket())) {
                     ch.close();
-                    sendRstForPacket(pkt);
-                    noteUpstreamFailure();
+                    sendRstForPacket(run, pkt);
+                    noteUpstreamFailure(run);
                     return;
                 }
                 boolean inspect = pkt.dstPort != 80 && pkt.dstPort != 443;
@@ -596,23 +751,23 @@ public final class StrongholdVpnService extends VpnService {
                 session = new TcpSession(key, ch, pkt.tcpSeq, serverIsn, inspect, now);
                 session.clientWindow = pkt.tcpWindow;
                 boolean connected = ch.connect(new InetSocketAddress(PacketCodec.toInetAddress(pkt.dstIp), pkt.dstPort));
-                tcpSessions.put(key, session);
+                run.tcpSessions.put(key, session);
                 if (connected) {
-                    consecutiveUpstreamFailures = 0;
-                    onTcpConnected(session);
+                    run.consecutiveUpstreamFailures = 0;
+                    onTcpConnected(run, session);
                 } else {
-                    session.selectionKey = ch.register(selector, SelectionKey.OP_CONNECT, session);
+                    session.selectionKey = ch.register(run.selector, SelectionKey.OP_CONNECT, session);
                 }
             } catch (IOException ignored) {
-                sendRstForPacket(pkt);
-                noteUpstreamFailure();
+                sendRstForPacket(run, pkt);
+                noteUpstreamFailure(run);
             }
             return;
         }
 
         if (session == null) {
             // 孤立段直接回 RST 让客户端干净重连
-            sendRstForPacket(pkt);
+            sendRstForPacket(run, pkt);
             return;
         }
 
@@ -620,7 +775,7 @@ public final class StrongholdVpnService extends VpnService {
         if (ack) {
             boolean sameWindow = session.clientWindow == pkt.tcpWindow;
             session.clientWindow = pkt.tcpWindow;
-            processClientAck(session, pkt.tcpAck, sameWindow && pkt.tcpWindow > 0 && pkt.payloadLength == 0 && !fin);
+            processClientAck(run, session, pkt.tcpAck, sameWindow && pkt.tcpWindow > 0 && pkt.payloadLength == 0 && !fin);
             if (session.state == TcpSession.STATE_SYN_RECEIVED && seqDiff(pkt.tcpAck, session.serverSeq) >= 0) {
                 session.state = TcpSession.STATE_ESTABLISHED;
                 updateTcpInterest(session);
@@ -628,7 +783,7 @@ public final class StrongholdVpnService extends VpnService {
         }
 
         if (pkt.payloadLength > 0 && !session.clientFinReceived) {
-            acceptClientPayload(session, raw, pkt.payloadOffset, pkt.payloadLength, pkt.tcpSeq);
+            acceptClientPayload(run, session, raw, pkt.payloadOffset, pkt.payloadLength, pkt.tcpSeq);
         }
 
         if (fin && !session.clientFinReceived) {
@@ -636,47 +791,47 @@ public final class StrongholdVpnService extends VpnService {
             if (finSeq == session.clientNextSeq) {
                 session.clientFinReceived = true;
                 session.clientNextSeq += 1;
-                sendTcp(session, session.serverSeq, session.clientNextSeq, PacketCodec.TCP_ACK, null, 0, 0);
+                sendTcp(run, session, session.serverSeq, session.clientNextSeq, PacketCodec.TCP_ACK, null, 0, 0);
                 tryShutdownUpstreamOutput(session);
             }
         }
 
         if (session.clientFinReceived && session.serverFinSent && session.unacked.isEmpty()) {
-            closeTcpSession(session, false);
+            closeTcpSession(run, session, false);
         } else {
             updateTcpInterest(session);
         }
     }
 
-    private void onTcpConnected(TcpSession session) throws IOException {
+    private void onTcpConnected(TunnelRun run, TcpSession session) throws IOException {
         session.state = TcpSession.STATE_SYN_RECEIVED;
-        session.selectionKey = session.channel.register(selector, 0, session);
-        sendTcp(session, session.serverIsn, session.clientNextSeq, PacketCodec.TCP_SYN | PacketCodec.TCP_ACK, null, 0, 0);
+        session.selectionKey = session.channel.register(run.selector, 0, session);
+        sendTcp(run, session, session.serverIsn, session.clientNextSeq, PacketCodec.TCP_SYN | PacketCodec.TCP_ACK, null, 0, 0);
         session.serverSeq = session.serverIsn + 1;
         session.clientAckedSeq = session.serverIsn;
     }
 
-    private void noteUpstreamFailure() {
-        consecutiveUpstreamFailures++;
-        if (consecutiveUpstreamFailures >= MAX_CONSECUTIVE_UPSTREAM_FAILURES && running) {
-            consecutiveUpstreamFailures = 0;
+    private void noteUpstreamFailure(TunnelRun run) {
+        run.consecutiveUpstreamFailures++;
+        if (run.consecutiveUpstreamFailures >= MAX_CONSECUTIVE_UPSTREAM_FAILURES && run.open && currentRun == run) {
+            run.consecutiveUpstreamFailures = 0;
             // 连续无法保护/直连上游说明系统 VPN 路由冲突或断网，立即关闭 TUN 让游戏走系统直连不断线
-            BattleCaptureState.setStatus(
-                false,
+            shutdownTunnel(
+                "检测到网络切换或加速器冲突，已自动切回游戏直连保障不断线；网络恢复后可点「一键重连」",
                 "error",
-                "检测到网络切换或加速器冲突，已自动切回游戏直连保障不断线；网络恢复后可点「一键重连」"
+                true,
+                true
             );
-            shutdownTunnel(null);
             stopSelf();
         }
     }
 
-    private void handleTcpChannelEvent(TcpSession session, SelectionKey key) {
+    private void handleTcpChannelEvent(TunnelRun run, TcpSession session, SelectionKey key) {
         try {
             if (key.isConnectable()) {
                 if (session.channel.finishConnect()) {
-                    consecutiveUpstreamFailures = 0;
-                    onTcpConnected(session);
+                    run.consecutiveUpstreamFailures = 0;
+                    onTcpConnected(run, session);
                 }
                 return;
             }
@@ -684,20 +839,20 @@ public final class StrongholdVpnService extends VpnService {
                 flushUpstreamWrites(session);
             }
             if (key.isValid() && key.isReadable()) {
-                readDownstream(session);
+                readDownstream(run, session);
             }
         } catch (IOException ignored) {
-            if (session.state == TcpSession.STATE_CONNECTING) noteUpstreamFailure();
-            closeTcpSession(session, true);
+            if (session.state == TcpSession.STATE_CONNECTING) noteUpstreamFailure(run);
+            closeTcpSession(run, session, true);
         }
     }
 
-    private void acceptClientPayload(TcpSession session, byte[] raw, int off, int len, int seq) {
+    private void acceptClientPayload(TunnelRun run, TcpSession session, byte[] raw, int off, int len, int seq) {
         int diff = seqDiff(seq, session.clientNextSeq);
         if (diff <= 0) {
             int overlap = -diff;
             if (overlap < len) {
-                enqueueUpstreamData(session, raw, off + overlap, len - overlap);
+                enqueueUpstreamData(run, session, raw, off + overlap, len - overlap);
                 session.clientNextSeq += (len - overlap);
                 // 若乱序缓存中紧邻后续段已到达，立即拼上
                 while (!session.outOfOrder.isEmpty()) {
@@ -708,21 +863,21 @@ public final class StrongholdVpnService extends VpnService {
                     byte[] seg = first.getValue();
                     int ov = -d;
                     if (ov < seg.length) {
-                        enqueueUpstreamData(session, seg, ov, seg.length - ov);
+                        enqueueUpstreamData(run, session, seg, ov, seg.length - ov);
                         session.clientNextSeq += (seg.length - ov);
                     }
                 }
             }
-            sendTcp(session, session.serverSeq, session.clientNextSeq, PacketCodec.TCP_ACK, null, 0, 0);
+            sendTcp(run, session, session.serverSeq, session.clientNextSeq, PacketCodec.TCP_ACK, null, 0, 0);
         } else if (diff < 65536 && session.outOfOrder.size() < 32) {
             byte[] copy = new byte[len];
             System.arraycopy(raw, off, copy, 0, len);
             session.outOfOrder.put(seq, copy);
-            sendTcp(session, session.serverSeq, session.clientNextSeq, PacketCodec.TCP_ACK, null, 0, 0);
+            sendTcp(run, session, session.serverSeq, session.clientNextSeq, PacketCodec.TCP_ACK, null, 0, 0);
         }
     }
 
-    private void enqueueUpstreamData(TcpSession session, byte[] buf, int off, int len) {
+    private void enqueueUpstreamData(TunnelRun run, TcpSession session, byte[] buf, int off, int len) {
         byte[] copy = new byte[len];
         System.arraycopy(buf, off, copy, 0, len);
         session.upQueue.addLast(ByteBuffer.wrap(copy));
@@ -731,7 +886,7 @@ public final class StrongholdVpnService extends VpnService {
             List<StrongholdWireDecoder.Event> events = session.decoder.feed(StrongholdWireDecoder.DIR_UP, copy, 0, len);
             if (!events.isEmpty()) {
                 session.sawStrongholdEvent = true;
-                strongholdDisconnectedAtMs = 0L;
+                run.strongholdDisconnectedAtMs = 0L;
                 for (StrongholdWireDecoder.Event ev : events) BattleCaptureState.accept(ev);
             }
         }
@@ -762,34 +917,34 @@ public final class StrongholdVpnService extends VpnService {
         return clientWindow > inFlightBytes && maxWin - inFlightBytes >= MSS;
     }
 
-    private void readDownstream(TcpSession session) throws IOException {
+    private void readDownstream(TunnelRun run, TcpSession session) throws IOException {
         if (session.serverFinSent) return;
         if (!canReadDownstream(session.clientWindow, session.inFlightBytes)) {
             updateTcpInterest(session);
             return;
         }
-        ioBuf.clear();
-        int maxRead = Math.min(ioBuf.capacity(), Math.min(MAX_TCP_INFLIGHT, session.clientWindow) - session.inFlightBytes);
-        ioBuf.limit(maxRead);
-        int n = session.channel.read(ioBuf);
+        run.ioBuf.clear();
+        int maxRead = Math.min(run.ioBuf.capacity(), Math.min(MAX_TCP_INFLIGHT, session.clientWindow) - session.inFlightBytes);
+        run.ioBuf.limit(maxRead);
+        int n = session.channel.read(run.ioBuf);
         if (n < 0) {
             session.serverFinSent = true;
             int finSeq = session.serverSeq;
             session.serverSeq += 1;
-            sendTcp(session, finSeq, session.clientNextSeq, PacketCodec.TCP_FIN | PacketCodec.TCP_ACK, null, 0, 0);
+            sendTcp(run, session, finSeq, session.clientNextSeq, PacketCodec.TCP_FIN | PacketCodec.TCP_ACK, null, 0, 0);
             session.track(new SentSegment(finSeq, null, true, System.currentTimeMillis()));
             updateTcpInterest(session);
             return;
         }
         if (n == 0) return;
         session.lastActiveAt = System.currentTimeMillis();
-        byte[] data = ioBuf.array();
+        byte[] data = run.ioBuf.array();
         if (session.decoder != null) {
             BattleCaptureState.notePacket();
             List<StrongholdWireDecoder.Event> events = session.decoder.feed(StrongholdWireDecoder.DIR_DOWN, data, 0, n);
             if (!events.isEmpty()) {
                 session.sawStrongholdEvent = true;
-                strongholdDisconnectedAtMs = 0L;
+                run.strongholdDisconnectedAtMs = 0L;
                 for (StrongholdWireDecoder.Event ev : events) BattleCaptureState.accept(ev);
             }
         }
@@ -800,7 +955,7 @@ public final class StrongholdVpnService extends VpnService {
             boolean last = (offset + chunk >= n);
             int segSeq = session.serverSeq;
             int flags = PacketCodec.TCP_ACK | (last ? PacketCodec.TCP_PSH : 0);
-            sendTcp(session, segSeq, session.clientNextSeq, flags, data, offset, chunk);
+            sendTcp(run, session, segSeq, session.clientNextSeq, flags, data, offset, chunk);
             byte[] copy = new byte[chunk];
             System.arraycopy(data, offset, copy, 0, chunk);
             session.track(new SentSegment(segSeq, copy, false, now));
@@ -810,7 +965,7 @@ public final class StrongholdVpnService extends VpnService {
         updateTcpInterest(session);
     }
 
-    private void processClientAck(TcpSession session, int ackNum, boolean pureAck) {
+    private void processClientAck(TunnelRun run, TcpSession session, int ackNum, boolean pureAck) {
         if (seqDiff(ackNum, session.clientAckedSeq) > 0 && seqDiff(ackNum, session.serverSeq) <= 0) {
             session.clientAckedSeq = ackNum;
             session.dupAckCount = 0;
@@ -826,20 +981,20 @@ public final class StrongholdVpnService extends VpnService {
         } else if (pureAck && ackNum == session.clientAckedSeq && !session.unacked.isEmpty()) {
             session.dupAckCount++;
             if (session.dupAckCount == 3) {
-                retransmitHead(session, System.currentTimeMillis());
+                retransmitHead(run, session, System.currentTimeMillis());
             }
         }
     }
 
-    private void retransmitHead(TcpSession session, long now) {
+    private void retransmitHead(TunnelRun run, TcpSession session, long now) {
         SentSegment head = session.unacked.peekFirst();
         if (head == null) return;
         head.retries++;
         head.sentAt = now;
         if (head.isFin) {
-            sendTcp(session, head.seq, session.clientNextSeq, PacketCodec.TCP_FIN | PacketCodec.TCP_ACK, null, 0, 0);
+            sendTcp(run, session, head.seq, session.clientNextSeq, PacketCodec.TCP_FIN | PacketCodec.TCP_ACK, null, 0, 0);
         } else {
-            sendTcp(session, head.seq, session.clientNextSeq, PacketCodec.TCP_ACK | PacketCodec.TCP_PSH, head.data, 0, head.data.length);
+            sendTcp(run, session, head.seq, session.clientNextSeq, PacketCodec.TCP_ACK | PacketCodec.TCP_PSH, head.data, 0, head.data.length);
         }
     }
 
@@ -858,24 +1013,23 @@ public final class StrongholdVpnService extends VpnService {
         if (sk.interestOps() != ops) sk.interestOps(ops);
     }
 
-    private long strongholdDisconnectedAtMs;
-
-    private boolean hasStrongholdSession() {
-        for (TcpSession session : tcpSessions.values()) if (session.sawStrongholdEvent) return true;
+    private boolean hasStrongholdSession(TunnelRun run) {
+        for (TcpSession session : run.tcpSessions.values()) if (session.sawStrongholdEvent) return true;
         return false;
     }
 
-    private void periodicMaintenance(long now) {
-        if (strongholdDisconnectedAtMs > 0L && now - strongholdDisconnectedAtMs >= 3000L && !hasStrongholdSession()) {
-            strongholdDisconnectedAtMs = 0L;
+    private void periodicMaintenance(TunnelRun run, long now) {
+        if (run.open && currentRun == run && run.strongholdDisconnectedAtMs > 0L
+                && now - run.strongholdDisconnectedAtMs >= 3000L && !hasStrongholdSession(run)) {
+            run.strongholdDisconnectedAtMs = 0L;
             BattleCaptureState.noteGameConnectionClosed();
         }
         List<TcpSession> toCloseTcp = null;
-        for (TcpSession s : tcpSessions.values()) {
+        for (TcpSession s : run.tcpSessions.values()) {
             if (s.state == TcpSession.STATE_ESTABLISHED && s.clientWindow == 0) {
                 if (now - s.lastProbeAt >= 3200L) {
                     // 已确认序号之前的一字节只请求当前窗口，不消费新序号。
-                    sendTcp(s, s.clientAckedSeq - 1, s.clientNextSeq, PacketCodec.TCP_ACK, WINDOW_PROBE, 0, 1);
+                    sendTcp(run, s, s.clientAckedSeq - 1, s.clientNextSeq, PacketCodec.TCP_ACK, WINDOW_PROBE, 0, 1);
                     s.lastProbeAt = now;
                 }
             } else if (!s.unacked.isEmpty()) {
@@ -887,13 +1041,13 @@ public final class StrongholdVpnService extends VpnService {
                         toCloseTcp.add(s);
                         continue;
                     }
-                    retransmitHead(s, now);
+                    retransmitHead(run, s, now);
                 }
             }
             if (s.state == TcpSession.STATE_CONNECTING && now - s.lastActiveAt > TCP_CONNECT_TIMEOUT_MS) {
                 if (toCloseTcp == null) toCloseTcp = new ArrayList<>();
                 toCloseTcp.add(s);
-                noteUpstreamFailure();
+                noteUpstreamFailure(run);
                 continue;
             }
             long idleLimit = (s.clientFinReceived || s.serverFinSent) ? TCP_CLOSING_MS : TCP_IDLE_MS;
@@ -905,71 +1059,65 @@ public final class StrongholdVpnService extends VpnService {
             updateTcpInterest(s);
         }
         if (toCloseTcp != null) {
-            for (TcpSession s : toCloseTcp) closeTcpSession(s, !s.serverFinSent);
+            for (TcpSession s : toCloseTcp) closeTcpSession(run, s, !s.serverFinSent);
         }
 
         List<UdpSession> toCloseUdp = null;
-        for (UdpSession u : udpSessions.values()) {
+        for (UdpSession u : run.udpSessions.values()) {
             if (now - u.lastActiveAt > UDP_IDLE_MS) {
                 if (toCloseUdp == null) toCloseUdp = new ArrayList<>();
                 toCloseUdp.add(u);
             }
         }
         if (toCloseUdp != null) {
-            for (UdpSession u : toCloseUdp) closeUdpSession(u);
+            for (UdpSession u : toCloseUdp) closeUdpSession(run, u);
         }
     }
 
-    private void closeTcpSession(TcpSession session, boolean sendRst) {
-        if (tcpSessions.remove(session.key, session) && session.sawStrongholdEvent && !hasStrongholdSession())
-            strongholdDisconnectedAtMs = System.currentTimeMillis();
+    private void closeTcpSession(TunnelRun run, TcpSession session, boolean sendRst) {
+        if (run.tcpSessions.remove(session.key, session) && session.sawStrongholdEvent && run.open && !hasStrongholdSession(run)) {
+            run.strongholdDisconnectedAtMs = System.currentTimeMillis();
+        }
         session.clearUnacked();
         if (sendRst) {
-            sendTcp(session, session.serverSeq, session.clientNextSeq, PacketCodec.TCP_RST | PacketCodec.TCP_ACK, null, 0, 0);
+            sendTcp(run, session, session.serverSeq, session.clientNextSeq, PacketCodec.TCP_RST | PacketCodec.TCP_ACK, null, 0, 0);
         }
         if (session.selectionKey != null) session.selectionKey.cancel();
         try { session.channel.close(); } catch (IOException ignored) {}
     }
 
-    private void closeUdpSession(UdpSession session) {
-        udpSessions.remove(session.key);
+    private void closeUdpSession(TunnelRun run, UdpSession session) {
+        run.udpSessions.remove(session.key);
         if (session.selectionKey != null) session.selectionKey.cancel();
         try { session.channel.close(); } catch (IOException ignored) {}
     }
 
-    private void closeAllSessions() {
-        clearBoundedQueue(inboundPackets, inboundQueueSize);
-        for (TcpSession s : new ArrayList<>(tcpSessions.values())) closeTcpSession(s, false);
-        if (strongholdDisconnectedAtMs > 0L) {
-            strongholdDisconnectedAtMs = 0L;
-            BattleCaptureState.noteGameConnectionClosed();
-        }
-        for (UdpSession u : new ArrayList<>(udpSessions.values())) closeUdpSession(u);
-        if (selector != null) {
-            try { selector.close(); } catch (IOException ignored) {}
-            selector = null;
-        }
+    private void closeAllSessions(TunnelRun run) {
+        clearBoundedQueue(run.inboundPackets, run.inboundQueueSize);
+        for (TcpSession s : new ArrayList<>(run.tcpSessions.values())) closeTcpSession(run, s, false);
+        run.strongholdDisconnectedAtMs = 0L;
+        for (UdpSession u : new ArrayList<>(run.udpSessions.values())) closeUdpSession(run, u);
+        try { run.selector.close(); } catch (IOException ignored) {}
     }
 
-    private void sendTcp(TcpSession s, int seq, int ack, int flags, byte[] data, int off, int len) {
+    private void sendTcp(TunnelRun run, TcpSession s, int seq, int ack, int flags, byte[] data, int off, int len) {
         byte[] pkt = PacketCodec.buildTcpPacket(
             s.key.dstIp, s.key.dstPort,
             s.key.srcIp, s.key.srcPort,
             seq, ack, flags, 65535,
             data, off, len
         );
-        writeTun(pkt);
+        writeTun(run, pkt);
     }
 
-    private void sendRstForPacket(PacketCodec.ParsedPacket pkt) {
-        writeTun(PacketCodec.buildRstReplyForOrphanPacket(pkt));
+    private void sendRstForPacket(TunnelRun run, PacketCodec.ParsedPacket pkt) {
+        writeTun(run, PacketCodec.buildRstReplyForOrphanPacket(pkt));
     }
 
-    private void writeTun(byte[] pkt) {
-        FileOutputStream out = tunOut;
-        if (out == null || !running) return;
+    private void writeTun(TunnelRun run, byte[] pkt) {
+        if (run == null || !run.open) return;
         try {
-            out.write(pkt);
+            run.tunOut.write(pkt);
         } catch (IOException ignored) {}
     }
 

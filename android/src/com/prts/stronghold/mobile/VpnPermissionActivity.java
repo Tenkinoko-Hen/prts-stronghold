@@ -5,17 +5,27 @@ import android.app.Activity;
 import android.content.Intent;
 import android.net.VpnService;
 import android.os.Bundle;
+import android.widget.Toast;
 
 /** 向系统申请免 Root 本机 VPN 授权并启动 StrongholdVpnService。 */
 public final class VpnPermissionActivity extends Activity {
     private static final int REQUEST_VPN = 4102;
     private boolean forceTakeover;
 
+    private boolean isLiteMode() {
+        try {
+            return getPackageName().contains("telemetry") || !getResources().getBoolean(R.bool.covenant_scan_enabled);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         forceTakeover = getIntent() != null
             && getIntent().getBooleanExtra(StrongholdVpnService.EXTRA_FORCE_TAKEOVER, false);
         if (!forceTakeover && StrongholdVpnService.blockExternalVpn(this)) {
+            Toast.makeText(this, StrongholdVpnService.VPN_CONFLICT, Toast.LENGTH_LONG).show();
             finish();
             return;
         }
@@ -24,7 +34,9 @@ public final class VpnPermissionActivity extends Activity {
         try {
             prepare = VpnService.prepare(this);
         } catch (RuntimeException error) {
-            BattleCaptureState.setStatus(false, "error", "当前系统不支持本机抓包服务");
+            String msg = "当前系统不支持本机抓包服务";
+            BattleCaptureState.setStatus(false, "error", msg);
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
             finish();
             return;
         }
@@ -36,7 +48,9 @@ public final class VpnPermissionActivity extends Activity {
         try {
             startActivityForResult(prepare, REQUEST_VPN);
         } catch (RuntimeException error) {
-            BattleCaptureState.setStatus(false, "error", "无法弹出系统 VPN 授权框，请从系统设置确认");
+            String msg = "无法弹出系统 VPN 授权框，请在系统设置中允许本应用后台弹窗或从主页开启";
+            BattleCaptureState.setStatus(false, "error", msg);
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
             finish();
         }
     }
@@ -47,7 +61,11 @@ public final class VpnPermissionActivity extends Activity {
             if (resultCode == RESULT_OK) {
                 launchService();
             } else {
-                BattleCaptureState.setStatus(false, "idle", "已取消本机抓包授权，可继续使用纯离线攻略");
+                String msg = isLiteMode()
+                    ? "已取消本机抓包授权，可稍后在主页重新开启实时战报"
+                    : "已取消本机抓包授权，可继续使用纯离线攻略";
+                BattleCaptureState.setStatus(false, "idle", msg);
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
             }
         }
         finish();
@@ -60,7 +78,9 @@ public final class VpnPermissionActivity extends Activity {
         try {
             startForegroundService(svc);
         } catch (RuntimeException error) {
-            BattleCaptureState.setStatus(false, "error", "无法启动本机抓包服务，请检查通知权限");
+            String msg = "无法启动本机抓包服务，请检查系统后台运行/电池优化权限或从主页重试";
+            BattleCaptureState.setStatus(false, "error", msg);
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
         }
     }
 }

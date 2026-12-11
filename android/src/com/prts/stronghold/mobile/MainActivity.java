@@ -207,7 +207,7 @@ public class MainActivity extends Activity {
         TextView gestureGuide = label(
             isLite
                 ? "悬浮球手势：单击弹出实时 Logs 战报抽屉 · 长按切顶部纯战报 HUD（4人漏兜 + 下波出怪 + Boss DPS）\n不抢游戏焦点：异常或切网 5ms 自动切回游戏直连，零断线风险"
-                : "悬浮球手势：单击展开侧边抽屉 · 双击一键扫盟约 · 长按切顶部战术迷你条\n不抢游戏焦点：展开抽屉时窗外点击直达游戏，同局共享授权免二次弹窗",
+                : "悬浮助手：顶边战术条自动同步回合与阵容 · 左侧 4 席伴生条 + 底部商店自动描框 · 点击右侧滑条或顶栏按钮展开抽屉\n不抢游戏焦点：展开抽屉时窗外点击直达游戏，退出游戏或切回本应用自动隐藏悬浮框",
             12.5f, 0xffb2b9e4, false
         );
         gestureGuide.setLineSpacing(dp(3), 1f);
@@ -255,7 +255,7 @@ public class MainActivity extends Activity {
         tipsCard.addView(label("隐私与安全说明", 12.5f, 0xffcbd5e1, true));
         TextView tipsBody = label(
             "• 本机实时抓包基于 Android 系统 VpnService，仅旁路解析明日方舟对局包（不改包、不经外服、不影响微信等其他 App）；与梯子/加速器互斥，可随时关闭。\n"
-            + "• 盟约与回合识别均在本机内存实时完成，不保存截图、不上传云端；无需无障碍权限、无需 Root。",
+            + "• 禁选、回合、4 席态势与商店描框均由本机实时解析完成，不保存截图、不上传云端；无需无障碍权限、无需 Root。",
             12f, 0xff94a3b8, false
         );
         tipsBody.setLineSpacing(dp(3), 1f);
@@ -435,8 +435,8 @@ public class MainActivity extends Activity {
         root.addView(guide, new LinearLayout.LayoutParams(-1, 0, 1));
     }
 
-    @Override protected void onResume() { super.onResume(); currentInstance = this; visible = true; updatePermission(); }
-    @Override protected void onPause() { visible = false; super.onPause(); }
+    @Override protected void onResume() { super.onResume(); currentInstance = this; visible = true; OverlayService.setHostAppForeground(true); updatePermission(); }
+    @Override protected void onPause() { visible = false; OverlayService.setHostAppForeground(false); super.onPause(); }
     static boolean openFileChooserFromWebView(Context context, ValueCallback<Uri[]> callback, WebChromeClient.FileChooserParams params) {
         MainActivity act = (context instanceof MainActivity) ? (MainActivity) context : currentInstance;
         if (act == null || act.isFinishing() || act.isDestroyed()) return false;

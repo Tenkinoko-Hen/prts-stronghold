@@ -615,3 +615,140 @@ test('HUD 2.0 悬浮抽屉按 ?overlay=1 严格隔离、3.1.2 能力位门控与
   assert.doesNotMatch(normalGuideHtml, /m-guide-restart-btn/);
   assert.match(normalGuideHtml, /打开终端菜单/);
 });
+
+test('resolveCompScoreTier 与 buildAndroidShopTargetsPayload 校验', async () => {
+  const { resolveCompScoreTier, buildAndroidShopTargetsPayload, parseHudPrefsJson } = await import('./MobileApp');
+
+  // 1. resolveCompScoreTier 四档映射
+  assert.equal(resolveCompScoreTier(100), 'tier-s');
+  assert.equal(resolveCompScoreTier(95), 'tier-s');
+  assert.equal(resolveCompScoreTier(90), 'tier-a');
+  assert.equal(resolveCompScoreTier(82), 'tier-a');
+  assert.equal(resolveCompScoreTier(72), 'tier-b');
+  assert.equal(resolveCompScoreTier(65), 'tier-b');
+  assert.equal(resolveCompScoreTier(64), 'tier-c');
+  assert.equal(resolveCompScoreTier(80, 'blocked'), 'tier-c');
+
+  // 2. buildAndroidShopTargetsPayload 对真实 seq1 阵容与空阵容分支
+  const seq1Comp = { ...META_COMPS[0], seasonId: 'ACT3AUTOCHESS-V3_1_1' };
+  const payload = buildAndroidShopTargetsPayload({
+    comp: seq1Comp,
+    round: 8,
+    liveShopLevel: 5,
+    bannedCovenants: [],
+    bannedOperators: [],
+    enabled: true,
+  });
+  assert.equal(payload.enabled, true);
+  assert.ok(payload.coreNames.length > 0, 'coreNames should be non-empty');
+  assert.ok(payload.equipNames.length > 0, 'equipNames should be non-empty');
+  assert.equal(new Set(payload.coreNames).size, payload.coreNames.length, 'coreNames must be deduplicated');
+  assert.equal(new Set(payload.transitionNames).size, payload.transitionNames.length, 'transitionNames must be deduplicated');
+  assert.equal(new Set(payload.equipNames).size, payload.equipNames.length, 'equipNames must be deduplicated');
+  const coreSet = new Set(payload.coreNames);
+  assert.equal(payload.transitionNames.some(name => coreSet.has(name)), false, 'transitionNames must not duplicate coreNames');
+
+  const emptyPayload = buildAndroidShopTargetsPayload({
+    comp: null,
+    round: 1,
+    enabled: false,
+  });
+  assert.deepEqual(emptyPayload, { coreNames: [], transitionNames: [], equipNames: [], enabled: false });
+
+  // 3. parseHudPrefsJson 新增 shopHighlight 与 cutoutMarginPct 字段解析
+  const defaultHud = parseHudPrefsJson('{}');
+  assert.equal(defaultHud.shopHighlight, true);
+  assert.equal(defaultHud.cutoutMarginPct, -1);
+
+  const customHud = parseHudPrefsJson(JSON.stringify({ shopHighlight: false, cutoutMarginPct: 6 }));
+  assert.equal(customHud.shopHighlight, false);
+  assert.equal(customHud.cutoutMarginPct, 6);
+
+  const clampedHud = parseHudPrefsJson(JSON.stringify({ cutoutMarginPct: 99 }));
+  assert.equal(clampedHud.cutoutMarginPct, 12);
+});
+
+test('悬浮抽屉移除扫盟约入口、禁选红标激活、分档评分胶囊与未抓包提示条', async () => {
+  const { default: MobileApp } = await import('./MobileApp');
+
+  const withOverlayEnv = <T,>(
+    captureBridge: unknown,
+    sessionOverride: unknown,
+    fn: () => T,
+  ): T => {
+    const prevWindow = (globalThis as Record<string, unknown>).window;
+    const prevStorage = (globalThis as Record<string, unknown>).localStorage;
+    (globalThis as Record<string, unknown>).window = {
+      location: { search: '?mobile=1&overlay=1' },
+      PRTSOverlay: {
+        updateStripV2: () => {},
+        getHudPrefsJson: () => JSON.stringify({ shopHighlight: true, cutoutMarginPct: -1 }),
+        collapseDrawer: () => {},
+      },
+      ...(captureBridge !== undefined ? { PRTSCapture: captureBridge } : {}),
+    };
+    const sessionStr = sessionOverride ? JSON.stringify(sessionOverride) : null;
+    (globalThis as Record<string, unknown>).localStorage = {
+      getItem: (key: string) => (key === MOBILE_SESSION_KEY ? sessionStr : null),
+      setItem: () => {},
+      removeItem: () => {},
+    };
+    try {
+      return fn();
+    } finally {
+      if (prevWindow === undefined) delete (globalThis as Record<string, unknown>).window;
+      else (globalThis as Record<string, unknown>).window = prevWindow;
+      if (prevStorage === undefined) delete (globalThis as Record<string, unknown>).localStorage;
+      else (globalThis as Record<string, unknown>).localStorage = prevStorage;
+    }
+  };
+
+  const makeCaptureBridge = (running: boolean) => ({
+    getState: () => JSON.stringify({
+      running,
+      status: running ? 'running' : 'idle',
+      message: '',
+      packets: 0,
+      messages: 0,
+      matchSerial: 0,
+      round: 0,
+      phase: '',
+      selfSeat: 0,
+      selfHp: 0,
+      bossHp: 0,
+      bossTotalDamage: 0,
+      bansConfirmed: false,
+      bannedCovenants: [],
+      forecastRound: 0,
+      forecastEnemies: [],
+      forecastText: '',
+      leak: { round: 0, totalLeaks: 0, assistKills: 0, uncoveredLeaks: 0, summary: '', enemies: [] },
+      updatedAt: 0,
+    }),
+    isRunning: () => running,
+    start: () => {},
+    stop: () => {},
+    reset: () => {},
+  });
+
+  // 1. 换阵面板 + 有 Ban + 未开启抓包
+  const bannedSession = mobileReducer(emptySession(), { type: 'ban', group: 'bannedCovenants', name: '炎' });
+  const pickerHtml = withOverlayEnv(makeCaptureBridge(false), bannedSession, () =>
+    renderToStaticMarkup(createElement(MobileApp, { initialOvPickerOpen: true, initialOvPickerPool: 's0' })),
+  );
+  assert.doesNotMatch(pickerHtml, /扫盟约/);
+  assert.match(pickerHtml, /class="m-ov-picker-chip is-ban-active"[^>]*>.*禁选\(1\)/);
+  assert.match(pickerHtml, /m-score-badge is-tier-(?:s|a|b|c)/);
+  assert.match(pickerHtml, /class="m-ov-capture-banner"/);
+  assert.match(pickerHtml, /未开启本机抓包/);
+  assert.match(pickerHtml, /开启抓包/);
+
+  // 2. 无 Ban 且已开启抓包 -> 禁选(0) 不带 is-ban-active，且不显示未抓包提示条
+  const runningHtml = withOverlayEnv(makeCaptureBridge(true), emptySession(), () =>
+    renderToStaticMarkup(createElement(MobileApp, { initialOvPickerOpen: true, initialOvPickerPool: 's0' })),
+  );
+  assert.doesNotMatch(runningHtml, /扫盟约/);
+  assert.match(runningHtml, /class="m-ov-picker-chip"[^>]*>禁选\(0\)/);
+  assert.doesNotMatch(runningHtml, /m-ov-picker-chip is-ban-active/);
+  assert.doesNotMatch(runningHtml, /m-ov-capture-banner/);
+});

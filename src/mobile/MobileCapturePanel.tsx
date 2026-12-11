@@ -438,11 +438,11 @@ export function MobileCaptureToggle({
         : capture?.round
           ? `R${capture.round}${msgSuffix}`
           : capture?.messages
-            ? `已收 ${capture.messages} 帧 · 等待进局同步（1/3选策略前请先点上方「识别盟约」）`
-            : '等待进局同步（1/3选策略前请先点上方「识别盟约」）'))
+            ? `已收 ${capture.messages} 帧 · 等待进局自动同步`
+            : '等待进局自动同步（进局自动识别 Ban 选、出怪预告与 4 人态势）'))
     : (isTelemetry
       ? '免Root · 进入对局自动采集实时血量、漏怪协防与首领伤害 · 建议进局前开启（对局中途开启会触发一次游戏短重连）'
-      : '免Root · 1/3选策略前用上方「识别盟约」，进局自动复核Ban/出怪/4人漏兜 · 建议进局前开启（对局中途开启会触发一次游戏短重连）');
+      : '免Root · 进局自动同步 Ban 选、回合、4 人漏兜与商店描框 · 建议进局前开启（对局中途开启会触发一次游戏短重连）');
   return (
     <section className={`m-capture-bar${running ? ' is-running' : ''}`}>
       <div className="m-capture-row">

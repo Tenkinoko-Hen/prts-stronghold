@@ -56,6 +56,8 @@
 .m-tags span { background:#243740; color:#c5dedc; font-size:12px; border-radius:6px; padding:4px 7px; }
 .m-notice { padding:12px; background:#322d20; border:1px solid #695a36; border-radius:10px; margin:12px 0; color:#e8d7ae; }
 .m-blocked + .m-blocked { border-top:1px solid var(--m-line); margin-top:18px; padding-top:8px; }
+.m-blocked-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.m-blocked-head h3 { margin:0; flex:1; min-width:0; }
 .m-round-card { padding:18px; border-radius:17px; background:linear-gradient(135deg,#243b32,#172c2b); border:1px solid #456a58; margin:12px 0; }
 .m-round-head { display:flex; align-items:center; justify-content:space-between; gap:10px; }
 .m-round-head>strong { font-size:36px; line-height:1.2; color:#c2f1d4; }
@@ -2404,13 +2406,93 @@ html[data-theme="endfield"] .mobile-app.is-overlay.is-overlay-hud-v2 {
   color: #ffffff;
 }
 
-/* Inline Comp Switcher Sheet */
-.m-ov-picker-sheet {
+.mobile-app .m-compact-back.is-ban-active {
+  border-color: var(--accent-crisis, #ff4d6d);
+  background: color-mix(in srgb, var(--accent-crisis, #ff4d6d) 24%, var(--m-card, #151c27));
+  color: #fecdd3;
+  box-shadow: inset 2px 0 0 var(--accent-crisis, #ff4d6d);
+}
+.mobile-app .m-score-badge,
+.mobile-app .m-plan-score[class*="is-tier-"] {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 5px;
+  border-radius: 2px;
+  border: 1px solid transparent;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 800;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.mobile-app :is(.m-score-badge, .m-plan-score).is-tier-s {
+  border-color: #34d399;
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+}
+.mobile-app :is(.m-score-badge, .m-plan-score).is-tier-a {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+}
+.mobile-app :is(.m-score-badge, .m-plan-score).is-tier-b {
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.16);
+  color: #fde68a;
+}
+.mobile-app :is(.m-score-badge, .m-plan-score).is-tier-c {
+  border-color: var(--ov-danger, var(--accent-crisis, #ff4d6d));
+  background: color-mix(in srgb, var(--ov-danger, var(--accent-crisis, #ff4d6d)) 18%, transparent);
+  color: #fda4af;
+}
+
+/* Inline Comp Switcher Sheet & Capture Reminder Banner */
+.m-ov-capture-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--ov-warn, #fb923c) 14%, var(--ov-head));
+  border-bottom: 1px solid color-mix(in srgb, var(--ov-warn, #fb923c) 45%, var(--ov-line));
+  border-left: 3px solid var(--ov-warn, #fb923c);
+}
+.m-ov-capture-banner-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: #fde68a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mobile-app .m-ov-capture-banner-btn {
+  flex: none;
+  min-height: 22px;
+  padding: 2px 8px;
+  border-radius: 2px;
+  border: 1px solid var(--ov-warn, #fb923c);
+  background: color-mix(in srgb, var(--ov-warn, #fb923c) 24%, var(--ov-card));
+  color: #fff7ed;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.m-ov-picker-sheet {
+  flex: 0 1 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: calc(100% - 38px);
+  max-height: calc(100% - 68px);
   overflow: hidden;
   padding: 7px 8px;
   background: var(--ov-track);
@@ -2510,15 +2592,31 @@ html[data-theme="endfield"] .mobile-app.is-overlay.is-overlay-hud-v2 {
   gap: 4px;
 }
 .mobile-app .m-ov-picker-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   min-height: 24px;
   padding: 2px 7px;
-  border-radius: 4px;
+  border-radius: 2px;
   border: 1px solid var(--ov-line);
   background: var(--ov-card);
   color: var(--ov-text);
   font-size: 10px;
   font-weight: 700;
   white-space: nowrap;
+}
+.mobile-app .m-ov-picker-chip.is-ban-active {
+  border-color: var(--ov-danger, var(--accent-crisis, #ff4d6d));
+  background: color-mix(in srgb, var(--ov-danger, var(--accent-crisis, #ff4d6d)) 24%, var(--ov-card));
+  color: #fecdd3;
+  box-shadow: inset 2px 0 0 var(--ov-danger, var(--accent-crisis, #ff4d6d));
+}
+.mobile-app .m-ban-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ov-danger, var(--accent-crisis, #ff4d6d));
+  flex: none;
 }
 .m-ov-picker-list {
   flex: 1 1 auto;
@@ -3265,6 +3363,25 @@ html[data-theme="endfield"] .mobile-app.is-overlay.is-overlay-hud-v2 {
   border-color: var(--ov-accent);
   background: color-mix(in srgb, var(--ov-accent) 18%, var(--ov-track));
   color: var(--ov-accent);
+}
+.m-ov-hud-shop-row {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 5px;
+  border-top: 1px dashed color-mix(in srgb, var(--ov-line) 70%, transparent);
+}
+.m-ov-cutout-val {
+  min-width: 28px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--ov-text);
+  font-variant-numeric: tabular-nums;
 }
 .m-ov-sysmenu-hud-grid {
   display: flex;

@@ -7,11 +7,72 @@ import java.util.List;
 import java.util.Set;
 
 public final class OverlayRoundContinuityTest {
+    private static int checks;
+
     private static void check(boolean condition, String message) {
+        checks++;
         if (!condition) throw new AssertionError(message);
     }
 
+    private static void testOverlayGeometry() {
+        int[][] screens = {
+            // 宽、高、安全边距、左框 x/y、行距、第一张商店卡 x/y/宽/高
+            {1920,1080,0,150,207,126,180,774,233,295},
+            {2000,899,97,222,172,105,454,644,194,246},
+            {2400,1080,115,265,207,126,545,774,233,295},
+            {2520,1080,175,325,207,126,605,774,233,295},
+            {2560,1600,0,200,276,168,240,1192,311,393},
+            {2048,1536,0,160,221,135,192,1209,249,315}
+        };
+        for (int[] row : screens) {
+            AndroidOverlayGeometry.ScreenLayout layout = AndroidOverlayGeometry.computeScreenLayout(row[0], row[1], 0, 0, -1);
+            check(layout.gameLeft == row[2] && layout.gameH == row[1], "viewport " + row[0]);
+            check(AndroidOverlayGeometry.leftCompanionX(layout) == row[3]
+                && AndroidOverlayGeometry.leftCompanionSlotY(layout, 0) == row[4]
+                && AndroidOverlayGeometry.leftCompanionSlotPitch(layout) == row[5], "companion " + row[0]);
+            AndroidOverlayGeometry.RectInt first = AndroidOverlayGeometry.computeShopSlotRect(layout, 0);
+            check(first.x == row[6] && first.y == row[7] && first.width == row[8] && first.height == row[9], "shop " + row[0]);
+            AndroidOverlayGeometry.RectInt bounds = AndroidOverlayGeometry.computeShopStripBounds(layout);
+            AndroidOverlayGeometry.RectInt last = AndroidOverlayGeometry.computeShopSlotRect(layout, 5);
+            check(bounds.x == first.x - 6 && bounds.y == first.y - 6
+                && bounds.x + bounds.width == Math.min(row[0], last.x + last.width + 6)
+                && bounds.y + bounds.height == Math.min(row[1], first.y + first.height + 6), "shop strip bounds");
+        }
+        for (int slot = 0; slot < 6; slot++) check(AndroidOverlayGeometry.resolveVisualShopSlot(slot) == 5-slot, "slot reversal");
+        check(AndroidOverlayGeometry.resolveHorizontalInset(2000, 899, 13, 62, -1) == 62, "cutout precedence");
+        check(AndroidOverlayGeometry.resolveHorizontalInset(2000, 899, 13, 62, 0) == 0, "manual zero");
+        check(AndroidOverlayGeometry.resolveHorizontalInset(2000, 899, 13, 62, 7) == 140, "manual margin");
+        check(AndroidOverlayGeometry.resolveHorizontalInset(2000, 899, 500, 0, -1) == 240, "cutout cap");
+        check(OverlayService.normalizeCutoutMarginPct(-5) == -1 && OverlayService.normalizeCutoutMarginPct(19) == 12
+            && OverlayService.normalizeCutoutMarginPct(0) == 0, "margin preference limits");
+        for (String phase : Arrays.asList("idle", "lobby", "end"))
+            check("off".equals(OverlayService.resolveEffectiveLeftCompanionView("dps", phase, 15, true, true)), phase);
+        check("leak".equals(OverlayService.resolveEffectiveLeftCompanionView("auto", "battle_wait", 5, true, false)), "battle_wait -> leak");
+        check("dps".equals(OverlayService.resolveEffectiveLeftCompanionView("auto", "boss_wait", 13, true, false)), "boss_wait -> dps");
+    }
+
+    private static void testShopHighlights() {
+        String[] names = {"追金", "核心", "装备", "过渡", "已购", "已金"};
+        List<BattleCaptureState.ShopGoodSnapshot> goods = new ArrayList<>();
+        for (int i = 0; i < names.length; i++)
+            goods.add(new BattleCaptureState.ShopGoodSnapshot(i, 1, i, i == 4, "", "", names[i], i == 2));
+        Set<String> core = new java.util.HashSet<>(Arrays.asList("追金", "核心", "已购", "已金"));
+        Set<String> transition = new java.util.HashSet<>(Arrays.asList(names));
+        for (String phase : Arrays.asList("prep", "special_prep", "battle", "end")) {
+            BattleCaptureState.TelemetrySnapshot snap = new BattleCaptureState.TelemetrySnapshot(true, 4, phase, 1,
+                20, 0, 0, null, null, null, false, null, null, null, null, "", goods,
+                Collections.singletonMap("追金", 2), Collections.singleton("已金"), 1L);
+            java.util.Map<Integer, String> matches = OverlayService.computeShopHighlights(snap, core, transition, Collections.singleton("装备"));
+            if (phase.endsWith("prep")) {
+                check(matches.size() == 4 && "差1追金".equals(matches.get(5)) && "核心必抓".equals(matches.get(4))
+                    && "目标装备".equals(matches.get(3)) && "过渡推荐".equals(matches.get(2)), "highlight priority/purchase/golden");
+            } else check(matches.isEmpty(), "hide shop outside preparation");
+        }
+    }
+
     public static void main(String[] args) {
+        testOverlayGeometry();
+        testShopHighlights();
         check(OverlayService.staleStripRound(4, 9, false, true, false), "remount during live follow");
         check(!OverlayService.staleStripRound(4, 9, true, true, false), "manual rewind during VPN capture");
         check(!OverlayService.staleStripRound(1, 9, true, true, true), "manual rewind immediately after expand");
@@ -212,6 +273,6 @@ public final class OverlayRoundContinuityTest {
         check("196.4万".equals(OverlayService.formatCompanionDamageCn(1964000)), "fmt wan");
         check("1.25亿".equals(OverlayService.formatCompanionDamageCn(125000000)), "fmt yi");
 
-        System.out.println("OverlayRoundContinuity: 72 checks passed");
+        System.out.println("OverlayRoundContinuity: " + checks + " checks passed");
     }
 }

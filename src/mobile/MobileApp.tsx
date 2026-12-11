@@ -5,7 +5,6 @@ import {
   ArrowLeft,
   ArrowRight,
   BookOpen,
-  Camera,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -38,8 +37,9 @@ import {
   VISIBLE_BAN_OPERATORS,
 } from '../utils/tacticalLogic';
 import { MOBILE_FAVORITES_KEY, MOBILE_SESSION_KEY, mobileReducer, restoreFavorites, restoreSession, toggleFavoriteId, type OperatorOwnership } from './mobileSession';
-import { CovenantScanner, useCovenantScanner } from './CovenantScanner';
+import { useCovenantScanner } from './CovenantScanner';
 import type { CovenantScan } from './covenantScan';
+import { deriveCompShopTargets } from '../desktop/shopTargetStore';
 import { resolveOperatorAvatars } from '../data/prtsAvatars';
 import { mentionedOperators, roundOperators } from './guideContent';
 import {
@@ -213,6 +213,8 @@ interface HudV2Prefs {
   alphaPct: number;
   legacyBall: boolean;
   theme: DesktopThemeId;
+  shopHighlight: boolean;
+  cutoutMarginPct: number;
 }
 
 interface PrtsOverlayHudV2Bridge {
@@ -235,6 +237,9 @@ interface PrtsOverlayHudV2Bridge {
   cyclePanelAlpha?(): number;
   toggleLegacyBall?(): boolean;
   collapseDrawer?(): void;
+  setShopTargets?(json: string): void;
+  setShopHighlightEnabled?(enabled: boolean): void;
+  setCutoutMarginPct?(pct: number): void;
 }
 
 function getOverlayBridge(): PrtsOverlayHudV2Bridge | undefined {
@@ -270,6 +275,8 @@ export function parseHudPrefsJson(raw: unknown, fallbackTheme: DesktopThemeId = 
     alphaPct: 100,
     legacyBall: false,
     theme: fallbackTheme,
+    shopHighlight: true,
+    cutoutMarginPct: -1,
   };
   let obj: Record<string, unknown> | null = null;
   if (typeof raw === 'string' && raw.trim().startsWith('{')) {
@@ -301,6 +308,11 @@ export function parseHudPrefsJson(raw: unknown, fallbackTheme: DesktopThemeId = 
     obj.theme === 'closure' || obj.theme === 'protocol' || obj.theme === 'ursus' || obj.theme === 'endfield'
       ? obj.theme
       : defaults.theme;
+  const shopHighlight = typeof obj.shopHighlight === 'boolean' ? obj.shopHighlight : defaults.shopHighlight;
+  const rawCutout = obj.cutoutMarginPct;
+  const cutoutMarginPct = typeof rawCutout === 'number' && Number.isFinite(rawCutout)
+    ? (rawCutout < 0 ? -1 : Math.max(0, Math.min(12, Math.trunc(rawCutout))))
+    : defaults.cutoutMarginPct;
   return {
     dock,
     leftMode,
@@ -310,6 +322,83 @@ export function parseHudPrefsJson(raw: unknown, fallbackTheme: DesktopThemeId = 
     alphaPct,
     legacyBall: Boolean(obj.legacyBall),
     theme,
+    shopHighlight,
+    cutoutMarginPct,
+  };
+}
+
+export type MobileCompScoreTier = 'tier-s' | 'tier-a' | 'tier-b' | 'tier-c';
+
+export function resolveCompScoreTier(
+  score: number,
+  status?: 'optimal' | 'viable' | 'blocked',
+): MobileCompScoreTier {
+  if (status === 'blocked' || !Number.isFinite(score) || score < 65) return 'tier-c';
+  if (score >= 95) return 'tier-s';
+  if (score >= 82) return 'tier-a';
+  return 'tier-b';
+}
+
+export interface AndroidShopTargetsPayload {
+  coreNames: string[];
+  transitionNames: string[];
+  equipNames: string[];
+  enabled: boolean;
+}
+
+export function buildAndroidShopTargetsPayload(input: {
+  comp: MetaCompGuide | null | undefined;
+  round: number;
+  liveShopLevel?: number | null;
+  bannedCovenants?: readonly string[];
+  bannedOperators?: readonly string[];
+  enabled: boolean;
+}): AndroidShopTargetsPayload {
+  if (!input.comp) {
+    return { coreNames: [], transitionNames: [], equipNames: [], enabled: input.enabled };
+  }
+  const targets = deriveCompShopTargets({
+    comp: input.comp,
+    hasExplicitComp: true,
+    round: input.round,
+    liveShopLevel: input.liveShopLevel,
+    bannedCovenants: input.bannedCovenants,
+    bannedOperators: input.bannedOperators,
+    productMode: 'full',
+  });
+  const coreNames: string[] = [];
+  const coreSet = new Set<string>();
+  const transitionNames: string[] = [];
+  const transitionSet = new Set<string>();
+  const equipNames: string[] = [];
+  const equipSet = new Set<string>();
+
+  for (const entry of targets) {
+    const name = entry.name.trim();
+    if (!name) continue;
+    if (entry.kind === 'operator') {
+      if (entry.mode === 'key') {
+        if (!coreSet.has(name)) {
+          coreSet.add(name);
+          coreNames.push(name);
+        }
+      } else if (!transitionSet.has(name)) {
+        transitionSet.add(name);
+        transitionNames.push(name);
+      }
+    } else if (entry.kind === 'equip') {
+      if (!equipSet.has(name)) {
+        equipSet.add(name);
+        equipNames.push(name);
+      }
+    }
+  }
+
+  return {
+    coreNames,
+    transitionNames: transitionNames.filter(name => !coreSet.has(name)),
+    equipNames,
+    enabled: input.enabled,
   };
 }
 const EMPTY_OWNED_MAP: Record<string, OperatorOwnership> = {};
@@ -368,7 +457,12 @@ function loadMobileImportedComps(): MetaCompGuide[] {
   }
 }
 
-export default function MobileApp() {
+export interface MobileAppProps {
+  initialOvPickerOpen?: boolean;
+  initialOvPickerPool?: PlanPoolTab;
+}
+
+export default function MobileApp(props: MobileAppProps) {
   const [session, dispatch] = useReducer(mobileReducer, null, () => {
     try { return restoreSession(localStorage.getItem(MOBILE_SESSION_KEY)); } catch { return restoreSession(null); }
   });
@@ -423,8 +517,8 @@ export default function MobileApp() {
     }
   });
   const [ovTab, setOvTab] = useState<OverlayDrawerTab>(() => savedMobileUi?.ovTab ?? 'round');
-  const [ovPickerOpen, setOvPickerOpen] = useState(false);
-  const [ovPickerPool, setOvPickerPool] = useState<PlanPoolTab>('s1');
+  const [ovPickerOpen, setOvPickerOpen] = useState(() => Boolean(props?.initialOvPickerOpen));
+  const [ovPickerPool, setOvPickerPool] = useState<PlanPoolTab>(() => props?.initialOvPickerPool ?? 's1');
   const [ovPickerQuery, setOvPickerQuery] = useState('');
   const ovSearchInputRef = useRef<HTMLInputElement>(null);
   const handleSelectTheme = useCallback((next: DesktopThemeId) => {
@@ -802,7 +896,7 @@ export default function MobileApp() {
     dispatch({ type: 'applyScan', scan });
     setCorrecting(false);
   }, [overlay, resetRoundSync]);
-  const scanner = useCovenantScanner(session.scanId, applyScan, overlay ? ovPickerOpen : session.step === 'ban');
+  useCovenantScanner(session.scanId, applyScan, overlay ? ovPickerOpen : session.step === 'ban');
   const roundSync = useRoundScannerSync(round, roundSyncProgress, handleRoundSync, Boolean(comp), comp?.id ?? null);
   useEffect(() => {
     if (bootRoundCaughtUpRef.current || !comp) return;
@@ -920,6 +1014,43 @@ export default function MobileApp() {
   const lanSync = useMobileLanSync(handleLanSync);
   const lanHost = useMobileLanHost();
   const captureSync = useMobileCaptureSync(handleCaptureSync);
+  const liveShopLevel = useMemo(() => {
+    const cap = captureSync.capture;
+    if (!cap) return null;
+    const selfSeatObj = cap.seats?.find(s => s.isSelf || s.seat === cap.selfSeat);
+    const fromSeat = selfSeatObj?.shopLevel ?? 0;
+    const fromMap = cap.selfSeat != null ? (cap.shopLevels?.[String(cap.selfSeat)] ?? 0) : 0;
+    const best = Math.max(fromSeat, fromMap);
+    return best > 0 ? best : null;
+  }, [captureSync.capture]);
+  const androidShopTargetsJson = useMemo(() => {
+    if (!overlay) return '';
+    return JSON.stringify(buildAndroidShopTargetsPayload({
+      comp,
+      round,
+      liveShopLevel,
+      bannedCovenants: session.bans.bannedCovenants,
+      bannedOperators: session.bans.bannedOperators,
+      enabled: hudPrefs.shopHighlight,
+    }));
+  }, [
+    overlay,
+    comp,
+    round,
+    liveShopLevel,
+    session.bans.bannedCovenants,
+    session.bans.bannedOperators,
+    hudPrefs.shopHighlight,
+  ]);
+  const lastSentShopTargetsRef = useRef<string>('');
+  useEffect(() => {
+    if (!overlay || !androidShopTargetsJson) return;
+    const bridge = getOverlayBridge();
+    if (!bridge?.setShopTargets) return;
+    if (androidShopTargetsJson === lastSentShopTargetsRef.current) return;
+    lastSentShopTargetsRef.current = androidShopTargetsJson;
+    bridge.setShopTargets(androidShopTargetsJson);
+  }, [overlay, androidShopTargetsJson]);
   const lastReportScopeSigRef = useRef<{ serial: number; settled: boolean }>({ serial: -1, settled: false });
   useEffect(() => {
     const cap = captureSync.capture;
@@ -1261,6 +1392,15 @@ export default function MobileApp() {
     getOverlayBridge()?.setLeftCompanionStyle?.(style);
     setHudPrefs(prev => ({ ...prev, leftStyle: style }));
   };
+  const handleSetShopHighlightEnabled = (enabled: boolean) => {
+    getOverlayBridge()?.setShopHighlightEnabled?.(enabled);
+    setHudPrefs(prev => ({ ...prev, shopHighlight: enabled }));
+  };
+  const handleSetCutoutMarginPct = (pct: number) => {
+    const clamped = pct < 0 ? -1 : Math.max(0, Math.min(12, Math.trunc(pct)));
+    getOverlayBridge()?.setCutoutMarginPct?.(clamped);
+    setHudPrefs(prev => ({ ...prev, cutoutMarginPct: clamped }));
+  };
   const handleCollapseDrawer = () => {
     setOvPickerOpen(false);
     const bridge = getOverlayBridge();
@@ -1272,15 +1412,6 @@ export default function MobileApp() {
     setOvPickerOpen(false);
     setOvPickerQuery('');
     if (ovTab === 'telem') setOvTab('round');
-  };
-  const handleOverlayScanCovenants = () => {
-    setOvPickerOpen(false);
-    if (typeof window !== 'undefined' && window.PRTSScan?.start) {
-      window.PRTSScan.start();
-      return;
-    }
-    scrollToOpPickerRef.current = false;
-    setCorrecting(true);
   };
 
   const renderOverlayTelemBody = () => {
@@ -1353,6 +1484,54 @@ export default function MobileApp() {
                 磨砂卡片
               </button>
             </div>
+            <div className="m-ov-hud-shop-row">
+              <div className="m-ov-comp-ctrl-group">
+                <span>商店描框</span>
+                <button
+                  type="button"
+                  aria-pressed={hudPrefs.shopHighlight}
+                  onClick={() => handleSetShopHighlightEnabled(true)}
+                >
+                  开
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={!hudPrefs.shopHighlight}
+                  onClick={() => handleSetShopHighlightEnabled(false)}
+                >
+                  关
+                </button>
+              </div>
+              <div className="m-ov-comp-ctrl-group">
+                <span>屏距微调</span>
+                <button
+                  type="button"
+                  aria-pressed={hudPrefs.cutoutMarginPct < 0}
+                  onClick={() => handleSetCutoutMarginPct(-1)}
+                >
+                  自动
+                </button>
+                <button
+                  type="button"
+                  aria-label="减小屏距"
+                  disabled={hudPrefs.cutoutMarginPct === 0}
+                  onClick={() => handleSetCutoutMarginPct(hudPrefs.cutoutMarginPct < 0 ? 0 : Math.max(0, hudPrefs.cutoutMarginPct - 1))}
+                >
+                  -
+                </button>
+                <span className="m-ov-cutout-val">
+                  {hudPrefs.cutoutMarginPct < 0 ? '自动' : `${hudPrefs.cutoutMarginPct}%`}
+                </span>
+                <button
+                  type="button"
+                  aria-label="增大屏距"
+                  disabled={hudPrefs.cutoutMarginPct >= 12}
+                  onClick={() => handleSetCutoutMarginPct(hudPrefs.cutoutMarginPct < 0 ? 1 : Math.min(12, hudPrefs.cutoutMarginPct + 1))}
+                >
+                  +
+                </button>
+              </div>
+            </div>
           </div>
         )}
         {dispSeats.length > 0 ? (
@@ -1415,6 +1594,10 @@ export default function MobileApp() {
   };
 
   const canCollapseDrawer = Boolean(overlayBridge && (typeof overlayBridge.collapseDrawer === 'function' || typeof overlayBridge.enterStrip === 'function'));
+  const showOvCaptureBanner = overlay
+    && typeof window !== 'undefined'
+    && Boolean(window.PRTSCapture)
+    && (captureSync.capture ? !captureSync.capture.running : !window.PRTSCapture?.isRunning?.());
 
   return <div className={`mobile-app ${overlay ? 'is-overlay is-overlay-hud-v2' : ''}${!overlay && guiding ? ' is-guiding' : ''}`}>
     <MobileHotUpdateControl
@@ -1432,7 +1615,7 @@ export default function MobileApp() {
             className={`m-ov-comp-capsule${ovPickerOpen ? ' is-open' : ''}`}
             aria-expanded={ovPickerOpen}
             aria-label="切换或搜索本局阵容"
-            title={comp ? `${comp.title} · 点击换阵或扫盟约` : '点击选择本局序列 I 阵容'}
+            title={comp ? `${comp.title} · 点击换阵` : '点击选择本局序列 I 阵容'}
             onClick={() => setOvPickerOpen(v => !v)}
           >
             <span className="m-ov-comp-title">{comp ? comp.title : '选择本局阵容'}</span>
@@ -1484,6 +1667,26 @@ export default function MobileApp() {
           </div>
         </header>
 
+        {showOvCaptureBanner && (
+          <div className="m-ov-capture-banner" role="status">
+            <span className="m-ov-capture-banner-text">
+              未开启本机抓包 · 回合/左框/商店描框暂不同步
+            </span>
+            <button
+              type="button"
+              className="m-ov-capture-banner-btn"
+              onClick={() => {
+                if (window.PRTSCapture?.start) {
+                  window.PRTSCapture.start();
+                  captureSync.poll(true);
+                }
+              }}
+            >
+              开启抓包
+            </button>
+          </div>
+        )}
+
         {ovPickerOpen && (
           <section className="m-ov-picker-sheet" aria-label="内联换阵面板">
             <div className="m-ov-picker-search-row">
@@ -1511,13 +1714,6 @@ export default function MobileApp() {
                   </button>
                 )}
               </div>
-              <button
-                type="button"
-                className="m-ov-picker-ocr"
-                onClick={handleOverlayScanCovenants}
-              >
-                <Camera size={12} /> 扫盟约
-              </button>
             </div>
             <div className="m-ov-picker-bar">
               <div className="m-ov-picker-pools" role="tablist" aria-label="换阵序列池">
@@ -1532,7 +1728,12 @@ export default function MobileApp() {
                 </button>
               </div>
               <div className="m-ov-picker-quick-actions">
-                <button type="button" className="m-ov-picker-chip" onClick={() => { scrollToOpPickerRef.current = false; setCorrecting(true); }}>
+                <button
+                  type="button"
+                  className={`m-ov-picker-chip${banCount > 0 ? ' is-ban-active' : ''}`}
+                  onClick={() => { scrollToOpPickerRef.current = false; setCorrecting(true); }}
+                >
+                  {banCount > 0 && <span className="m-ban-dot" aria-hidden="true" />}
                   禁选({banCount})
                 </button>
                 <button type="button" className="m-ov-picker-chip" onClick={() => { setShareError(''); setShareModalOpen(true); }}>
@@ -1541,7 +1742,7 @@ export default function MobileApp() {
               </div>
             </div>
             <div className="m-ov-picker-list">
-              {ovFilteredComps.length > 0 ? ovFilteredComps.slice(0, 30).map(({ comp: item, score, statusLabel, blockedReasons }) => {
+              {ovFilteredComps.length > 0 ? ovFilteredComps.slice(0, 30).map(({ comp: item, score, status, statusLabel, blockedReasons }) => {
                 const isCur = item.id === session.compId;
                 const isFav = favSet.has(item.id);
                 const mainOps = item.phases[item.phases.length - 1]?.fieldOperators?.slice(0, 4).map(o => canonicalOpName(o.name)).join('/') || '';
@@ -1554,8 +1755,9 @@ export default function MobileApp() {
                   >
                     <div className="m-ov-picker-item-main">
                       <strong>{isFav ? '★ ' : ''}{item.title}</strong>
-                      <small>{item.difficulty} · {score}分{blockedReasons.length > 0 ? ` · ${summarizeBlockedReasons(blockedReasons, statusLabel)}` : ''}{mainOps ? ` · ${mainOps}` : ''}</small>
+                      <small>{item.difficulty}{blockedReasons.length > 0 ? ` · ${summarizeBlockedReasons(blockedReasons, statusLabel)}` : ''}{mainOps ? ` · ${mainOps}` : ''}</small>
                     </div>
+                    <span className={`m-score-badge is-${resolveCompScoreTier(score, status)}`}>{score}分</span>
                     <span className="m-ov-picker-item-action">{isCur ? '当前' : '切换'}</span>
                   </button>
                 );
@@ -1621,8 +1823,13 @@ export default function MobileApp() {
               <h3>尚未选择本局跟打阵容</h3>
               <p className="m-muted">点左上角金色「选择本局阵容 ⇄ 换阵」或下方快捷推荐即可进入全流程跟打，也可切「漏兜·DPS」看 4 席实况。</p>
               <div className="m-ov-empty-actions">
-                <button type="button" className="m-ov-picker-ocr" onClick={handleOverlayScanCovenants}>
-                  <Camera size={12} /> 扫盟约识别本局
+                <button
+                  type="button"
+                  className={`m-ov-picker-chip${banCount > 0 ? ' is-ban-active' : ''}`}
+                  onClick={() => { scrollToOpPickerRef.current = false; setCorrecting(true); }}
+                >
+                  {banCount > 0 && <span className="m-ban-dot" aria-hidden="true" />}
+                  {banCount > 0 ? `禁选(${banCount})` : '核对禁选'}
                 </button>
                 <button type="button" className="m-ov-inline-cta" onClick={() => setOvPickerOpen(true)}>
                   打开换阵搜索
@@ -1630,12 +1837,13 @@ export default function MobileApp() {
               </div>
               {banPreviewPool.length > 0 && (
                 <div className="m-ov-picker-list" style={{ maxHeight: 'none' }}>
-                  {banPreviewPool.slice(0, 4).map(({ comp: item, score }) => (
+                  {banPreviewPool.slice(0, 4).map(({ comp: item, score, status }) => (
                     <button key={item.id} type="button" className="m-ov-picker-item" onClick={() => handleOverlayPickComp(item.id)}>
                       <div className="m-ov-picker-item-main">
                         <strong>{item.title}</strong>
-                        <small>{item.difficulty} · {score}分 · {item.covenants.slice(0, 3).join(' / ')}</small>
+                        <small>{item.difficulty} · {item.covenants.slice(0, 3).join(' / ')}</small>
                       </div>
+                      <span className={`m-score-badge is-${resolveCompScoreTier(score, status)}`}>{score}分</span>
                       <span className="m-ov-picker-item-action">跟打</span>
                     </button>
                   ))}
@@ -1688,7 +1896,6 @@ export default function MobileApp() {
       {visitedSteps.has('ban') && (
         <div className="m-step-panel" hidden={session.step !== 'ban'}>
           <div className="m-scan-layout"><section className="m-scan-controls" aria-label="识别与校正">
-        <CovenantScanner appliedId={session.scanId} scanner={scanner} />
         <MobileCaptureToggle
           capture={captureSync.capture}
           supported={captureSync.supported}
@@ -1879,7 +2086,12 @@ export default function MobileApp() {
           </button>
         </div>
         <div className="m-plans-compact-bar">
-          <button className="m-compact-back" onClick={() => dispatch({ type: 'step', step: 'ban' })}><ArrowLeft size={13} /> 校正({banCount}禁)</button>
+          <button
+            className={`m-compact-back${banCount > 0 ? ' is-ban-active' : ''}`}
+            onClick={() => dispatch({ type: 'step', step: 'ban' })}
+          >
+            <ArrowLeft size={13} /> 校正({banCount}禁)
+          </button>
           <span className="m-compact-count">可用 {filtered.length} 套</span>
           <div
             ref={difficultyChipsRef}
@@ -1985,7 +2197,7 @@ export default function MobileApp() {
             </div>
           )
         )}
-        <div className="m-plan-grid m-plan-grid-compact">{filtered.map(({ comp: item, score, statusLabel, blockedReasons, pivotAdvice }, index) => {
+        <div className="m-plan-grid m-plan-grid-compact">{filtered.map(({ comp: item, score, status, statusLabel, blockedReasons, pivotAdvice }, index) => {
           const mainPhase = getRecommendedPaceForRound(item, 15).activePhaseName;
           const previewOps = item.phases.find(phase => phase.phaseName === mainPhase)?.fieldOperators || [];
           const isFav = favSet.has(item.id);
@@ -2001,7 +2213,7 @@ export default function MobileApp() {
             <div className="m-plan-toprow">
               <span className="m-plan-rank">{String(index + 1).padStart(2, '0')}</span>
               <h2 className="m-plan-title" title={item.title}>{item.title}</h2>
-              <strong className="m-plan-score">{score}</strong>
+              <strong className={`m-plan-score m-score-badge is-${resolveCompScoreTier(score, status)}`}>{score}分</strong>
               <button type="button" className={`m-star-btn m-star-sm${isFav ? ' is-active' : ''}`} aria-pressed={isFav} aria-label={isFav ? `取消收藏 ${item.title}` : `收藏 ${item.title}`} title={isFav ? '取消收藏' : '收藏并置顶'} onClick={() => toggleFavorite(item.id)}>
                 <Star size={12} fill={isFav ? 'currentColor' : 'none'} />
               </button>
@@ -2020,7 +2232,7 @@ export default function MobileApp() {
             {blockedReasons.length > 0 && <details className="m-notice m-notice-compact"><summary>{summarizeBlockedReasons(blockedReasons, statusLabel)}</summary><ul>{blockedReasons.map(line => <li key={line}>{line}</li>)}</ul><p>{pivotAdvice}</p></details>}
           </article>;
         })}</div>
-        {blocked.length > 0 && <details className="m-card m-blocked-fold"><summary>受限方案 <span>{blocked.length} 套</span><ChevronDown size={15} /></summary>{blocked.map(item => <div className="m-blocked" key={item.comp.id}><h3>{item.comp.title}</h3><ul>{item.blockedReasons.map(line => <li key={line}>{line}</li>)}</ul><p>{item.pivotAdvice}</p><button className="m-secondary m-wide" onClick={() => dispatch({ type: 'choose', id: item.comp.id })}>查看攻略与限制</button></div>)}</details>}
+        {blocked.length > 0 && <details className="m-card m-blocked-fold"><summary>受限方案 <span>{blocked.length} 套</span><ChevronDown size={15} /></summary>{blocked.map(item => <div className="m-blocked" key={item.comp.id}><div className="m-blocked-head"><h3>{item.comp.title}</h3><span className={`m-score-badge is-${resolveCompScoreTier(item.score, item.status)}`}>{item.score}分</span></div><ul>{item.blockedReasons.map(line => <li key={line}>{line}</li>)}</ul><p>{item.pivotAdvice}</p><button className="m-secondary m-wide" onClick={() => dispatch({ type: 'choose', id: item.comp.id })}>查看攻略与限制</button></div>)}</details>}
         </div>
       )}
 
@@ -2382,7 +2594,7 @@ export default function MobileApp() {
         {banCount > 0 && <button className="m-text-button" onClick={() => { window.PRTSScan?.reset(); dispatch({ type: 'clearBans' }); }}>清空 Ban 选择</button>}
       </div>
     </dialog>
-    {help && <div className="m-modal-backdrop" onClick={() => setHelp(false)}><section className="m-confirm" role="dialog" aria-modal="true" aria-label="使用帮助" onClick={e => e.stopPropagation()}><button className="m-icon-button m-close" aria-label="关闭帮助" onClick={() => setHelp(false)}><X size={18} /></button><h2>识别 → 选方案 → 跟进</h2><p><b>本机实时抓包（免 Root）</b>：开启后仅旁路解析明日方舟对局 TCP 帧，自动同步本局 Ban、回合、<b>下回合出怪种类</b>与<b>实时漏怪/协防兜底数</b>（与系统梯子/加速器互斥，不点开启则保持纯离线模式）。</p><p><b>悬浮球快捷手势</b>：单击展开侧栏、双击一键扫盟约、长按切换顶部战术迷你条；迷你条支持 2~3 行完整显示不截断，点正文可一键折叠，右上角可随时切「兜底」查看应急止损。</p><p><b>核心打卡与分享码</b>：点击干员角标打卡（<b>✓ 已到手 / ★ 已精锐</b>）同步缺卡清单；支持一键导入 <b>PRTS#</b> 超短分享码直达跟打；常用阵容可点星标收藏置顶。</p></section></div>}
+    {help && <div className="m-modal-backdrop" onClick={() => setHelp(false)}><section className="m-confirm" role="dialog" aria-modal="true" aria-label="使用帮助" onClick={e => e.stopPropagation()}><button className="m-icon-button m-close" aria-label="关闭帮助" onClick={() => setHelp(false)}><X size={18} /></button><h2>识别 → 选方案 → 跟进</h2><p><b>本机实时抓包（免 Root）</b>：开启后仅旁路解析明日方舟对局 TCP 帧，自动同步本局 Ban、回合、<b>下回合出怪种类</b>与<b>实时漏怪/协防兜底数</b>（与系统梯子/加速器互斥，不点开启则保持纯离线模式）。</p><p><b>悬浮入口与自动同步</b>：单击展开侧栏、长按切换顶边战术迷你条；开启本机抓包后自动同步禁选、回合、左框与商店描框；迷你条支持 2~3 行完整显示不截断，点正文可一键折叠，右上角可随时切「兜底」查看应急止损。</p><p><b>核心打卡与分享码</b>：点击干员角标打卡（<b>✓ 已到手 / ★ 已精锐</b>）同步缺卡清单；支持一键导入 <b>PRTS#</b> 超短分享码直达跟打；常用阵容可点星标收藏置顶。</p></section></div>}
     {sysMenuOpen && (
       <div className="m-modal-backdrop" onClick={() => setSysMenuOpen(false)}>
         <section className="m-sysmenu-card" role="dialog" aria-modal="true" aria-label="系统与账号菜单" onClick={e => e.stopPropagation()}>

@@ -201,7 +201,49 @@ public final class VpnCodecAndWireTest {
             && "{}".equals(BattleCaptureState.prepTraceJson(-1)), "previous match serial cache");
     }
 
+    private static void testSelfShopTelemetry() {
+        BattleCaptureState.resetMatch();
+        long version = BattleCaptureState.getStateVersion();
+        StrongholdEnemyCatalog.registerCatalogForTest(9001, "chess_test_a", "char_test");
+        StrongholdEnemyCatalog.registerOperatorCovenantsForTest(9001, "测试干员", null);
+        StrongholdEnemyCatalog.registerCatalogForTest(9002, "chess_test_b", "char_test");
+        StrongholdEnemyCatalog.registerOperatorCovenantsForTest(9002, "测试干员", null);
+        StrongholdEnemyCatalog.registerTrapForTest(9003, "chess_equip_test", "trap_test", "测试装备", "EQUIP");
+        StrongholdWireDecoder.Event event = new StrongholdWireDecoder.Event("phase");
+        event.round = 4;
+        event.selfUid = 2;
+        event.phase = "prep";
+        event.modeId = "seq1";
+        java.util.Map<Integer, Integer> pieces = new java.util.HashMap<>();
+        pieces.put(10, 9001);
+        pieces.put(11, 9001);
+        pieces.put(12, 9002);
+        event.pieceIds.put(2, pieces);
+        event.shopGoodsBySeat.put(2, java.util.Arrays.asList(new int[]{3, 4, 9001, 1}, new int[]{0, 3, 9003, 0}));
+        event.shopGoodsBySeat.put(1, java.util.Collections.emptyList());
+        BattleCaptureState.accept(event);
+        BattleCaptureState.TelemetrySnapshot snap = BattleCaptureState.buildTelemetrySnapshot();
+        check(snap.stateVersion > version && snap.stateVersion == BattleCaptureState.getStateVersion(), "capture version");
+        check("seq1".equals(snap.modeId) && snap.selfShopGoods.size() == 2, "self shop telemetry");
+        BattleCaptureState.ShopGoodSnapshot good = snap.selfShopGoods.get(0);
+        check(good.slot == 3 && good.price == 4 && good.identifier == 9001 && !good.purchased
+            && !good.isEquip && "测试干员".equals(good.name) && "char_test".equals(good.charId), "frozen good still available");
+        check(snap.selfShopGoods.get(1).isEquip && snap.selfOwnedCounts.get("测试干员") == 2
+            && snap.selfGoldenNames.contains("测试干员"), "equipment and normal/golden counts");
+        event.shopGoodsBySeat.put(2, java.util.Collections.singletonList(new int[]{0, 3, 9003, 0}));
+        BattleCaptureState.accept(event);
+        check(BattleCaptureState.buildTelemetrySnapshot().selfShopGoods.size() == 1 && snap.selfShopGoods.size() == 2,
+            "purchased slot disappears and old snapshot remains stable");
+        BattleCaptureState.noteGameConnectionClosed();
+        BattleCaptureState.TelemetrySnapshot closed = BattleCaptureState.buildTelemetrySnapshot();
+        check("end".equals(closed.phase) && closed.selfShopGoods.isEmpty() && closed.stateVersion > snap.stateVersion, "disconnect closes match");
+        BattleCaptureState.noteGameConnectionClosed();
+        check(BattleCaptureState.getStateVersion() == closed.stateVersion, "duplicate disconnect");
+        BattleCaptureState.resetMatch();
+    }
+
     public static void main(String[] args) throws Exception {
+        testSelfShopTelemetry();
         // 1. PacketCodec IPv4 + TCP (含 MSS 选项) 与 UDP 往返校验
         int clientIp = (10 << 24) | (215 << 16) | (173 << 8) | 1;
         int serverIp = (47 << 24) | (100 << 16) | (1 << 8) | 2;

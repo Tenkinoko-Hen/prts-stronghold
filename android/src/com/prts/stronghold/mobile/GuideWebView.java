@@ -301,6 +301,9 @@ final class GuideWebView {
     private static final class OverlayBridge {
         private final Context appContext;
         OverlayBridge(Context appContext) { this.appContext = appContext; }
+        @JavascriptInterface public void setShopTargets(String json) { OverlayService.setShopTargetsFromBridge(json); }
+        @JavascriptInterface public void setShopHighlightEnabled(boolean enabled) { OverlayService.setShopHighlightEnabled(appContext, enabled); }
+        @JavascriptInterface public void setCutoutMarginPct(int pct) { OverlayService.setCutoutMarginPct(appContext, pct); }
         @JavascriptInterface public int getCurrentRound() { return OverlayService.getCurrentRound(); }
         @JavascriptInterface public void updateStrip(int round, String headline, String detail) {
             OverlayService.updateStripFromBridge(round, 0, headline, "", detail);

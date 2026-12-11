@@ -201,7 +201,34 @@ final class BattleCaptureState {
         }
     }
 
+    private static volatile long stateVersion;
+    private static List<ShopGoodSnapshot> selfShopGoods = Collections.emptyList();
+
+    static long getStateVersion() { return stateVersion; }
+
+    static final class ShopGoodSnapshot {
+        final int slot, price, identifier;
+        final boolean purchased, isEquip;
+        final String charId, chessId, name;
+
+        ShopGoodSnapshot(int slot, int price, int identifier, boolean purchased, String charId, String chessId, String name, boolean isEquip) {
+            this.slot = slot;
+            this.price = price;
+            this.identifier = identifier;
+            this.purchased = purchased;
+            this.charId = charId;
+            this.chessId = chessId;
+            this.name = name;
+            this.isEquip = isEquip;
+        }
+    }
+
     static final class TelemetrySnapshot {
+        final String modeId;
+        final List<ShopGoodSnapshot> selfShopGoods;
+        final Map<String, Integer> selfOwnedCounts;
+        final Set<String> selfGoldenNames;
+        final long stateVersion;
         final boolean vpnRunning;
         final int currentRound;
         final String phase;
@@ -223,6 +250,23 @@ final class BattleCaptureState {
             LeakSnapshot cumulativeLeak, LeakSnapshot currentRoundLeak, BossSnapshot boss,
             List<EventLogEntry> recentLogs
         ) {
+            this(vpnRunning, currentRound, phase, selfSeat, selfHp, banCount, forecastRound, forecastEnemies,
+                nextTwoWaves, allWaves, activeRoundHasLeaks, cumulativeLeak, currentRoundLeak, boss, recentLogs,
+                "", Collections.emptyList(), Collections.emptyMap(), Collections.emptySet(), 0L);
+        }
+
+        TelemetrySnapshot(
+            boolean vpnRunning, int currentRound, String phase, int selfSeat, int selfHp, int banCount,
+            int forecastRound, List<EnemyCount> forecastEnemies, List<RoundWave> nextTwoWaves, List<RoundWave> allWaves, boolean activeRoundHasLeaks,
+            LeakSnapshot cumulativeLeak, LeakSnapshot currentRoundLeak, BossSnapshot boss,
+            List<EventLogEntry> recentLogs, String modeId, List<ShopGoodSnapshot> goods,
+            Map<String, Integer> owned, Set<String> golden, long stateVersion
+        ) {
+            this.modeId = modeId;
+            this.selfShopGoods = Collections.unmodifiableList(new ArrayList<>(goods));
+            this.selfOwnedCounts = Collections.unmodifiableMap(new HashMap<>(owned));
+            this.selfGoldenNames = Collections.unmodifiableSet(new HashSet<>(golden));
+            this.stateVersion = stateVersion;
             this.vpnRunning = vpnRunning;
             this.currentRound = currentRound;
             this.phase = phase;
@@ -530,6 +574,7 @@ final class BattleCaptureState {
     }
 
     static synchronized void setStatus(boolean active, String nextStatus, String detail) {
+        stateVersion++;
         running = active;
         status = nextStatus;
         message = detail != null ? detail : "";
@@ -786,6 +831,7 @@ final class BattleCaptureState {
     }
 
     static synchronized void resetMatch() {
+        stateVersion++;
         clearMatch();
         lastUpdateAt = System.currentTimeMillis();
         pushToOverlay();
@@ -806,6 +852,7 @@ final class BattleCaptureState {
     }
 
     private static void clearMatch() {
+        selfShopGoods = Collections.emptyList();
         if (matchSerial > 0) {
             prevTraceMatchSerial = matchSerial;
             prevPrepTraceJson = currentTraceJson();
@@ -874,6 +921,7 @@ final class BattleCaptureState {
     static synchronized void accept(StrongholdWireDecoder.Event ev, long wallNowMs, long monoNowMs) {
         long now = wallNowMs;
         if (ev == null) return;
+        stateVersion++;
         messageCount++;
         lastUpdateAt = now;
         int prevRound = currentRound;
@@ -1199,6 +1247,27 @@ final class BattleCaptureState {
                 reminderSkills.put(s, ev.skillIdBySeat.getOrDefault(s, ""));
             }
         }
+        if (currentRound != prevRound) selfShopGoods = Collections.emptyList();
+        if (selfSeat >= 1 && selfSeat <= 4 && ev.shopGoodsBySeat.containsKey(selfSeat)) {
+            List<ShopGoodSnapshot> goods = new ArrayList<>();
+            for (int[] row : ev.shopGoodsBySeat.get(selfSeat)) {
+                int ident = row[2];
+                String[] meta = resolvePieceMeta(selfSeat, ident);
+                boolean equip = "EQUIP".equals(StrongholdEnemyCatalog.itemTypeForIdent(ident))
+                    || meta[0].startsWith("chess_equip_") || meta[0].startsWith("chess_item_")
+                    || !StrongholdEnemyCatalog.trapIdForIdent(ident).isEmpty();
+                // 协议末位为冻结标记，购买后的槽位随完整货架替换移除。
+                goods.add(new ShopGoodSnapshot(row[0], row[1], ident, false, meta[1], meta[0], meta[2], equip));
+            }
+            selfShopGoods = goods;
+            shouldPushOverlay = true;
+        }
+        if (currentRound > 0 && currentRound != prevRound) {
+            try { OverlayService.notifyObservedRound(currentRound); } catch (Throwable ignored) {}
+        }
+        if (shouldPushOverlay) {
+            pushToOverlay();
+        } else LanHostServer.onCaptureUpdated();
         boolean localShop = ev.shopGoodsBySeat.containsKey(selfSeat)
             && ("phase".equals(ev.kind) || "preparation".equals(ev.kind)) && ev.round == currentRound;
         boolean localBoard = "board_position".equals(ev.kind) && ev.seat == selfSeat;
@@ -1207,15 +1276,10 @@ final class BattleCaptureState {
             if (prepTrace.length() >= PREP_TRACE_MAX_FRAMES) {
                 prepTraceTruncated = true;
             } else {
-                updatePrepTrace(ev, localShop, monoNowMs);
+                try { updatePrepTrace(ev, localShop, monoNowMs); } catch (Throwable ignored) {}
             }
         }
-        if (currentRound > 0 && currentRound != prevRound) {
-            try { OverlayService.notifyObservedRound(currentRound); } catch (Throwable ignored) {}
-        }
-        if (shouldPushOverlay) {
-            pushToOverlay();
-        } else LanHostServer.onCaptureUpdated();
+
     }
 
     private static void updatePrepTrace(StrongholdWireDecoder.Event ev, boolean localShop, long monoNowMs) {
@@ -2361,11 +2425,28 @@ final class BattleCaptureState {
         LeakSnapshot cumLeak = buildLeakSnapshot(0);
         boolean activeHasLeaks = curLeak.totalLeaks > 0 || curLeak.totalEscaped > 0 || "assist".equals(phase);
         int myHp = selfSeat >= 1 && selfSeat <= 4 ? seatHp(selfSeat) : seatHp(1);
+        Map<String, Integer> owned = new HashMap<>();
+        Set<String> golden = new HashSet<>();
+        for (int ident : pieceIds.getOrDefault(selfSeat, Collections.emptyMap()).values()) {
+            String[] meta = resolvePieceMeta(selfSeat, ident);
+            String name = StrongholdEnemyCatalog.normalizeOperatorName(meta[2]);
+            if (name.isEmpty()) continue;
+            if ("1".equals(meta[4])) golden.add(name);
+            else owned.put(name, owned.getOrDefault(name, 0) + 1);
+        }
         return new TelemetrySnapshot(
             running, currentRound, phase, selfSeat, myHp, bansConfirmed ? bannedCovenants.size() : -1,
             fcRound, fcList, nextTwo, allWaves, activeHasLeaks, cumLeak, curLeak, buildBossSnapshot(),
-            getRecentLogs(12)
+            getRecentLogs(12), modeId, selfShopGoods, owned, golden, stateVersion
         );
+    }
+
+    static synchronized void noteGameConnectionClosed() {
+        if (currentRound <= 0 || "idle".equals(phase) || "end".equals(phase)) return;
+        phase = "end";
+        selfShopGoods = Collections.emptyList();
+        stateVersion++;
+        pushToOverlay();
     }
 
     private static void pushToOverlay() {
@@ -2609,6 +2690,7 @@ final class BattleCaptureState {
             frame.put("sh", shop).put("p", pieces).put("eq", equipment);
             List<int[]> bonds = new ArrayList<>();
             for (String raw : traceRawBonds) {
+                if (raw == null || raw.length() < 12) continue;
                 int active = Integer.parseInt(raw.substring(0, 2), 16);
                 int base = Integer.parseInt(raw.substring(2, 6), 16);
                 int temp = Integer.parseInt(raw.substring(6, 10), 16);

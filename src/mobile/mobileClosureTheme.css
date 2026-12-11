@@ -805,7 +805,7 @@ html[data-theme="closure"] .m-quick-rank.is-fav {
 html[data-theme="closure"] .m-plans-compact-bar {
   border-bottom-color: #2f3da8;
 }
-html[data-theme="closure"] .m-compact-back {
+html[data-theme="closure"] .m-compact-back:not(.is-ban-active) {
   background: #14194a;
   border-color: #4960ff;
   color: #1cf2ff;
@@ -818,7 +818,7 @@ html[data-theme="closure"] .m-compact-count {
 html[data-theme="closure"] .m-plan-rank {
   color: #1cf2ff;
 }
-html[data-theme="closure"] .m-plan-score {
+html[data-theme="closure"] .m-plan-score:not([class*="is-tier-"]) {
   color: #ffd83d;
 }
 html[data-theme="closure"] .m-star-btn {

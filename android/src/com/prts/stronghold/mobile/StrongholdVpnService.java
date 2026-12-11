@@ -729,7 +729,11 @@ public final class StrongholdVpnService extends VpnService {
         if (session.decoder != null) {
             BattleCaptureState.notePacket();
             List<StrongholdWireDecoder.Event> events = session.decoder.feed(StrongholdWireDecoder.DIR_UP, copy, 0, len);
-            for (StrongholdWireDecoder.Event ev : events) BattleCaptureState.accept(ev);
+            if (!events.isEmpty()) {
+                session.sawStrongholdEvent = true;
+                strongholdDisconnectedAtMs = 0L;
+                for (StrongholdWireDecoder.Event ev : events) BattleCaptureState.accept(ev);
+            }
         }
     }
 
@@ -783,7 +787,11 @@ public final class StrongholdVpnService extends VpnService {
         if (session.decoder != null) {
             BattleCaptureState.notePacket();
             List<StrongholdWireDecoder.Event> events = session.decoder.feed(StrongholdWireDecoder.DIR_DOWN, data, 0, n);
-            for (StrongholdWireDecoder.Event ev : events) BattleCaptureState.accept(ev);
+            if (!events.isEmpty()) {
+                session.sawStrongholdEvent = true;
+                strongholdDisconnectedAtMs = 0L;
+                for (StrongholdWireDecoder.Event ev : events) BattleCaptureState.accept(ev);
+            }
         }
         int offset = 0;
         long now = System.currentTimeMillis();
@@ -850,7 +858,18 @@ public final class StrongholdVpnService extends VpnService {
         if (sk.interestOps() != ops) sk.interestOps(ops);
     }
 
+    private long strongholdDisconnectedAtMs;
+
+    private boolean hasStrongholdSession() {
+        for (TcpSession session : tcpSessions.values()) if (session.sawStrongholdEvent) return true;
+        return false;
+    }
+
     private void periodicMaintenance(long now) {
+        if (strongholdDisconnectedAtMs > 0L && now - strongholdDisconnectedAtMs >= 3000L && !hasStrongholdSession()) {
+            strongholdDisconnectedAtMs = 0L;
+            BattleCaptureState.noteGameConnectionClosed();
+        }
         List<TcpSession> toCloseTcp = null;
         for (TcpSession s : tcpSessions.values()) {
             if (s.state == TcpSession.STATE_ESTABLISHED && s.clientWindow == 0) {
@@ -902,7 +921,8 @@ public final class StrongholdVpnService extends VpnService {
     }
 
     private void closeTcpSession(TcpSession session, boolean sendRst) {
-        tcpSessions.remove(session.key);
+        if (tcpSessions.remove(session.key, session) && session.sawStrongholdEvent && !hasStrongholdSession())
+            strongholdDisconnectedAtMs = System.currentTimeMillis();
         session.clearUnacked();
         if (sendRst) {
             sendTcp(session, session.serverSeq, session.clientNextSeq, PacketCodec.TCP_RST | PacketCodec.TCP_ACK, null, 0, 0);
@@ -920,6 +940,10 @@ public final class StrongholdVpnService extends VpnService {
     private void closeAllSessions() {
         clearBoundedQueue(inboundPackets, inboundQueueSize);
         for (TcpSession s : new ArrayList<>(tcpSessions.values())) closeTcpSession(s, false);
+        if (strongholdDisconnectedAtMs > 0L) {
+            strongholdDisconnectedAtMs = 0L;
+            BattleCaptureState.noteGameConnectionClosed();
+        }
         for (UdpSession u : new ArrayList<>(udpSessions.values())) closeUdpSession(u);
         if (selector != null) {
             try { selector.close(); } catch (IOException ignored) {}
@@ -991,6 +1015,7 @@ public final class StrongholdVpnService extends VpnService {
         final SocketChannel channel;
         final int clientIsn;
         final int serverIsn;
+        boolean sawStrongholdEvent;
         final StrongholdWireDecoder decoder;
         SelectionKey selectionKey;
         int state = STATE_CONNECTING;

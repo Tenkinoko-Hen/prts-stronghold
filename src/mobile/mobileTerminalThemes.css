@@ -181,7 +181,7 @@ html:is([data-theme="protocol"], [data-theme="ursus"]) .m-quick-rank.is-fav {
 html:is([data-theme="protocol"], [data-theme="ursus"]) .m-plans-compact-bar {
   border-bottom-color: var(--mtt-line);
 }
-html:is([data-theme="protocol"], [data-theme="ursus"]) .m-compact-back,
+html:is([data-theme="protocol"], [data-theme="ursus"]) .m-compact-back:not(.is-ban-active),
 html:is([data-theme="protocol"], [data-theme="ursus"]) .m-star-btn {
   background: var(--mtt-elevated);
   border-color: var(--mtt-line);
@@ -195,7 +195,7 @@ html:is([data-theme="protocol"], [data-theme="ursus"]) .m-compact-count {
 html:is([data-theme="protocol"], [data-theme="ursus"]) .m-plan-rank {
   color: var(--mtt-accent);
 }
-html:is([data-theme="protocol"], [data-theme="ursus"]) .m-plan-score {
+html:is([data-theme="protocol"], [data-theme="ursus"]) .m-plan-score:not([class*="is-tier-"]) {
   color: var(--mtt-cta);
 }
 html:is([data-theme="protocol"], [data-theme="ursus"]) .m-star-btn.is-active {

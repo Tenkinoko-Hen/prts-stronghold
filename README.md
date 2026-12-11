@@ -8,7 +8,7 @@
   <a href="#社区交流"><img src=".github/readme/button-qq.png" alt="QQ 交流群 1042680905" height="36"></a>
   <a href="https://afdian.com/a/PRTS325"><img src=".github/readme/button-afdian.png" alt="爱发电公益支持" height="36"></a>
   <br>
-  <sub>免下载免登录体验 → <a href="https://plaza.prts325.top"><b>在线网页广场 plaza.prts325.top</b></a> ｜ GitHub 下不动？前往 <a href="https://pan.quark.cn/s/ef6c74639c03"><b>夸克网盘免登录高速分流</b></a></sub>
+  <sub>免下载免登录体验 → <a href="https://plaza.prts325.top"><b>在线网页广场 plaza.prts325.top</b></a> ｜ GitHub 下不动？前往 <a href="https://mirrorchyan.com/zh/projects?rid=prts-stronghold&source=prts_stronghold_readme"><b>Mirror酱 高速下载</b></a> 或 <a href="https://pan.quark.cn/s/ef6c74639c03"><b>夸克网盘免登录分流</b></a></sub>
 </p>
 
 <p align="center">
@@ -39,7 +39,7 @@
 </tr>
 <tr>
 <td><img src=".github/readme/chip-pc.png" alt="PC 便携" width="112"></td>
-<td>在 <a href="https://github.com/Tenkinoko-Hen/prts-stronghold/releases/latest"><b>Releases</b></a> 或 <a href="https://pan.quark.cn/s/ef6c74639c03"><b>夸克网盘</b></a> 下载 <b>PC 完整版</b> <code>PRTS-Stronghold-Full-3.0.0-Win64.exe</code>（推荐）或 <b>纯净战报版 Lite</b> <code>PRTS-Stronghold-Lite-3.0.0-Win64.exe</code>。不要下 Source code。放到非 C 盘目录双击即可绿色运行，实时战报首次按引导一键安装 Npcap 1.80。</td>
+<td>在 <a href="https://mirrorchyan.com/zh/projects?rid=prts-stronghold&source=prts_stronghold_readme"><b>Mirror酱</b></a>、<a href="https://github.com/Tenkinoko-Hen/prts-stronghold/releases/latest"><b>Releases</b></a> 或 <a href="https://pan.quark.cn/s/ef6c74639c03"><b>夸克网盘</b></a> 下载 <b>PC 完整版</b> <code>PRTS-Stronghold-Full-3.0.0-Win64.exe</code>（推荐）或 <b>纯净战报版 Lite</b> <code>PRTS-Stronghold-Lite-3.0.0-Win64.exe</code>。不要下 Source code。放到非 C 盘目录双击即可绿色运行，实时战报首次按引导一键安装 Npcap 1.80。</td>
 </tr>
 <tr>
 <td><img src=".github/readme/chip-android.png" alt="安卓端" width="112"></td>

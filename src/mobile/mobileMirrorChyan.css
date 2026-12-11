@@ -236,7 +236,15 @@
   gap: 7px;
 }
 
+.m-update-dialog .m-mc-input-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
 .m-update-dialog .m-mc-input {
+  flex: 1 1 auto;
+  min-width: 0;
   width: 100%;
   box-sizing: border-box;
   min-height: 36px;
@@ -251,6 +259,31 @@
 .m-update-dialog .m-mc-input:focus {
   outline: none;
   border-color: var(--update-accent, #ffe600);
+}
+
+.m-update-dialog button.m-mc-btn-paste {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--update-accent, #ffe600) 48%, transparent);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--update-accent, #ffe600) 12%, transparent);
+  color: var(--update-accent, #ffe600);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.m-update-dialog .m-mc-paste-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #fbbf24;
 }
 
 .m-update-dialog .m-mc-btn-row {

@@ -3122,7 +3122,8 @@ public class OverlayService extends Service {
             PixelFormat.TRANSLUCENT
         );
         panelParams.gravity = Gravity.TOP | Gravity.LEFT;
-        panelParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
+        panelParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+            | WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED;
         panelParams.alpha = ALPHA_LEVELS[currentAlphaIndex()];
         sizePanel();
 
@@ -3263,18 +3264,22 @@ public class OverlayService extends Service {
                     ime.hideSoftInputFromWindow(web.getWindowToken(), 0);
                 }
                 if (web != null) web.clearFocus();
-            } catch (RuntimeException ignored) {}
+            } catch (Throwable ignored) {}
         }
         if (isOverlayWindowAdded(panel)) {
             try {
                 updateOverlayWindowIfAdded(panel, panelParams);
                 if (focusable) panel.post(() -> {
-                    if (!panelFocusable || web == null || !web.isAttachedToWindow()) return;
-                    web.requestFocus();
-                    InputMethodManager ime = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-                    if (ime != null) ime.showSoftInput(web, InputMethodManager.SHOW_IMPLICIT);
+                    try {
+                        if (!panelFocusable || web == null || !web.isAttachedToWindow()) return;
+                        web.setFocusable(true);
+                        web.setFocusableInTouchMode(true);
+                        web.requestFocus();
+                        InputMethodManager ime = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                        if (ime != null) ime.showSoftInput(web, InputMethodManager.SHOW_IMPLICIT);
+                    } catch (Throwable ignored) {}
                 });
-            } catch (RuntimeException ignored) {}
+            } catch (Throwable ignored) {}
         }
     }
 

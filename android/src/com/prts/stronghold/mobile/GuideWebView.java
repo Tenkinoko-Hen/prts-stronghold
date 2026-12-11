@@ -2,12 +2,22 @@ package com.prts.stronghold.mobile;
 // 青逝痕 Tenkinoko 制作
 
 import android.annotation.SuppressLint;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.InputType;
+import android.util.SparseArray;
+import android.view.ActionMode;
+import android.view.View;
+import android.view.ViewStructure;
+import android.view.autofill.AutofillValue;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
 import android.webkit.JavascriptInterface;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
@@ -72,11 +82,91 @@ final class GuideWebView {
         return create(context, overlay, null);
     }
 
+    static int sanitizeOverlayInputType(int inputType) {
+        int cls = inputType & InputType.TYPE_MASK_CLASS;
+        int var = inputType & InputType.TYPE_MASK_VARIATION;
+        if (cls == InputType.TYPE_CLASS_TEXT) {
+            if (var == InputType.TYPE_TEXT_VARIATION_PASSWORD
+                || var == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+                || var == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD) {
+                return InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+            }
+            return inputType | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+        }
+        return inputType;
+    }
+
+    static int sanitizeOverlayImeOptions(int imeOptions) {
+        return imeOptions
+            | EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            | EditorInfo.IME_FLAG_NO_FULLSCREEN
+            | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
+    @SuppressWarnings("deprecation")
     static WebView create(Context context, boolean overlay, final Runnable onRendererGone) {
         WebView view = new WebView(context) {
             @Override public void destroy() { activeViews.remove(this); super.destroy(); }
+            @Override public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
+                try {
+                    InputConnection ic = super.onCreateInputConnection(outAttrs);
+                    if (overlay && outAttrs != null) {
+                        outAttrs.inputType = sanitizeOverlayInputType(outAttrs.inputType);
+                        outAttrs.imeOptions = sanitizeOverlayImeOptions(outAttrs.imeOptions);
+                    }
+                    return ic;
+                } catch (Throwable ignored) {
+                    return null;
+                }
+            }
+            @Override public ActionMode startActionMode(ActionMode.Callback callback) {
+                try {
+                    return super.startActionMode(callback);
+                } catch (Throwable ignored) {
+                    return null;
+                }
+            }
+            @Override public ActionMode startActionMode(ActionMode.Callback callback, int type) {
+                try {
+                    return super.startActionMode(callback, type);
+                } catch (Throwable ignored) {
+                    return null;
+                }
+            }
+            @Override public boolean showContextMenu() {
+                try {
+                    return super.showContextMenu();
+                } catch (Throwable ignored) {
+                    return false;
+                }
+            }
+            @Override public boolean showContextMenu(float x, float y) {
+                try {
+                    return super.showContextMenu(x, y);
+                } catch (Throwable ignored) {
+                    return false;
+                }
+            }
+            @Override public void autofill(SparseArray<AutofillValue> values) {
+                if (overlay) return;
+                try { super.autofill(values); } catch (Throwable ignored) {}
+            }
+            @Override public void onProvideAutofillVirtualStructure(ViewStructure structure, int flags) {
+                if (overlay) return;
+                try { super.onProvideAutofillVirtualStructure(structure, flags); } catch (Throwable ignored) {}
+            }
         };
+        if (overlay) {
+            if (Build.VERSION.SDK_INT >= 26) {
+                try { view.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS); } catch (Throwable ignored) {}
+            }
+            if (Build.VERSION.SDK_INT >= 30) {
+                try { view.setImportantForContentCapture(View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS); } catch (Throwable ignored) {}
+            }
+            view.setFocusable(true);
+            view.setFocusableInTouchMode(true);
+        }
         activeViews.add(view);
         HotUpdateManager updates = HotUpdateManager.getInstance(context);
         UpdateBridge updateBridge = new UpdateBridge(updates, context.getApplicationContext());
@@ -84,6 +174,7 @@ final class GuideWebView {
         WebSettings settings = view.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
+        settings.setSaveFormData(false);
         settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
@@ -184,6 +275,38 @@ final class GuideWebView {
         @JavascriptInterface public void downloadNativeMirrorChyan() { manager.downloadNativeMirrorChyan(); }
         @JavascriptInterface public void installNativeMirrorChyan() { manager.installNativeMirrorChyan(context); }
         @JavascriptInterface public void openMirrorChyanWebsite() { manager.openMirrorChyanWebsite(context); }
+        @JavascriptInterface public String readClipboardText() {
+            final String[] result = new String[] { "" };
+            final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            Runnable readTask = () -> {
+                try {
+                    ClipboardManager cm = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null && cm.hasPrimaryClip()) {
+                        ClipData clip = cm.getPrimaryClip();
+                        if (clip != null && clip.getItemCount() > 0 && clip.getItemAt(0) != null) {
+                            CharSequence text = clip.getItemAt(0).coerceToText(context);
+                            if (text != null) {
+                                String cleaned = text.toString().replaceAll("[\\r\\n\\s]+", "").trim();
+                                result[0] = cleaned.length() > 160 ? cleaned.substring(0, 160) : cleaned;
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                    result[0] = "";
+                } finally {
+                    latch.countDown();
+                }
+            };
+            try {
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    readTask.run();
+                } else {
+                    new Handler(Looper.getMainLooper()).post(readTask);
+                    latch.await(350, java.util.concurrent.TimeUnit.MILLISECONDS);
+                }
+            } catch (Throwable ignored) {}
+            return result[0];
+        }
         @JavascriptInterface public boolean supportsHost(String host) {
             return host != null && ALLOWED_REMOTE_HOSTS.contains(host.toLowerCase(Locale.ROOT));
         }

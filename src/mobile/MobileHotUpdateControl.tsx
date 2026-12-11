@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowUpCircle,
+  ClipboardPaste,
   Download,
   ExternalLink,
   RefreshCw,
@@ -41,6 +42,7 @@ interface UpdateBridge {
   downloadNativeMirrorChyan?(): void;
   installNativeMirrorChyan?(): void;
   openMirrorChyanWebsite?(): void;
+  readClipboardText?(): string;
 }
 
 declare global {
@@ -90,6 +92,7 @@ export function MobileHotUpdateControl({
   const bridge = typeof window !== 'undefined' ? window.PRTSUpdate : undefined;
   const [state, setState] = useState<HotUpdateState | undefined>(() => readBridgeState(bridge, silent));
   const [cdkInput, setCdkInput] = useState('');
+  const [cdkPasteHint, setCdkPasteHint] = useState('');
   const dialog = useRef<HTMLDialogElement>(null);
   const timer = useRef<number | undefined>(undefined);
   const lastPatchRef = useRef<HotUpdatePatchInfo | null>(null);
@@ -257,13 +260,50 @@ export function MobileHotUpdateControl({
     const trimmed = cdkInput.trim();
     if (!trimmed || typeof bridge.setMirrorChyanCdk !== 'function') return;
     setCdkInput('');
+    setCdkPasteHint('');
+    setOverlayFocusableSafe(overlay, false);
     bridge.setMirrorChyanCdk(trimmed);
     sync();
+  };
+
+  const handlePasteCdk = async () => {
+    setCdkPasteHint('');
+    const tryRead = async (): Promise<string> => {
+      if (typeof bridge.readClipboardText === 'function') {
+        try {
+          const nativeText = (bridge.readClipboardText() || '').trim();
+          if (nativeText) return nativeText;
+        } catch {
+          // fall through to web clipboard API
+        }
+      }
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.readText) {
+        try {
+          return (await navigator.clipboard.readText()).replace(/[\r\n\s]+/g, '').trim();
+        } catch {
+          return '';
+        }
+      }
+      return '';
+    };
+
+    if (overlay) {
+      setOverlayFocusableSafe(true, true);
+      await new Promise(resolve => window.setTimeout(resolve, 120));
+    }
+    const pasted = await tryRead();
+    if (pasted) {
+      setCdkInput(pasted);
+      setCdkPasteHint('');
+    } else {
+      setCdkPasteHint('未读到剪贴板，请先复制 CDK 后重试，或直接点输入框粘贴');
+    }
   };
 
   const handleClearCdk = () => {
     if (typeof bridge.setMirrorChyanCdk !== 'function') return;
     setCdkInput('');
+    setCdkPasteHint('');
     bridge.setMirrorChyanCdk('');
     sync();
   };
@@ -474,19 +514,38 @@ export function MobileHotUpdateControl({
                 </div>
               )}
               <form className="m-mc-form" onSubmit={handleSaveCdk}>
-                <input
-                  type="password"
-                  className="m-mc-input"
-                  value={cdkInput}
-                  onChange={e => setCdkInput(e.target.value)}
-                  onPointerDown={() => setOverlayFocusableSafe(overlay, true)}
-                  onFocus={() => setOverlayFocusableSafe(overlay, true)}
-                  onBlur={() => setOverlayFocusableSafe(overlay, false)}
-                  placeholder="输入 Mirror酱 CDK"
-                  aria-label="Mirror酱 CDK"
-                  autoComplete="off"
-                  spellCheck={false}
-                />
+                <div className="m-mc-input-row">
+                  <input
+                    type={overlay ? 'text' : 'password'}
+                    className="m-mc-input"
+                    value={cdkInput}
+                    onChange={e => {
+                      setCdkInput(e.target.value);
+                      if (cdkPasteHint) setCdkPasteHint('');
+                    }}
+                    onPointerDown={() => setOverlayFocusableSafe(overlay, true)}
+                    onFocus={() => setOverlayFocusableSafe(overlay, true)}
+                    onBlur={() => setOverlayFocusableSafe(overlay, false)}
+                    placeholder="输入或粘贴 Mirror酱 CDK"
+                    aria-label="Mirror酱 CDK"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
+                    data-lpignore="true"
+                  />
+                  <button
+                    type="button"
+                    className="m-mc-btn-paste"
+                    disabled={busy}
+                    onClick={() => void handlePasteCdk()}
+                    title="从系统剪贴板一键填入 CDK"
+                  >
+                    <ClipboardPaste size={13} />
+                    <span>粘贴</span>
+                  </button>
+                </div>
+                {cdkPasteHint && <p className="m-mc-paste-hint">{cdkPasteHint}</p>}
                 <div className="m-mc-btn-row">
                   <button
                     type="submit"

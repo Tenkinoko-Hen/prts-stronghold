@@ -536,6 +536,24 @@ public final class OverlayRoundContinuityTest {
         reg.sweepAll(asyncAttachHost, true);
         check(wmGlobal.isEmpty() && reg.size() == 0, "sweepAll clears every tracked overlay window");
 
+        // 5. 悬浮窗 WebView IME 输入类型净化：剥离密码安全键盘变体并强制关闭横屏全屏 Extract UI
+        int webPwd = android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD;
+        int sanitizedWebPwd = GuideWebView.sanitizeOverlayInputType(webPwd);
+        check((sanitizedWebPwd & android.text.InputType.TYPE_MASK_VARIATION) == 0
+            && (sanitizedWebPwd & android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) != 0,
+            "Web password inputType is stripped of secure-keyboard variation in overlay");
+        int stdPwd = android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD;
+        check((GuideWebView.sanitizeOverlayInputType(stdPwd) & android.text.InputType.TYPE_MASK_VARIATION) == 0,
+            "Standard password inputType is stripped in overlay");
+        int numInput = android.text.InputType.TYPE_CLASS_NUMBER;
+        check(GuideWebView.sanitizeOverlayInputType(numInput) == numInput,
+            "Numeric inputType is preserved untouched");
+        int sanitizedIme = GuideWebView.sanitizeOverlayImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        check((sanitizedIme & android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI) != 0
+            && (sanitizedIme & android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN) != 0
+            && (sanitizedIme & android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0,
+            "Overlay IME disables landscape fullscreen extract UI and personalized learning");
+
         System.out.println("OverlayRoundContinuity: " + checks + " checks passed");
     }
 }

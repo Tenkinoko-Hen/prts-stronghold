@@ -31,7 +31,21 @@ function SponsorSparkSeparator() {
   );
 }
 
-function SponsorTierSigil({ tier }: { tier: ResolvedSponsorEntry['tier'] }) {
+function SponsorTierSigil({ tier, isTopSponsor }: { tier: ResolvedSponsorEntry['tier']; isTopSponsor?: boolean }) {
+  if (isTopSponsor || tier === 'apex') {
+    return (
+      <svg
+        className="wp-sponsor-sigil is-apex"
+        width="15"
+        height="15"
+        viewBox="0 0 24 24"
+        fill="currentColor"
+        aria-hidden="true"
+      >
+        <path d="M2.5 18.5 4.8 7.2 9.4 11.4 12 4 14.6 11.4 19.2 7.2 21.5 18.5H2.5ZM4 20.2h16v1.8H4z" />
+      </svg>
+    );
+  }
   if (tier === 'originium') {
     return (
       <svg
@@ -160,10 +174,13 @@ export const PlazaSponsorMarquee = memo(function PlazaSponsorMarquee({
       {entries.map((entry, idx) => (
         <span key={`${copyIdx}-${entry.id}`} className="wp-sponsor-slot">
           <span
-            className={`wp-sponsor-item is-tier-${entry.tier}${entry.isEarly ? ' is-early' : ''}`}
+            className={`wp-sponsor-item is-tier-${entry.tier}${entry.isTopSponsor ? ' is-top-sponsor' : ''}${entry.isEarly ? ' is-early' : ''}`}
             title={entry.tooltip}
           >
-            <SponsorTierSigil tier={entry.tier} />
+            <SponsorTierSigil tier={entry.tier} isTopSponsor={entry.isTopSponsor} />
+            {entry.isTopSponsor && (
+              <span className="wp-sponsor-rank" aria-label="最高额榜首">TOP 1</span>
+            )}
             <span className="wp-sponsor-name" data-text={entry.name}>
               {entry.name}
             </span>

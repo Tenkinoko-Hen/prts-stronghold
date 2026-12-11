@@ -36,16 +36,30 @@ function buildSponsorCacheKeys(origin) {
   ];
 }
 
-async function invalidateSponsorCache(request, ctx) {
+const DEFAULT_SPONSOR_CACHE_ORIGINS = [
+  'https://api.prts325.top',
+  'https://origin-api.prts325.top',
+  'https://api.arknightsprts.ggff.net',
+];
+
+export async function invalidateSponsorCache(requestOrOrigin, ctx) {
   const cache = globalThis.caches?.default;
-  if (!cache || !request?.url) return;
-  let origin;
-  try {
-    origin = new URL(request.url).origin;
-  } catch {
-    return;
+  if (!cache) return;
+  const origins = new Set(DEFAULT_SPONSOR_CACHE_ORIGINS);
+  if (typeof requestOrOrigin === 'string' && requestOrOrigin.trim()) {
+    try {
+      origins.add(new URL(requestOrOrigin).origin);
+    } catch {}
+  } else if (requestOrOrigin?.url) {
+    try {
+      origins.add(new URL(requestOrOrigin.url).origin);
+    } catch {}
   }
-  const work = Promise.all(buildSponsorCacheKeys(origin).map(key => cache.delete(key).catch(() => {})));
+  const keys = [];
+  for (const origin of origins) {
+    keys.push(...buildSponsorCacheKeys(origin));
+  }
+  const work = Promise.all(keys.map(key => cache.delete(key).catch(() => {})));
   if (ctx?.waitUntil) ctx.waitUntil(work);
   else await work;
 }

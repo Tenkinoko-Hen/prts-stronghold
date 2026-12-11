@@ -1854,7 +1854,7 @@ html[data-motion="on"] .wp-afdian-card:hover .wp-afdian-mascot {
   z-index: 1;
   width: min(1320px, 100%);
   margin: 0 auto;
-  padding: 11px 24px;
+  padding: 9px 24px;
   box-sizing: border-box;
   display: flex;
   align-items: center;
@@ -1913,8 +1913,8 @@ html[data-motion="on"] .wp-afdian-card:hover .wp-afdian-mascot {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
-  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 42px, #000 calc(100% - 42px), transparent 100%);
-  mask-image: linear-gradient(90deg, transparent 0, #000 42px, #000 calc(100% - 42px), transparent 100%);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 26px, #000 calc(100% - 26px), transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0, #000 26px, #000 calc(100% - 26px), transparent 100%);
 }
 
 .wp-sponsor-track {
@@ -1922,6 +1922,10 @@ html[data-motion="on"] .wp-afdian-card:hover .wp-afdian-mascot {
   align-items: center;
   width: max-content;
   will-change: transform;
+}
+
+.wp-sponsor-marquee-band.is-animated .wp-sponsor-track {
+  padding-left: 26px;
 }
 
 .wp-sponsor-marquee-band.is-animated .wp-sponsor-track[data-ready="true"] {
@@ -1967,7 +1971,7 @@ html[data-motion="on"] .wp-afdian-card:hover .wp-afdian-mascot {
   flex-shrink: 0;
   align-items: center;
   gap: 24px;
-  padding: 3px 24px 3px 0;
+  padding: 5px 24px 5px 0;
   white-space: nowrap;
 }
 
@@ -2124,6 +2128,124 @@ html[data-motion="on"] .wp-afdian-card:hover .wp-afdian-mascot {
   box-shadow: 0 0 14px rgba(255, 245, 0, 0.34);
 }
 
+/* Tier 5 (≥ ¥50): 巅峰供能 — 锐利工业高光铭牌 */
+.wp-sponsor-item.is-tier-apex .wp-sponsor-sigil {
+  color: #fff263;
+  filter: drop-shadow(0 0 10px rgba(255, 240, 64, 0.92));
+  animation: wp-sponsor-sigil-pulse 2.4s ease-in-out infinite;
+}
+
+.wp-sponsor-item.is-tier-apex .wp-sponsor-name {
+  font-size: 18.5px;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  background-image: linear-gradient(
+    90deg,
+    #fff88f 0%,
+    #ffffff 18%,
+    #4af2ff 40%,
+    #ffe14d 64%,
+    #ffffff 82%,
+    #fff88f 100%
+  );
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  filter:
+    drop-shadow(0 0 10px rgba(255, 238, 72, 0.65))
+    drop-shadow(0 0 20px rgba(24, 209, 255, 0.36));
+  animation: wp-sponsor-flow 3.6s linear infinite;
+}
+
+.wp-sponsor-item.is-tier-apex .wp-sponsor-amount {
+  padding: 2px 8px;
+  font-size: 12.5px;
+  font-weight: 900;
+  border: 1px solid #fff799;
+  background: linear-gradient(135deg, #fff15c 0%, #ffd426 100%);
+  color: #141518;
+  box-shadow: 0 0 16px rgba(255, 236, 48, 0.45);
+}
+
+/* Top #1 Sponsor Plaque */
+@keyframes wp-sponsor-sheen {
+  0%, 58% {
+    transform: translateX(-140%) skewX(-22deg);
+    opacity: 0;
+  }
+  68% {
+    opacity: 0.85;
+  }
+  88% {
+    opacity: 0.75;
+  }
+  100% {
+    transform: translateX(260%) skewX(-22deg);
+    opacity: 0;
+  }
+}
+
+.wp-sponsor-item.is-top-sponsor {
+  position: relative;
+  overflow: hidden;
+  padding: 4px 10px 4px 8px;
+  gap: 8px;
+  border-radius: 2px;
+  border: 1px solid rgba(255, 238, 56, 0.72);
+  border-left: 3px solid var(--wp-yellow);
+  background: linear-gradient(
+    135deg,
+    rgba(255, 240, 56, 0.14) 0%,
+    rgba(24, 209, 255, 0.08) 55%,
+    rgba(18, 20, 26, 0.92) 100%
+  );
+  box-shadow:
+    0 0 14px rgba(255, 238, 56, 0.2),
+    inset 0 0 10px rgba(255, 238, 56, 0.08);
+}
+
+.wp-sponsor-item.is-top-sponsor > * {
+  position: relative;
+  z-index: 1;
+}
+
+.wp-sponsor-item.is-top-sponsor::after {
+  content: "";
+  position: absolute;
+  top: -20%;
+  bottom: -20%;
+  left: 0;
+  width: 44%;
+  pointer-events: none;
+  z-index: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 248, 176, 0.18) 50%,
+    transparent 100%
+  );
+  transform: translateX(-140%) skewX(-22deg);
+  animation: wp-sponsor-sheen 5.2s ease-in-out infinite;
+}
+
+.wp-sponsor-rank {
+  display: inline-flex;
+  align-items: center;
+  padding: 1.5px 5px;
+  border-radius: 2px;
+  border: 1px solid rgba(255, 238, 56, 0.68);
+  background: rgba(255, 238, 56, 0.16);
+  color: #fff69e;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  line-height: 1.15;
+  flex-shrink: 0;
+}
+
 /* Right CTA Link */
 .wp-sponsor-marquee-cta {
   display: inline-flex;
@@ -2168,6 +2290,7 @@ html[data-motion="on"] .wp-afdian-card:hover .wp-afdian-mascot {
 .wp-sponsor-marquee-band.is-static .wp-sponsor-track {
   display: block;
   width: 100%;
+  padding-left: 0;
   transform: none !important;
   animation: none !important;
 }
@@ -2187,6 +2310,11 @@ html[data-motion="on"] .wp-afdian-card:hover .wp-afdian-mascot {
   gap: 16px;
 }
 
+.wp-sponsor-marquee-band.is-static .wp-sponsor-item.is-top-sponsor {
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
 /* Font Scale Support (lg / xl) */
 html[data-font-scale="lg"] .wp-sponsor-anchor-title { font-size: 13.5px; }
 html[data-font-scale="lg"] .wp-sponsor-anchor-count { font-size: 12px; }
@@ -2194,10 +2322,13 @@ html[data-font-scale="lg"] .wp-sponsor-item.is-tier-spark .wp-sponsor-name { fon
 html[data-font-scale="lg"] .wp-sponsor-item.is-tier-surge .wp-sponsor-name { font-size: 16.5px; }
 html[data-font-scale="lg"] .wp-sponsor-item.is-tier-amber .wp-sponsor-name { font-size: 17.5px; }
 html[data-font-scale="lg"] .wp-sponsor-item.is-tier-originium .wp-sponsor-name { font-size: 18.5px; }
+html[data-font-scale="lg"] .wp-sponsor-item.is-tier-apex .wp-sponsor-name { font-size: 20px; }
 html[data-font-scale="lg"] .wp-sponsor-item.is-tier-spark .wp-sponsor-amount { font-size: 11.5px; }
 html[data-font-scale="lg"] .wp-sponsor-item.is-tier-surge .wp-sponsor-amount { font-size: 12px; }
 html[data-font-scale="lg"] .wp-sponsor-item.is-tier-amber .wp-sponsor-amount { font-size: 12.5px; }
 html[data-font-scale="lg"] .wp-sponsor-item.is-tier-originium .wp-sponsor-amount { font-size: 13px; }
+html[data-font-scale="lg"] .wp-sponsor-item.is-tier-apex .wp-sponsor-amount { font-size: 13.5px; }
+html[data-font-scale="lg"] .wp-sponsor-rank { font-size: 10.5px; }
 html[data-font-scale="lg"] .wp-sponsor-marquee-cta { font-size: 12.5px; }
 
 html[data-font-scale="xl"] .wp-sponsor-anchor-title { font-size: 14.5px; }
@@ -2206,10 +2337,13 @@ html[data-font-scale="xl"] .wp-sponsor-item.is-tier-spark .wp-sponsor-name { fon
 html[data-font-scale="xl"] .wp-sponsor-item.is-tier-surge .wp-sponsor-name { font-size: 18px; }
 html[data-font-scale="xl"] .wp-sponsor-item.is-tier-amber .wp-sponsor-name { font-size: 19px; }
 html[data-font-scale="xl"] .wp-sponsor-item.is-tier-originium .wp-sponsor-name { font-size: 20px; }
+html[data-font-scale="xl"] .wp-sponsor-item.is-tier-apex .wp-sponsor-name { font-size: 21.5px; }
 html[data-font-scale="xl"] .wp-sponsor-item.is-tier-spark .wp-sponsor-amount { font-size: 12.5px; }
 html[data-font-scale="xl"] .wp-sponsor-item.is-tier-surge .wp-sponsor-amount { font-size: 13px; }
 html[data-font-scale="xl"] .wp-sponsor-item.is-tier-amber .wp-sponsor-amount { font-size: 13.5px; }
 html[data-font-scale="xl"] .wp-sponsor-item.is-tier-originium .wp-sponsor-amount { font-size: 14px; }
+html[data-font-scale="xl"] .wp-sponsor-item.is-tier-apex .wp-sponsor-amount { font-size: 14.5px; }
+html[data-font-scale="xl"] .wp-sponsor-rank { font-size: 11.5px; }
 html[data-font-scale="xl"] .wp-sponsor-marquee-cta { font-size: 13px; }
 
 /* ==================== HOME BODY & 5-COL STATS RIBBON ==================== */
@@ -5564,6 +5698,11 @@ html[data-motion="off"] .wp-sponsor-sigil {
   transition: none !important;
 }
 
+html[data-motion="off"] .wp-sponsor-item.is-top-sponsor::after {
+  animation: none !important;
+  opacity: 0 !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .wp-vw-orbit,
   .wp-cov-pulse-item.is-pulsing,
@@ -5575,6 +5714,11 @@ html[data-motion="off"] .wp-sponsor-sigil {
     animation: none !important;
     filter: none !important;
     transform: none !important;
+  }
+
+  .wp-sponsor-item.is-top-sponsor::after {
+    animation: none !important;
+    opacity: 0 !important;
   }
 
   .wp-reveal {
@@ -5936,7 +6080,7 @@ html:is([data-font-scale="lg"], [data-font-scale="xl"]) .wp-shell .we-dock .we-d
     flex-direction: column;
     align-items: stretch;
     gap: 8px;
-    padding: 10px 12px;
+    padding: 9px 12px;
   }
   .wp-sponsor-marquee-head {
     justify-content: space-between;
@@ -5945,12 +6089,15 @@ html:is([data-font-scale="lg"], [data-font-scale="xl"]) .wp-shell .we-dock .we-d
   .wp-sponsor-cta-desktop { display: none; }
   .wp-sponsor-cta-mobile { display: inline-flex; }
   .wp-sponsor-viewport {
-    -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 30px, #000 calc(100% - 30px), transparent 100%);
-    mask-image: linear-gradient(90deg, transparent 0, #000 30px, #000 calc(100% - 30px), transparent 100%);
+    -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 16px, #000 calc(100% - 16px), transparent 100%);
+    mask-image: linear-gradient(90deg, transparent 0, #000 16px, #000 calc(100% - 16px), transparent 100%);
+  }
+  .wp-sponsor-marquee-band.is-animated .wp-sponsor-track {
+    padding-left: 16px;
   }
   .wp-sponsor-unit {
     gap: 18px;
-    padding-right: 18px;
+    padding: 5px 18px 5px 0;
   }
   .wp-sponsor-slot {
     gap: 18px;
@@ -6922,6 +7069,62 @@ html[data-theme="closure"] .wp-sponsor-item.is-tier-originium .wp-sponsor-amount
   background: linear-gradient(135deg, #ffd83d 0%, #ffef8a 100%);
   color: #10112a;
   box-shadow: 0 0 14px rgba(255, 216, 61, 0.42);
+}
+
+html[data-theme="closure"] .wp-sponsor-item.is-tier-apex .wp-sponsor-sigil {
+  color: #ffd83d;
+  filter: drop-shadow(0 0 10px rgba(255, 46, 147, 0.9));
+}
+
+html[data-theme="closure"] .wp-sponsor-item.is-tier-apex .wp-sponsor-name {
+  background-image: linear-gradient(
+    90deg,
+    #ffe259 0%,
+    #ffffff 20%,
+    #1cf2ff 45%,
+    #ff4ca8 72%,
+    #ffe259 100%
+  );
+  filter:
+    drop-shadow(0 0 10px rgba(255, 216, 61, 0.65))
+    drop-shadow(0 0 20px rgba(255, 46, 147, 0.48));
+}
+
+html[data-theme="closure"] .wp-sponsor-item.is-tier-apex .wp-sponsor-amount {
+  border-color: #ffef99;
+  background: linear-gradient(135deg, #ffd83d 0%, #fff294 100%);
+  color: #10112a;
+  box-shadow: 0 0 16px rgba(255, 216, 61, 0.48);
+}
+
+html[data-theme="closure"] .wp-sponsor-item.is-top-sponsor {
+  border-color: rgba(255, 46, 147, 0.72);
+  border-left-color: var(--wp-closure-pink);
+  background: linear-gradient(
+    135deg,
+    rgba(255, 46, 147, 0.18) 0%,
+    rgba(28, 242, 255, 0.1) 55%,
+    rgba(14, 17, 48, 0.94) 100%
+  );
+  box-shadow:
+    0 0 16px rgba(255, 46, 147, 0.25),
+    inset 0 0 10px rgba(28, 242, 255, 0.1);
+}
+
+html[data-theme="closure"] .wp-sponsor-item.is-top-sponsor::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 130, 196, 0.22) 50%,
+    transparent 100%
+  );
+}
+
+html[data-theme="closure"] .wp-sponsor-rank {
+  border-color: var(--wp-closure-pink);
+  background: var(--wp-closure-pink);
+  color: #ffffff;
+  box-shadow: 0 0 10px rgba(255, 46, 147, 0.45);
 }
 
 html[data-theme="closure"] .wp-sponsor-marquee-cta {

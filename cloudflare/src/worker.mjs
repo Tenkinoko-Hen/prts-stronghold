@@ -9,6 +9,11 @@ import {
   handleAdminSyncSponsors,
   handleListSponsors,
 } from './sponsorRoutes.mjs';
+import {
+  handleAdminPullAfdianSponsors,
+  handleAfdianWebhook,
+  syncAfdianSponsorsFromOpenApi,
+} from './afdianSync.mjs';
 import { relayRequest } from './companionRelay.mjs';
 export { CompanionRelayRoom } from './companionRelay.mjs';
 import {
@@ -318,6 +323,7 @@ export default {
       if (method === 'GET' && (pathname === '/api/v1/ai-traces/list' || pathname === '/v1/ai-traces/list')) return await handleListAiTraces(request, url, env);
       if (method === 'GET' && (pathname === '/api/v1/ai-traces/object' || pathname === '/v1/ai-traces/object')) return await handleGetAiTraceObject(request, url, env);
       if (method === 'GET' && (pathname === '/v1/sponsors' || pathname === '/api/v1/sponsors')) return await handleListSponsors(request, url, env, ctx);
+      if (method === 'POST' && (pathname === '/v1/webhooks/afdian' || pathname === '/api/v1/webhooks/afdian')) return await handleAfdianWebhook(request, url, env, ctx);
       if (pathname.startsWith('/v1/companion/')) return await relayRequest(request, env);
       if ((method === 'GET' || method === 'HEAD') && pathname === '/health') {
         return method === 'HEAD'
@@ -416,6 +422,7 @@ export default {
         if (method === 'POST' && adminBanMatch) return await handleAdminBanUser(env, decodeURIComponent(adminBanMatch[1]));
         if (method === 'GET' && pathname === '/v1/admin/sponsors') return await handleAdminListSponsors(env);
         if (method === 'POST' && pathname === '/v1/admin/sponsors/sync') return await handleAdminSyncSponsors(request, env, ctx);
+        if (method === 'POST' && pathname === '/v1/admin/sponsors/pull-afdian') return await handleAdminPullAfdianSponsors(request, env, ctx);
       }
 
       return json({ error: 'not_found' }, 404);
@@ -423,5 +430,13 @@ export default {
       console.error('[worker] unhandled error:', err);
       return json({ error: 'internal_error', message: '服务器内部错误，请稍后重试' }, 500, { 'Cache-Control': 'no-store' });
     }
+  },
+  async scheduled(_event, env, ctx) {
+    const work = syncAfdianSponsorsFromOpenApi(env, null, ctx)
+      .catch(err => {
+        console.error('[cron] afdian sponsor sync failed:', err?.message ?? err);
+      });
+    if (ctx?.waitUntil) ctx.waitUntil(work);
+    else await work;
   },
 };

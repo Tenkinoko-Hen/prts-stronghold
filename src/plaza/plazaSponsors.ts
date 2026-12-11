@@ -3,7 +3,7 @@ import { FALLBACK_API_BASE, isLegacyAndroidLocalShell, PRIMARY_API_BASE } from '
 
 export type SponsorSource = 'afdian' | 'early' | 'manual';
 
-export type SponsorTierId = 'spark' | 'surge' | 'amber' | 'originium';
+export type SponsorTierId = 'spark' | 'surge' | 'amber' | 'originium' | 'apex';
 
 export interface SponsorRecord {
   /** 公开展示昵称 */
@@ -31,6 +31,8 @@ export interface ResolvedSponsorEntry {
   tierLabel: string;
   source: SponsorSource;
   isEarly: boolean;
+  rank: number;
+  isTopSponsor: boolean;
   tooltip: string;
 }
 
@@ -48,6 +50,7 @@ export interface FetchLiveSponsorsOptions {
 }
 
 export const SPONSOR_TIER_TABLE: readonly SponsorTierMeta[] = [
+  { id: 'apex', label: '巅峰供能', minAmount: 50 },
   { id: 'originium', label: '核心后勤', minAmount: 30 },
   { id: 'amber', label: '琥珀补给', minAmount: 20 },
   { id: 'surge', label: '算力超频', minAmount: 10 },
@@ -57,11 +60,11 @@ export const SPONSOR_TIER_TABLE: readonly SponsorTierMeta[] = [
 /**
  * 网页广场公益赞助特别鸣谢名单（本地兜底基线，不含任何订单号、用户 ID 等私密字段）
  * - 线上正常访问时优先拉取 GET /v1/sponsors 实时 D1 名单，断网或空库自动回退此基线
- * - 爱发电账单核对基线：2026-11-30 ~ 2026-12-07（6 位）
- * - 早期公益赞助：2 位
+ * - 爱发电赞助：7 位；早期公益赞助：2 位；公益赞助补录：1 位（共 10 位）
  */
 export const SPONSOR_RECORDS: readonly SponsorRecord[] = [
   // 爱发电赞助名单
+  { name: '爱发电用户_5CSR', amount: 50, source: 'afdian' },
   { name: '浅巷墨漓乀', amount: 30, source: 'afdian' },
   { name: '雪芙不吃泡芙', amount: 10, source: 'afdian' },
   { name: '爱发电用户_6f7d3', amount: 5, source: 'afdian' },
@@ -71,6 +74,8 @@ export const SPONSOR_RECORDS: readonly SponsorRecord[] = [
   // 早期赞助名单
   { name: '鱿鱼丝', amount: 20, source: 'early' },
   { name: '不理我，行！', amount: 10, source: 'early' },
+  // 公益赞助补录
+  { name: '白鹭', amount: 8.88, source: 'manual' },
 ] as const;
 
 const ENV_PLAZA_API_BASE = (
@@ -86,10 +91,7 @@ const MAX_SPONSOR_TOTAL_BUDGET_MS = 8500;
 
 export function resolveSponsorTier(amount: number): SponsorTierId {
   const safe = Number.isFinite(amount) ? Math.max(0, amount) : 0;
-  if (safe >= 30) return 'originium';
-  if (safe >= 20) return 'amber';
-  if (safe >= 10) return 'surge';
-  return 'spark';
+  return safe >= 50 ? 'apex' : safe >= 30 ? 'originium' : safe >= 20 ? 'amber' : safe >= 10 ? 'surge' : 'spark';
 }
 
 export function getSponsorTierLabel(tier: SponsorTierId): string {
@@ -155,6 +157,11 @@ export function buildSponsorWallEntries(
       const amountText = formatSponsorAmount(item.amount);
       const sourceText = item.badge
         || (item.isEarly ? '早期赞助' : item.source === 'manual' ? '公益赞助' : '爱发电赞助');
+      const rank = idx + 1;
+      const isTopSponsor = idx === 0;
+      const tooltip = isTopSponsor
+        ? `${item.name} · ${amountText}（榜首 · ${tierLabel} / ${sourceText}）· 感谢支持 PRTS Stronghold 公益维护`
+        : `${item.name} · ${amountText}（${tierLabel} / ${sourceText}）· 感谢支持 PRTS Stronghold 公益维护`;
       return {
         id: `sp-${idx}-${item.name}`,
         name: item.name,
@@ -164,7 +171,9 @@ export function buildSponsorWallEntries(
         tierLabel,
         source: item.source,
         isEarly: item.isEarly,
-        tooltip: `${item.name} · ${amountText}（${tierLabel} / ${sourceText}）· 感谢支持 PRTS Stronghold 公益维护`,
+        rank,
+        isTopSponsor,
+        tooltip,
       };
     });
 }
@@ -172,7 +181,7 @@ export function buildSponsorWallEntries(
 export const RESOLVED_SPONSOR_ENTRIES: readonly ResolvedSponsorEntry[] = buildSponsorWallEntries(SPONSOR_RECORDS);
 
 export function getSponsorEntriesSignature(entries: readonly ResolvedSponsorEntry[]): string {
-  return entries.map(e => `${e.name}|${e.amount}|${e.isEarly ? 1 : 0}|${e.tooltip}`).join('\n');
+  return entries.map(e => `${e.name}|${e.amount}|${e.tier}|${e.isTopSponsor ? 1 : 0}|${e.isEarly ? 1 : 0}|${e.tooltip}`).join('\n');
 }
 
 export function resolveSponsorApiCandidates(baseUrlOverride?: string): string[] {

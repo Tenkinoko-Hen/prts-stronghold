@@ -53,3 +53,6 @@ class_name = "CompanionRelayRoom"
 [[migrations]]
 tag = "companion-relay-v1"
 new_sqlite_classes = ["CompanionRelayRoom"]
+
+[triggers]
+crons = ["*/15 * * * *"]

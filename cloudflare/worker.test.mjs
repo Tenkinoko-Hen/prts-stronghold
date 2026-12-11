@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -8,6 +9,12 @@ import { getClientIp, hashClientIp } from './src/cryptoAuth.mjs';
 import { buildAliyunDirectMailRequest } from './src/mailer.mjs';
 import { canonicalizeStrategyId } from './src/metaRoutes.mjs';
 import plazaPagesWorker from './src/plazaPagesWorker.mjs';
+import {
+  buildAfdianSign as buildWorkerAfdianSign,
+  md5Hex,
+  resetAfdianWebhookCooldownForTest,
+  syncAfdianSponsorsFromOpenApi,
+} from './src/afdianSync.mjs';
 import {
   buildAfdianSign,
   fetchAllAfdianSponsors,
@@ -2959,9 +2966,11 @@ test('sync-sponsors CLI helpers: Afdian MD5 signing, multi-page pull, baseline p
   // Parse real src/plaza/plazaSponsors.ts baseline
   const baselineSource = fs.readFileSync(new URL('../src/plaza/plazaSponsors.ts', import.meta.url), 'utf8');
   const parsedBaseline = parseBaselineSponsorsFromSource(baselineSource);
-  assert.equal(parsedBaseline.length, 8);
-  assert.equal(parsedBaseline[0].name, '浅巷墨漓乀');
-  assert.equal(parsedBaseline[6].source, 'early');
+  assert.equal(parsedBaseline.length, 10);
+  assert.equal(parsedBaseline[0].name, '爱发电用户_5CSR');
+  assert.equal(parsedBaseline[0].amount, 50);
+  assert.equal(parsedBaseline.find(item => item.name === '鱿鱼丝')?.source, 'early');
+  assert.equal(parsedBaseline.find(item => item.name === '白鹭')?.source, 'manual');
 
   // Multi-page Afdian pull deduplicates, hashes raw user_id, and skips zero-amount records
   const requestedPages = [];
@@ -3043,6 +3052,285 @@ test('sync-sponsors CLI helpers: Afdian MD5 signing, multi-page pull, baseline p
     /防重复累加/,
   );
   assert.deepEqual(calledBasesInc, ['https://primary.example']);
+});
+
+test('Afdian Worker auto-sync: pure-JS RFC 1321 MD5 parity, zero-write diff, Webhook fast-ack + auth, Cron scheduled, and admin pull', async () => {
+  // 1. Pure-JS RFC 1321 MD5 must match Node crypto 100% (ASCII, empty, RFC vectors, UTF-8, Afdian official sign)
+  for (const sample of [
+    '',
+    'a',
+    'abc',
+    'message digest',
+    'abcdefghijklmnopqrstuvwxyz',
+    'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789',
+    '123params{"page":1}ts1624339905user_idabc',
+    '爱发电用户_5CSR·卫戍协议终端UTF-8测试🔥',
+  ]) {
+    const expected = crypto.createHash('md5').update(sample, 'utf8').digest('hex');
+    assert.equal(md5Hex(sample), expected, `MD5 mismatch for ${JSON.stringify(sample)}`);
+  }
+  assert.equal(
+    buildWorkerAfdianSign({ token: '123', userId: 'abc', paramsJson: '{"page":1}', ts: 1624339905 }),
+    '51c9ed02cecefb0d96264675eb2980be',
+  );
+  assert.equal(
+    buildWorkerAfdianSign({ token: 'tok-cn', userId: 'uid-99', paramsJson: '{"page":2}', ts: 1700000123 }),
+    buildAfdianSign({ token: 'tok-cn', userId: 'uid-99', paramsJson: '{"page":2}', ts: 1700000123 }),
+  );
+
+  // 2. Setup SQLite fixture with write-counting DB wrapper + mock Open API
+  let afdianState = [
+    { user: { user_id: 'raw-afd-5csr', name: '爱发电用户_5CSR' }, all_sum_amount: '50.00', first_pay_time: 1700000000, last_pay_time: 1700100000 },
+    { user: { user_id: 'raw-afd-moli', name: '浅巷墨漓乀' }, all_sum_amount: '30.00', first_pay_time: 1699000000, last_pay_time: 1699500000 },
+  ];
+  let afdianFetchCalls = 0;
+  let afdianShouldFail = false;
+
+  const mockAfdianFetch = async (url, init) => {
+    afdianFetchCalls += 1;
+    assert.equal(url, 'https://afdian.com/api/open/query-sponsor');
+    if (afdianShouldFail) {
+      return new Response('upstream down', { status: 503 });
+    }
+    const reqBody = JSON.parse(init.body);
+    assert.equal(
+      reqBody.sign,
+      buildAfdianSign({ token: 'afd-tok', userId: 'afd-uid', paramsJson: reqBody.params, ts: reqBody.ts }),
+    );
+    return Response.json({
+      ec: 200,
+      em: '',
+      data: {
+        total_count: afdianState.length,
+        total_page: 1,
+        list: afdianState,
+      },
+    });
+  };
+
+  const { db, env, send } = sqlitePlazaFixture({
+    AFDIAN_USER_ID: 'afd-uid',
+    AFDIAN_TOKEN: 'afd-tok',
+    AFDIAN_WEBHOOK_SECRET: 'hook-secret-2026',
+    AFDIAN_WEBHOOK_COOLDOWN_MS: '0',
+    __AFDIAN_FETCH__: mockAfdianFetch,
+  });
+
+  // Seed one legacy name:* placeholder to verify automatic migration + badge inheritance
+  await send('/v1/admin/sponsors/sync', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({
+      items: [
+        { name: '浅巷墨漓乀', amount: 30, source: 'afdian', badge: '元老支持', sortOrder: 1 },
+        { name: '鱿鱼丝', amount: 20, source: 'early', sortOrder: 2 },
+      ],
+    }),
+  });
+
+  // Wrap DB.prepare to count D1 write queries
+  let d1WriteCount = 0;
+  const origPrepare = env.DB.prepare.bind(env.DB);
+  env.DB.prepare = sql => {
+    const isWrite = /^\s*(INSERT|UPDATE|DELETE)\b/i.test(sql);
+    const prepared = origPrepare(sql);
+    const wrapRunner = runner => ({
+      first: () => runner.first(),
+      all: () => runner.all(),
+      run: () => {
+        if (isWrite) d1WriteCount += 1;
+        return runner.run();
+      },
+    });
+    return {
+      ...wrapRunner(prepared),
+      bind: (...args) => wrapRunner(prepared.bind(...args)),
+    };
+  };
+
+  // Mock caches.default to verify cache invalidation happens ONLY on actual writes
+  const prevCaches = globalThis.caches;
+  let cacheDeleteCalls = 0;
+  globalThis.caches = {
+    default: {
+      async match() { return null; },
+      async put() {},
+      async delete() {
+        cacheDeleteCalls += 1;
+        return true;
+      },
+    },
+  };
+
+  try {
+    // 3. First sync: inserts 5CSR + migrates 浅巷墨漓乀 placeholder
+    d1WriteCount = 0;
+    cacheDeleteCalls = 0;
+    const firstSync = await syncAfdianSponsorsFromOpenApi(env, null, null);
+    assert.equal(firstSync.ok, true);
+    assert.equal(firstSync.pulled, 2);
+    assert.equal(firstSync.upserted, 2);
+    assert.equal(firstSync.unchanged, 0);
+    assert.equal(firstSync.migratedPlaceholders, 1);
+    assert.equal(firstSync.totalVisible, 3);
+    assert.ok(d1WriteCount >= 3); // 1 DELETE placeholder + 2 INSERT/UPSERT
+    assert.ok(cacheDeleteCalls > 0);
+
+    // 4. Second identical sync: ZERO D1 writes and ZERO cache invalidations!
+    d1WriteCount = 0;
+    cacheDeleteCalls = 0;
+    const secondSync = await syncAfdianSponsorsFromOpenApi(env, null, null);
+    assert.equal(secondSync.ok, true);
+    assert.equal(secondSync.pulled, 2);
+    assert.equal(secondSync.upserted, 0);
+    assert.equal(secondSync.unchanged, 2);
+    assert.equal(secondSync.migratedPlaceholders, 0);
+    assert.equal(d1WriteCount, 0);
+    assert.equal(cacheDeleteCalls, 0);
+
+    // 5. Webhook auth & validation checks
+    const unconfEnv = { ...env, AFDIAN_WEBHOOK_SECRET: '' };
+    const resUnconf = await worker.fetch(
+      new Request(`${origin}/v1/webhooks/afdian?secret=anything`, { method: 'POST', body: '{}' }),
+      unconfEnv,
+      { waitUntil() {} },
+    );
+    assert.equal(resUnconf.status, 503);
+
+    for (const badPath of ['/v1/webhooks/afdian', '/v1/webhooks/afdian?secret=wrong', '/api/v1/webhooks/afdian?secret=wrong']) {
+      const res403 = await send(badPath, { method: 'POST', body: JSON.stringify({ ec: 200, data: { type: 'order' } }) });
+      assert.equal(res403.status, 403);
+      assert.deepEqual(await res403.json(), { ec: 403, em: 'forbidden' });
+    }
+
+    const resInvalidJson = await send('/v1/webhooks/afdian?secret=hook-secret-2026', {
+      method: 'POST',
+      body: 'not-json',
+    });
+    assert.equal(resInvalidJson.status, 400);
+
+    const resTooLarge = await send('/v1/webhooks/afdian?secret=hook-secret-2026', {
+      method: 'POST',
+      body: JSON.stringify({ pad: 'x'.repeat(70 * 1024) }),
+    });
+    assert.equal(resTooLarge.status, 413);
+
+    // 6. Valid Webhook: fast-ack {"ec":200,"em":""}, triggers waitUntil Open API pull, ignores forged amount & private fields
+    resetAfdianWebhookCooldownForTest();
+    afdianState = [
+      { user: { user_id: 'raw-afd-5csr', name: '爱发电用户_5CSR' }, all_sum_amount: '68.00', first_pay_time: 1700000000, last_pay_time: 1700200000 },
+      { user: { user_id: 'raw-afd-moli', name: '浅巷墨漓乀' }, all_sum_amount: '30.00', first_pay_time: 1699000000, last_pay_time: 1699500000 },
+    ];
+    d1WriteCount = 0;
+    cacheDeleteCalls = 0;
+    const waitPromises = [];
+    const hookRes = await worker.fetch(
+      new Request(`${origin}/v1/webhooks/afdian?secret=hook-secret-2026`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ec: 200,
+          em: 'ok',
+          data: {
+            type: 'order',
+            order: {
+              out_trade_no: '202612120001_SECRET_ORDER',
+              user_id: 'raw-afd-5csr',
+              total_amount: '99999.00',
+              address_person: '机密收件人',
+            },
+          },
+        }),
+      }),
+      env,
+      { waitUntil(p) { waitPromises.push(p); } },
+    );
+    assert.equal(hookRes.status, 200);
+    assert.equal(hookRes.headers.get('Cache-Control'), 'private, no-store');
+    assert.deepEqual(await hookRes.json(), { ec: 200, em: '' });
+    assert.ok(waitPromises.length >= 1);
+    await Promise.all(waitPromises);
+    // Only the 1 changed row should be written (5CSR bumped from 50 -> 68, NOT forged 99999)
+    assert.equal(d1WriteCount, 1);
+    assert.ok(cacheDeleteCalls > 0);
+
+    const allRowsAfterHook = db.prepare('SELECT id, external_key, display_name, amount, badge FROM sponsors').all();
+    const rawDump = JSON.stringify(allRowsAfterHook);
+    assert.ok(!rawDump.includes('202612120001_SECRET_ORDER'));
+    assert.ok(!rawDump.includes('机密收件人'));
+    assert.ok(!rawDump.includes('raw-afd-5csr'));
+    const topRow = allRowsAfterHook.find(r => r.display_name === '爱发电用户_5CSR');
+    assert.equal(topRow.amount, 68);
+    const moliRow = allRowsAfterHook.find(r => r.display_name === '浅巷墨漓乀');
+    assert.equal(moliRow.badge, '元老支持');
+
+    // 7. Cron scheduled(): skips silently when unconfigured; syncs rename via waitUntil when configured
+    const cronNoCredsWaits = [];
+    await worker.scheduled(
+      { cron: '*/15 * * * *' },
+      { ...env, AFDIAN_USER_ID: '', AFDIAN_TOKEN: '' },
+      { waitUntil(p) { cronNoCredsWaits.push(p); } },
+    );
+    await Promise.all(cronNoCredsWaits);
+
+    afdianState = [
+      { user: { user_id: 'raw-afd-5csr', name: '爱发电用户_5CSR_改名' }, all_sum_amount: '68.00', first_pay_time: 1700000000, last_pay_time: 1700200000 },
+      { user: { user_id: 'raw-afd-moli', name: '浅巷墨漓乀' }, all_sum_amount: '30.00', first_pay_time: 1699000000, last_pay_time: 1699500000 },
+    ];
+    d1WriteCount = 0;
+    const cronWaits = [];
+    await worker.scheduled(
+      { cron: '*/15 * * * *' },
+      env,
+      { waitUntil(p) { cronWaits.push(p); } },
+    );
+    assert.equal(cronWaits.length, 1);
+    await Promise.all(cronWaits);
+    assert.equal(d1WriteCount, 1);
+    const renamedRow = db.prepare('SELECT display_name FROM sponsors WHERE external_key = ?')
+      .get(hashAfdianUserId('raw-afd-5csr'));
+    assert.equal(renamedRow.display_name, '爱发电用户_5CSR_改名');
+
+    // 8. Admin pull endpoint: auth guard, 503 unconfigured, 200 success (0 diff writes), 502 upstream failure
+    assert.equal((await send('/v1/admin/sponsors/pull-afdian', { method: 'POST' })).status, 401);
+
+    const pullUnconf = await worker.fetch(
+      new Request(`${origin}/v1/admin/sponsors/pull-afdian`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      }),
+      { ...env, AFDIAN_USER_ID: '', AFDIAN_TOKEN: '' },
+      { waitUntil() {} },
+    );
+    assert.equal(pullUnconf.status, 503);
+
+    d1WriteCount = 0;
+    const pullOk = await send('/v1/admin/sponsors/pull-afdian', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(pullOk.status, 200);
+    const pullOkJson = await pullOk.json();
+    assert.equal(pullOkJson.ok, true);
+    assert.equal(pullOkJson.pulled, 2);
+    assert.equal(pullOkJson.upserted, 0);
+    assert.equal(pullOkJson.unchanged, 2);
+    assert.equal(pullOkJson.migratedPlaceholders, 0);
+    assert.equal(pullOkJson.totalVisible, 3);
+    assert.equal(d1WriteCount, 0);
+
+    afdianShouldFail = true;
+    const pullFail = await send('/v1/admin/sponsors/pull-afdian', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(pullFail.status, 502);
+    assert.equal((await pullFail.json()).error, 'afdian_upstream_failed');
+    assert.ok(afdianFetchCalls >= 5);
+  } finally {
+    globalThis.caches = prevCaches;
+    resetAfdianWebhookCooldownForTest();
+  }
 });
 
 function createMockAiTracesBucket() {

@@ -163,6 +163,10 @@ final class GuideWebView {
         @JavascriptInterface public void confirmHealthy() { manager.confirmHealthy(documentSlot); }
         @JavascriptInterface public void rollback() { manager.rollbackToPrevious(); }
         @JavascriptInterface public void openNativeUpdate() { manager.openNativeUpdate(context); }
+        @JavascriptInterface public void setMirrorChyanCdk(String cdk) { manager.setMirrorChyanCdk(cdk); }
+        @JavascriptInterface public void downloadNativeMirrorChyan() { manager.downloadNativeMirrorChyan(); }
+        @JavascriptInterface public void installNativeMirrorChyan() { manager.installNativeMirrorChyan(context); }
+        @JavascriptInterface public void openMirrorChyanWebsite() { manager.openMirrorChyanWebsite(context); }
         @JavascriptInterface public boolean supportsHost(String host) {
             return host != null && ALLOWED_REMOTE_HOSTS.contains(host.toLowerCase(Locale.ROOT));
         }

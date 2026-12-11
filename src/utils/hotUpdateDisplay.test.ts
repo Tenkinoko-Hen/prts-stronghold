@@ -3,15 +3,19 @@ import { register } from 'node:module';
 import { test } from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { HotUpdateState } from '../desktop/battleReports';
+import type { HotUpdateState, MirrorChyanState } from '../desktop/battleReports';
 import { META_COMPS } from '../data/strongholdData';
 import { MOBILE_SESSION_KEY } from '../mobile/mobileSession';
 import {
   formatHotPatchLabel,
   formatHotUpdateError,
+  formatMirrorChyanBytes,
+  formatMirrorChyanExpiry,
   formatTriggerVersionLabel,
   formatUiVersionLabel,
+  isMirrorChyanCdkError,
   parseHotUpdateChangelog,
+  shouldShowMirrorChyanFallbackHint,
 } from './hotUpdateDisplay';
 
 const assetHook = `
@@ -30,6 +34,7 @@ export async function load(url, context, nextLoad) {
 register(`data:text/javascript;base64,${Buffer.from(assetHook, 'utf8').toString('base64')}`, import.meta.url);
 
 const { MobileHotUpdateControl } = await import('../mobile/MobileHotUpdateControl');
+const { ClientDownloadDialog } = await import('../plaza/ClientDownloadDialog');
 const { default: MobileApp } = await import('../mobile/MobileApp');
 const { default: TelemetryMobileApp } = await import('../mobile/TelemetryMobileApp');
 
@@ -216,4 +221,117 @@ test('formatHotUpdateError maps network and integrity failures to actionable hin
   assert.match(formatHotUpdateError('HTTP 429') ?? '', /过于频繁.*HTTP 429/);
   assert.match(formatHotUpdateError('HTTP 404') ?? '', /更新请求异常.*HTTP 404/);
   assert.equal(formatHotUpdateError('custom unhandled error'), 'custom unhandled error');
+});
+
+function createMirrorChyanState(overrides: Partial<MirrorChyanState> = {}): MirrorChyanState {
+  return {
+    configured: true,
+    purchaseUrl: 'https://mirrorchyan.com?source=test',
+    projectUrl: null,
+    hasCdk: false,
+    cdkMasked: '',
+    cdkExpiredAt: null,
+    channel: 'stable',
+    latestVersion: '3.2.0',
+    hasUpdate: true,
+    releaseNote: null,
+    filesize: 146486067,
+    canDownload: false,
+    status: 'available',
+    downloadProgress: 0,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    errorCode: null,
+    error: null,
+    stagedFileName: null,
+    needsInstallPermission: false,
+    lastCheckedAt: null,
+    ...overrides,
+  };
+}
+
+test('MirrorChyan display helpers format expiry, bytes, CDK error codes and fallback hints', () => {
+  assert.equal(formatMirrorChyanExpiry(null), null);
+  assert.equal(formatMirrorChyanExpiry(undefined), null);
+  assert.equal(formatMirrorChyanExpiry(0), null);
+  assert.equal(formatMirrorChyanExpiry(-100), null);
+
+  const targetDate = new Date(2027, 5, 15, 12, 0, 0).getTime();
+  assert.deepEqual(
+    formatMirrorChyanExpiry(targetDate, new Date(2027, 5, 10).getTime()),
+    { label: '到期：2027-06-15', isExpired: false },
+  );
+  assert.deepEqual(
+    formatMirrorChyanExpiry(Math.floor(targetDate / 1000), new Date(2027, 5, 20).getTime()),
+    { label: '已过期 (2027-06-15)', isExpired: true },
+  );
+
+  assert.equal(formatMirrorChyanBytes(null), '0 B');
+  assert.equal(formatMirrorChyanBytes(0), '0 B');
+  assert.equal(formatMirrorChyanBytes(512), '512 B');
+  assert.equal(formatMirrorChyanBytes(512 * 1024), '512 KB');
+  assert.equal(formatMirrorChyanBytes(146486067), '139.7 MB');
+
+  for (const code of [7001, 7002, 7003, 7004, 7005, 8009]) {
+    assert.equal(isMirrorChyanCdkError(code), true, `expected ${code} to be CDK error`);
+  }
+  for (const code of [8001, 1001, 8002, 0, -1, null, undefined]) {
+    assert.equal(isMirrorChyanCdkError(code), false, `expected ${String(code)} not to be CDK error`);
+  }
+
+  assert.equal(shouldShowMirrorChyanFallbackHint(null), false);
+  assert.equal(shouldShowMirrorChyanFallbackHint(createMirrorChyanState({ configured: false })), false);
+  assert.equal(shouldShowMirrorChyanFallbackHint(createMirrorChyanState({ hasUpdate: false })), false);
+  assert.equal(shouldShowMirrorChyanFallbackHint(createMirrorChyanState({ canDownload: true })), false);
+  assert.equal(shouldShowMirrorChyanFallbackHint(createMirrorChyanState()), true);
+});
+
+test('MobileHotUpdateControl stays silent when MirrorChyan is unconfigured and renders MirrorChyan controls when configured', () => {
+  const unconfiguredState = createAvailableUpdateState();
+  unconfiguredState.nativeUpdate = { version: '3.2.0', downloadUrl: 'https://github.com/example/releases/latest' };
+  unconfiguredState.mirrorchyan = createMirrorChyanState({ configured: false });
+
+  withMockMobileUpdateBrowser({ updateState: unconfiguredState }, () => {
+    const html = renderToStaticMarkup(
+      createElement(MobileHotUpdateControl, { variant: 'full', overlay: false, headless: true }),
+    );
+    assert.doesNotMatch(html, /Mirror酱/);
+    assert.doesNotMatch(html, /m-mc-box/);
+    assert.match(html, /下载新版 APK · v3\.2\.0/);
+  });
+
+  const configuredState = createAvailableUpdateState();
+  configuredState.nativeUpdate = { version: '3.2.0', downloadUrl: 'https://github.com/example/releases/latest' };
+  configuredState.mirrorchyan = createMirrorChyanState({
+    configured: true,
+    hasCdk: true,
+    cdkMasked: 'ab••••yz',
+    cdkExpiredAt: new Date(2028, 0, 15, 12, 0, 0).getTime(),
+    canDownload: true,
+    status: 'ready',
+    stagedFileName: 'PRTS-v3.2.0.apk',
+    needsInstallPermission: true,
+  });
+
+  withMockMobileUpdateBrowser({ updateState: configuredState }, () => {
+    const html = renderToStaticMarkup(
+      createElement(MobileHotUpdateControl, { variant: 'full', overlay: false, headless: true }),
+    );
+    assert.match(html, /Mirror酱 高速更新通道/);
+    assert.match(html, /ab••••yz/);
+    assert.match(html, /到期：2028-01-15/);
+    assert.match(html, /SHA-256 校验通过 · PRTS-v3\.2\.0\.apk/);
+    assert.match(html, /请先在系统设置中允许安装未知来源应用/);
+    assert.match(html, /立即安装新版 APK/);
+    assert.match(html, /浏览器下载新版 APK · v3\.2\.0/);
+  });
+});
+
+test('ClientDownloadDialog omits MirrorChyan card when PRODUCT_BRAND.mirrorchyanPlaza is undefined', () => {
+  const html = renderToStaticMarkup(
+    createElement(ClientDownloadDialog, { open: true, onClose: () => {} }),
+  );
+  assert.match(html, /wp-dl-channels"/);
+  assert.doesNotMatch(html, /has-mirror/);
+  assert.doesNotMatch(html, /渠道 03 · Mirror酱/);
 });

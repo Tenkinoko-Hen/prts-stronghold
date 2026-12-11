@@ -4,21 +4,29 @@ import {
   AlertTriangle,
   ArrowUpCircle,
   CheckCircle2,
+  ChevronDown,
   Download,
   ExternalLink,
+  FolderOpen,
   HardDrive,
   Megaphone,
   RefreshCw,
+  Rocket,
   RotateCcw,
+  ShieldCheck,
   Sparkles,
 } from 'lucide-react';
 import { PRODUCT_BRAND } from '../brand/productBrand';
 import {
   formatHotPatchLabel,
   formatHotUpdateError,
+  formatMirrorChyanBytes,
+  formatMirrorChyanExpiry,
   formatTriggerVersionLabel,
   formatUiVersionLabel,
+  isMirrorChyanCdkError,
   parseHotUpdateChangelog,
+  shouldShowMirrorChyanFallbackHint,
 } from '../utils/hotUpdateDisplay';
 import {
   markHotUpdatePrompted,
@@ -28,6 +36,7 @@ import {
 import { DesktopDialog } from './DesktopDialog';
 import { StorageManagerPanel } from './StorageManagerPanel';
 import { WindowCloseDialog } from './WindowCloseDialog';
+import './mirrorChyan.css';
 import type { HotUpdatePatchInfo, HotUpdateState, WindowCloseBehavior } from './battleReports';
 
 export interface HotUpdateSummary {
@@ -98,8 +107,12 @@ export function HotUpdateControl({
   const [open, setOpen] = useState(false);
   const [storageOpen, setStorageOpen] = useState(false);
   const [closePref, setClosePref] = useState<WindowCloseBehavior | null>(null);
-  const [busyAction, setBusyAction] = useState<'check' | 'download' | 'restart' | 'rollback' | 'native' | null>(null);
+  const [busyAction, setBusyAction] = useState<
+    'check' | 'download' | 'restart' | 'rollback' | 'native' | 'mc-cdk' | 'mc-download' | 'mc-install' | 'mc-reveal' | 'mc-web' | null
+  >(null);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [cdkInput, setCdkInput] = useState('');
+  const [mcExpanded, setMcExpanded] = useState(false);
   const lastPatchRef = useRef<HotUpdatePatchInfo | null>(null);
   const autoPromptedKeysRef = useRef<Set<string>>(new Set());
   const latestStateRef = useRef<HotUpdateState | null>(null);
@@ -135,7 +148,18 @@ export function HotUpdateControl({
       const now = Date.now();
       if (now - lastAutoCheckAtRef.current < minIntervalMs) return;
       const cur = latestStateRef.current;
-      if (cur && (cur.status === 'checking' || cur.status === 'downloading' || cur.status === 'ready-to-restart' || cur.stagedUiVersion)) {
+      const mcCur = cur?.mirrorchyan?.configured ? cur.mirrorchyan : null;
+      if (
+        cur && (
+          cur.status === 'checking'
+          || cur.status === 'downloading'
+          || cur.status === 'ready-to-restart'
+          || cur.stagedUiVersion
+          || mcCur?.status === 'checking'
+          || mcCur?.status === 'downloading'
+          || (mcCur?.status === 'ready' && mcCur.stagedFileName)
+        )
+      ) {
         return;
       }
       lastAutoCheckAtRef.current = now;
@@ -201,8 +225,20 @@ export function HotUpdateControl({
     lastSignalRef.current = externalOpenSignal;
     setLocalError(null);
     setOpen(true);
-    const hasUpdate = Boolean(state.status === 'ready-to-restart' || state.stagedUiVersion || state.status === 'downloading' || state.availableUi || state.nativeUpdate);
-    if (!hasUpdate && state.status !== 'checking' && state.status !== 'downloading' && state.status !== 'error') {
+    const mcActive = state.mirrorchyan?.configured ? state.mirrorchyan : null;
+    const mcReadyFlag = Boolean(mcActive && mcActive.status === 'ready' && mcActive.stagedFileName);
+    const mcDownloadingFlag = Boolean(mcActive && mcActive.status === 'downloading');
+    const mcCheckingFlag = Boolean(mcActive && mcActive.status === 'checking');
+    const hasUpdate = Boolean(
+      state.status === 'ready-to-restart'
+      || state.stagedUiVersion
+      || state.status === 'downloading'
+      || state.availableUi
+      || state.nativeUpdate
+      || mcReadyFlag
+      || mcDownloadingFlag,
+    );
+    if (!hasUpdate && state.status !== 'checking' && state.status !== 'downloading' && !mcCheckingFlag && !mcDownloadingFlag && state.status !== 'error') {
       void api.check().then(res => {
         if (res && typeof res === 'object' && typeof res.status === 'string' && 'uiVersion' in res) {
           setState(res);
@@ -219,28 +255,37 @@ export function HotUpdateControl({
     if (!state || !onSummaryChange) return;
     const ready = Boolean(state.status === 'ready-to-restart' || state.stagedUiVersion);
     const downloading = state.status === 'downloading';
-    const hasUpdate = Boolean(ready || downloading || state.availableUi || state.nativeUpdate);
+    const mcActive = state.mirrorchyan?.configured ? state.mirrorchyan : null;
+    const mcReadyFlag = Boolean(mcActive && mcActive.status === 'ready' && mcActive.stagedFileName);
+    const mcDownloadingFlag = Boolean(mcActive && mcActive.status === 'downloading');
+    const hasUpdate = Boolean(ready || downloading || mcReadyFlag || mcDownloadingFlag || state.availableUi || state.nativeUpdate);
     let label = formatTriggerVersionLabel(state.uiVersion, state.nativeVersion, state.activeKind);
     if (ready) label = '重启更新';
     else if (downloading) label = `更新中 ${state.downloadProgress}%`;
+    else if (mcReadyFlag) label = '安装新版';
+    else if (mcDownloadingFlag && mcActive) label = `新版下载 ${mcActive.downloadProgress}%`;
     else if (state.availableUi) label = `可更新 ${formatHotPatchLabel(state.availableUi.version)}`;
     else if (state.nativeUpdate) label = `新版 v${state.nativeUpdate.version}`;
-    onSummaryChange({ label, hasUpdate, isReady: ready });
+    onSummaryChange({ label, hasUpdate, isReady: ready || mcReadyFlag });
   }, [onSummaryChange, state]);
 
   if (!api || !state) return suppressCloseDialog ? null : <WindowCloseDialog />;
 
+  const mc = state.mirrorchyan?.configured ? state.mirrorchyan : null;
   const isReady = Boolean(state.status === 'ready-to-restart' || state.stagedUiVersion);
   const isDownloading = state.status === 'downloading';
   const isChecking = state.status === 'checking';
-  const hasActionableUpdate = Boolean(isReady || isDownloading || state.availableUi || state.nativeUpdate);
+  const mcReady = Boolean(mc && mc.status === 'ready' && mc.stagedFileName);
+  const mcDownloading = Boolean(mc && mc.status === 'downloading');
+  const mcChecking = Boolean(mc && mc.status === 'checking');
+  const hasActionableUpdate = Boolean(isReady || isDownloading || mcReady || mcDownloading || state.availableUi || state.nativeUpdate);
 
   if (variant === 'compact' && !hasActionableUpdate && !open) {
     return suppressCloseDialog ? null : <WindowCloseDialog />;
   }
 
   const runAction = async (
-    action: 'check' | 'download' | 'restart' | 'rollback' | 'native',
+    action: 'check' | 'download' | 'restart' | 'rollback' | 'native' | 'mc-cdk' | 'mc-download' | 'mc-install' | 'mc-reveal' | 'mc-web',
     fn: () => Promise<HotUpdateState | boolean | void>,
   ) => {
     if (busyAction !== null) return;
@@ -253,7 +298,7 @@ export function HotUpdateControl({
           lastPatchRef.current = result.availableUi;
         }
         setState(result);
-      } else if (action === 'check' || action === 'download' || action === 'rollback') {
+      } else if (action === 'check' || action === 'download' || action === 'rollback' || action === 'mc-cdk' || action === 'mc-download') {
         setLocalError('更新服务返回异常，请稍后重试');
       }
     } catch (err) {
@@ -266,7 +311,7 @@ export function HotUpdateControl({
   const handleTriggerClick = () => {
     setLocalError(null);
     setOpen(true);
-    if (!hasActionableUpdate && !isChecking && !isDownloading && state.status !== 'error') {
+    if (!hasActionableUpdate && !isChecking && !isDownloading && !mcChecking && !mcDownloading && state.status !== 'error') {
       void runAction('check', () => api.check());
     }
   };
@@ -285,6 +330,14 @@ export function HotUpdateControl({
     triggerText = variant === 'compact' ? `${state.downloadProgress}%` : `更新中 ${state.downloadProgress}%`;
     triggerTitle = `正在下载前端热更新 ${patchLabel} (${state.downloadProgress}%)`;
     TriggerIcon = Download;
+  } else if (mcReady && mc) {
+    triggerText = '安装新版';
+    triggerTitle = `新版安装包 ${mc.stagedFileName} 已校验就绪，点击启动安装`;
+    TriggerIcon = ArrowUpCircle;
+  } else if (mcDownloading && mc) {
+    triggerText = variant === 'compact' ? `${mc.downloadProgress}%` : `新版下载 ${mc.downloadProgress}%`;
+    triggerTitle = `正在通过 Mirror酱 下载新版安装包 (${mc.downloadProgress}%)`;
+    TriggerIcon = Download;
   } else if (state.availableUi) {
     triggerText = variant === 'compact' ? '热更新' : `热更新 ${formatSize(state.availableUi.size)}`;
     triggerTitle = `发现可用前端热更新 ${patchLabel} (${formatSize(state.availableUi.size)})`;
@@ -298,7 +351,7 @@ export function HotUpdateControl({
   const triggerClassName = [
     'd-hotupdate-btn',
     variant === 'compact' ? 'is-compact' : variant === 'lite' ? 'is-lite' : '',
-    isReady ? 'is-ready' : hasActionableUpdate ? 'is-available' : '',
+    (isReady || mcReady) ? 'is-ready' : hasActionableUpdate ? 'is-available' : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -318,6 +371,55 @@ export function HotUpdateControl({
   const rollbackTitle = previousPatchLabel
     ? `回退到上一版本（${previousPatchLabel}）`
     : '回退到上一可用版本';
+
+  const mcExpiry = mc ? formatMirrorChyanExpiry(mc.cdkExpiredAt) : null;
+  const mcFallbackHint = shouldShowMirrorChyanFallbackHint(mc);
+  const mcCdkError = Boolean(mc?.error && isMirrorChyanCdkError(mc.errorCode));
+  const mcTotalBytes = mc ? (mc.totalBytes > 0 ? mc.totalBytes : (mc.filesize ?? 0)) : 0;
+  const canTriggerMcDownload = Boolean(
+    mc
+    && mc.hasUpdate
+    && mc.canDownload
+    && mc.status !== 'ready'
+    && typeof api.downloadNativeMirrorChyan === 'function',
+  );
+
+  const handleSaveCdk = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = cdkInput.trim();
+    if (!trimmed || typeof api.setMirrorChyanCdk !== 'function') return;
+    setCdkInput('');
+    void runAction('mc-cdk', () => api.setMirrorChyanCdk!(trimmed));
+  };
+
+  const handleClearCdk = () => {
+    if (typeof api.setMirrorChyanCdk !== 'function') return;
+    setCdkInput('');
+    void runAction('mc-cdk', () => api.setMirrorChyanCdk!(''));
+  };
+
+  const renderMirrorChyanError = () => {
+    if (!mc?.error) return null;
+    return (
+      <div className="d-mc-error" role="alert">
+        <div className="d-mc-error-main">
+          <AlertTriangle size={14} />
+          <span>{mc.error}</span>
+        </div>
+        {mcCdkError && typeof api.openMirrorChyanWebsite === 'function' && (
+          <button
+            type="button"
+            className="d-button d-small"
+            disabled={busyAction !== null}
+            onClick={() => void runAction('mc-web', () => api.openMirrorChyanWebsite!())}
+          >
+            <ExternalLink size={12} />
+            <span>前往 Mirror酱</span>
+          </button>
+        )}
+      </div>
+    );
+  };
 
   return (
     <>
@@ -445,6 +547,82 @@ export function HotUpdateControl({
                     包含底层内核或采集组件升级，请前往下载新版安装包覆盖安装。
                   </p>
                 )}
+
+                {mc && mcDownloading && (
+                  <div className="d-mc-progress-wrap">
+                    <div className="d-mc-progress-head">
+                      <strong>Mirror酱 高速下载中</strong>
+                      <span className="d-mc-progress-bytes">
+                        {formatMirrorChyanBytes(mc.downloadedBytes)}
+                        {mcTotalBytes > 0 ? ` / ${formatMirrorChyanBytes(mcTotalBytes)}` : ''}
+                      </span>
+                    </div>
+                    <div className="d-hotupdate-progress-row">
+                      <div
+                        className="d-hotupdate-progress"
+                        role="progressbar"
+                        aria-label="Mirror酱 原生整包下载进度"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={mc.downloadProgress}
+                      >
+                        <div
+                          className="d-hotupdate-progress-bar"
+                          style={{ width: `${Math.max(0, Math.min(100, mc.downloadProgress))}%` }}
+                        />
+                      </div>
+                      <span className="d-hotupdate-progress-val">{mc.downloadProgress}%</span>
+                    </div>
+                  </div>
+                )}
+
+                {mc && mcReady && mc.stagedFileName && (
+                  <div className="d-mc-ready-box" role="status">
+                    <div className="d-mc-ready-msg">
+                      <ShieldCheck size={14} />
+                      <span>SHA-256 校验通过 · {mc.stagedFileName}</span>
+                    </div>
+                    <div className="d-mc-ready-actions">
+                      {typeof api.installNativeMirrorChyan === 'function' && (
+                        <button
+                          type="button"
+                          className="d-button d-primary"
+                          disabled={busyAction !== null}
+                          onClick={() => void runAction('mc-install', () => api.installNativeMirrorChyan!())}
+                        >
+                          <ArrowUpCircle size={13} />
+                          <span>启动新版并退出当前版</span>
+                        </button>
+                      )}
+                      {typeof api.revealNativeMirrorChyan === 'function' && (
+                        <button
+                          type="button"
+                          className="d-button"
+                          disabled={busyAction !== null}
+                          onClick={() => void runAction('mc-reveal', () => api.revealNativeMirrorChyan!())}
+                        >
+                          <FolderOpen size={13} />
+                          <span>打开所在文件夹</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {mc && mcFallbackHint && !mcDownloading && !mcReady && (
+                  <div className="d-mc-fallback-hint" role="note">
+                    <span>未填写有效 CDK，可先通过原有渠道下载，或在下方填入 Mirror酱 CDK 享高速直连</span>
+                    <button
+                      type="button"
+                      className="d-mc-inline-link"
+                      onClick={() => setMcExpanded(true)}
+                    >
+                      填入 CDK
+                    </button>
+                  </div>
+                )}
+
+                {mc && renderMirrorChyanError()}
               </section>
             )}
 
@@ -490,10 +668,22 @@ export function HotUpdateControl({
                     </>
                   ) : null}
 
-                  {state.nativeUpdate && (
+                  {canTriggerMcDownload && (
                     <button
                       type="button"
                       className={isReady || state.availableUi ? 'd-button' : 'd-button d-primary'}
+                      disabled={mcDownloading || busyAction !== null}
+                      onClick={() => void runAction('mc-download', () => api.downloadNativeMirrorChyan!())}
+                    >
+                      <Rocket size={13} />
+                      <span>{mcDownloading ? `Mirror酱 下载中 ${mc?.downloadProgress ?? 0}%` : 'Mirror酱 高速下载'}</span>
+                    </button>
+                  )}
+
+                  {state.nativeUpdate && (
+                    <button
+                      type="button"
+                      className={isReady || state.availableUi || canTriggerMcDownload ? 'd-button' : 'd-button d-primary'}
                       disabled={busyAction !== null}
                       onClick={() => void runAction('native', () => api.openNativeDownload())}
                     >
@@ -508,11 +698,11 @@ export function HotUpdateControl({
                 <button
                   type="button"
                   className="d-button d-hotupdate-util-btn"
-                  disabled={isChecking || isDownloading || busyAction !== null}
+                  disabled={isChecking || isDownloading || mcChecking || mcDownloading || busyAction !== null}
                   onClick={() => void runAction('check', () => api.check())}
                 >
-                  <RefreshCw size={12} className={isChecking ? 'd-hotupdate-spin' : undefined} />
-                  <span>{isChecking ? '检查中…' : '检查更新'}</span>
+                  <RefreshCw size={12} className={isChecking || mcChecking ? 'd-hotupdate-spin' : undefined} />
+                  <span>{isChecking || mcChecking ? '检查中…' : '检查更新'}</span>
                 </button>
 
                 {state.activeKind !== 'builtin' && (
@@ -542,6 +732,100 @@ export function HotUpdateControl({
                 </button>
               </div>
             </div>
+
+            {mc && (
+              <section className="d-mc-config" aria-label="Mirror酱 高速更新通道">
+                <button
+                  type="button"
+                  className="d-mc-config-toggle"
+                  aria-expanded={mcExpanded}
+                  onClick={() => setMcExpanded(v => !v)}
+                >
+                  <span className="d-mc-config-title">
+                    <Rocket size={13} />
+                    <strong>Mirror酱 高速更新通道</strong>
+                    <span className="d-mc-channel-tag">{mc.channel}</span>
+                  </span>
+                  <span className="d-mc-config-badges">
+                    <span className={`d-mc-cdk-pill${mc.hasCdk ? ' is-set' : ''}`}>
+                      {mc.hasCdk ? `已配置 CDK (${mc.cdkMasked})` : '未填写 CDK'}
+                    </span>
+                    {mcExpiry && (
+                      <span className={`d-mc-expiry-pill${mcExpiry.isExpired ? ' is-expired' : ''}`}>
+                        {mcExpiry.label}
+                      </span>
+                    )}
+                    <ChevronDown size={13} className={`d-mc-chevron${mcExpanded ? ' is-open' : ''}`} />
+                  </span>
+                </button>
+
+                {mcExpanded && (
+                  <div className="d-mc-config-body">
+                    {!state.nativeUpdate && renderMirrorChyanError()}
+
+                    {mc.hasCdk && (
+                      <div className="d-mc-cdk-meta">
+                        <span>
+                          当前 CDK：<code>{mc.cdkMasked}</code>
+                        </span>
+                        {mcExpiry && (
+                          <span className={`d-mc-expiry-pill${mcExpiry.isExpired ? ' is-expired' : ''}`}>
+                            {mcExpiry.label}
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    <form className="d-mc-cdk-form" onSubmit={handleSaveCdk}>
+                      <input
+                        type="password"
+                        className="d-mc-cdk-input"
+                        value={cdkInput}
+                        onChange={e => setCdkInput(e.target.value)}
+                        placeholder="输入 Mirror酱 CDK"
+                        aria-label="Mirror酱 CDK"
+                        autoComplete="off"
+                        spellCheck={false}
+                      />
+                      <button
+                        type="submit"
+                        className="d-button d-primary"
+                        disabled={busyAction !== null || !cdkInput.trim() || typeof api.setMirrorChyanCdk !== 'function'}
+                      >
+                        {busyAction === 'mc-cdk' ? '校验中…' : '保存并校验'}
+                      </button>
+                    </form>
+
+                    <div className="d-mc-cdk-links">
+                      <span className="d-mc-cdk-note">仅保存在本机隔离配置中，不会上传或明文回显。</span>
+                      <div className="d-mc-cdk-links-btns">
+                        {mc.hasCdk && typeof api.setMirrorChyanCdk === 'function' && (
+                          <button
+                            type="button"
+                            className="d-button d-small"
+                            disabled={busyAction !== null}
+                            onClick={handleClearCdk}
+                          >
+                            清除 CDK
+                          </button>
+                        )}
+                        {typeof api.openMirrorChyanWebsite === 'function' && (
+                          <button
+                            type="button"
+                            className="d-button d-small"
+                            disabled={busyAction !== null}
+                            onClick={() => void runAction('mc-web', () => api.openMirrorChyanWebsite!())}
+                          >
+                            <ExternalLink size={12} />
+                            <span>获取 Mirror酱 CDK</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
 
             {closeApi && closePref && (
               <div className="d-hotupdate-closepref" role="group" aria-label="点击关闭按钮行为">

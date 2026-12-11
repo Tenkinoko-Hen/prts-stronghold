@@ -760,6 +760,13 @@ html:is([data-theme="protocol"], [data-theme="ursus"]) .wp-matrix-col.is-emerald
 html:is([data-theme="protocol"], [data-theme="ursus"]) .wp-matrix-col.is-slate { border-top: 2px solid var(--wpt-info); }
 html:is([data-theme="protocol"], [data-theme="ursus"]) .wp-dl-channel-card.is-quark { border-top: 2px solid var(--wp-yellow); }
 html:is([data-theme="protocol"], [data-theme="ursus"]) .wp-dl-channel-card.is-qq { border-top: 2px solid var(--wpt-accent); }
+html:is([data-theme="protocol"], [data-theme="ursus"]) .wp-dl-channel-card.is-mirror {
+  border-top: 2px solid var(--wpt-info);
+  border-left: 3px solid var(--wpt-info);
+}
+html:is([data-theme="protocol"], [data-theme="ursus"]) .wp-dl-channel-card.is-mirror .wp-dl-channel-tag {
+  color: var(--wpt-info);
+}
 html:is([data-theme="protocol"], [data-theme="ursus"]) .wp-wiki-entry:hover {
   border-color: var(--wpt-accent);
 }
@@ -2148,4 +2155,13 @@ html[data-theme="protocol"] .wm-low-badge {
   border-color: rgba(235, 185, 53, 0.52);
   background: rgba(235, 185, 53, 0.14);
   color: #fce28b;
+}
+
+html[data-theme="endfield"] .wp-dl-channel-card.is-mirror {
+  border-top-color: #34d399;
+  border-left-color: #34d399;
+}
+
+html[data-theme="endfield"] .wp-dl-channel-card.is-mirror .wp-dl-channel-tag {
+  color: #34d399;
 }

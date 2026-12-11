@@ -1,4 +1,28 @@
 {
+  "mirrorchyan": {
+    "websiteUrl": "https://mirrorchyan.com",
+    "projectUrl": "",
+    "desktop": {
+      "rid": "prts-stronghold",
+      "os": "win",
+      "arch": "",
+      "channel": "stable",
+      "userAgent": "prts_stronghold_lite_win",
+      "source": "prts_stronghold_lite_desktop"
+    },
+    "android": {
+      "rid": "prts-stronghold",
+      "os": "android",
+      "arch": "",
+      "channel": "stable",
+      "userAgent": "prts_stronghold_lite_android",
+      "source": "prts_stronghold_lite_android"
+    },
+    "plaza": {
+      "source": "prts_stronghold_plaza",
+      "url": ""
+    }
+  },
   "id": "telemetry",
   "mode": "telemetry",
   "name": "PRTS 卫戍终端[Lite]",

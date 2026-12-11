@@ -380,11 +380,13 @@ function waitAbortable(ms, signal) {
 }
 
 function createHotUpdateManager({
+  app, shell, configOverride,
   product, userDataDir, builtinDistDir, nativeVersion, publicKeyPem,
   manifestUrl = DEFAULT_MANIFEST_URL, ossManifestBaseUrl, fetchImpl = globalThis.fetch, directFetchImpl = null,
   retryDelayMs = 800, stallTimeoutMs = 15_000, openExternal,
   getMainWindow = () => null, relaunchApp, logStartup = () => {}, watchdogMs = 15000, allowLocalhost = false,
 }) {
+  const { createMirrorChyan, mergeNative } = require('./mirrorchyan.cjs');
   const root = path.join(userDataDir, 'hot-update');
   const stateFile = path.join(root, 'state.json');
   const slotsDir = path.join(root, 'slots');
@@ -414,6 +416,9 @@ function createHotUpdateManager({
     nativeUpdate: null,
   };
 
+  const mirrorChyan = createMirrorChyan({ product, userDataDir, nativeVersion, getActiveUiDir, configOverride,
+    fetchImpl, allowLocalhost, app, shell, publish });
+
   let cachedPreviousUiKey = null;
   let cachedPreviousUiValid = false;
 
@@ -442,6 +447,7 @@ function createHotUpdateManager({
     const hasPrev = hasValidPreviousUi();
     return {
       nativeVersion, uiVersion: current.uiVersion, activeKind: current.activeKind, ...update,
+      mirrorchyan: mirrorChyan.snapshot(),
       lastRollbackReason: state.lastRollbackReason ?? null,
       stagedUiVersion: state.pendingUi?.version ?? null,
       previousUiVersion: hasPrev ? state.previousUi.version : null,
@@ -832,6 +838,16 @@ function createHotUpdateManager({
         save({ ...state, activeData: { product: product.id, version: data.version, minNativeVersion: data.minNativeVersion } });
         activeData = { ...payload, version: data.version };
       }
+      if (mirrorChyan.snapshot().configured) {
+        const mirror = await mirrorChyan.check();
+        if (mirror.hasUpdate) {
+          let candidate = update.nativeUpdate;
+          if (native && (!native.product || native.product === product.id) && allowed(native.downloadUrl)) {
+            try { candidate = mergeNative(native, mirror); } catch { /* 无效版本沿用现有清单过滤结果 */ }
+          }
+          update.nativeUpdate = mergeNative(candidate, mirror);
+        }
+      }
       update.status = staged && current.activeKind !== 'pending' ? 'ready-to-restart'
         : (update.availableUi || update.nativeUpdate ? 'available' : 'up-to-date');
     });
@@ -976,10 +992,32 @@ function createHotUpdateManager({
       'hot-update-rollback': rollbackToPrevious,
       'hot-update-open-native': openNativeDownload,
     };
+    if (app && shell) Object.assign(handlers, {
+      'hot-update-mirrorchyan-set-cdk': async (cdk) => {
+        const mirror = await mirrorChyan.setCdk(cdk);
+        if (mirror?.hasUpdate) {
+          update.nativeUpdate = mergeNative(update.nativeUpdate, mirror);
+          if (update.status === 'idle' || update.status === 'up-to-date') update.status = 'available';
+          publish();
+        }
+        return mirror;
+      },
+      'hot-update-mirrorchyan-download': mirrorChyan.download,
+      'hot-update-mirrorchyan-install': mirrorChyan.install,
+      'hot-update-mirrorchyan-reveal': mirrorChyan.reveal,
+      'hot-update-mirrorchyan-open-web': mirrorChyan.openWeb,
+    });
     registeredIpcMain = ipcMain;
     registeredIpcChannels = Object.keys(handlers);
     for (const [channel, handler] of Object.entries(handlers)) {
-      ipcMain.handle(channel, (event) => isTrustedMainSender(event) ? handler() : undefined);
+      ipcMain.handle(channel, (event, cdk) => {
+        if (!isTrustedMainSender(event)) return undefined;
+        if (channel.startsWith('hot-update-mirrorchyan-')) {
+          const action = channel === 'hot-update-mirrorchyan-set-cdk' ? handler(cdk) : handler();
+          return action.then(getPublicState);
+        }
+        return handler();
+      });
     }
   }
 

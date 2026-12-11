@@ -743,6 +743,11 @@ html[data-boot-shown="true"] .wp-boot-overlay .wp-boot-mark-group {
   color: #f29b24;
 }
 
+@media (max-width: 820px) {
+  .wp-dl-channels.has-mirror { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wp-dl-channels.has-mirror > .wp-dl-channel-card.is-mirror { grid-column: 1 / -1; }
+}
+
 @media (max-width: 720px) {
   .wp-theme-popover {
     position: fixed;
@@ -3039,6 +3044,10 @@ html[data-font-scale="xl"] .wp-sponsor-marquee-cta { font-size: 13px; }
   gap: 14px;
 }
 
+.wp-dl-channels.has-mirror {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 .wp-dl-channel-card {
   padding: 16px 18px;
   border: 1px solid var(--wp-border);
@@ -3050,10 +3059,12 @@ html[data-font-scale="xl"] .wp-sponsor-marquee-cta { font-size: 13px; }
 
 .wp-dl-channel-card.is-quark { border-top: 2px solid var(--wp-yellow); }
 .wp-dl-channel-card.is-qq { border-top: 2px solid var(--wp-cyan); }
+.wp-dl-channel-card.is-mirror { border-top: 2px solid #34d399; border-left: 3px solid #34d399; }
 
 .wp-dl-channel-head { display: flex; flex-direction: column; gap: 3px; }
 .wp-dl-channel-tag { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.08em; color: var(--wp-cyan); }
 .wp-dl-channel-card.is-quark .wp-dl-channel-tag { color: var(--wp-yellow); }
+.wp-dl-channel-card.is-mirror .wp-dl-channel-tag { color: #34d399; }
 .wp-dl-channel-head strong { font-size: 16px; color: #f8fafc; }
 .wp-dl-channel-desc { margin: 0; font-size: 12.5px; line-height: 1.6; color: #a9b8ca; text-wrap: balance; }
 
@@ -4290,6 +4301,10 @@ html[data-theme="closure"] .wp-sync-close-btn:hover {
 .desktop-dialog.wp-dl-dialog-shell {
   width: min(800px, 94vw);
   max-width: 94vw;
+}
+
+.desktop-dialog.wp-dl-dialog-shell:has(.wp-dl-channels.has-mirror) {
+  width: min(920px, 94vw);
 }
 
 .wp-dl-modal {
@@ -5659,6 +5674,11 @@ html:is([data-font-scale="lg"], [data-font-scale="xl"]) .wp-shell .we-dock .we-d
   }
 }
 
+@media (max-width: 820px) {
+  .wp-dl-channels.has-mirror { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wp-dl-channels.has-mirror > .wp-dl-channel-card.is-mirror { grid-column: 1 / -1; }
+}
+
 @media (max-width: 720px) {
   .wp-header { flex-wrap: wrap; padding: 8px 12px; }
   .wp-brand-text small,
@@ -5675,7 +5695,9 @@ html:is([data-font-scale="lg"], [data-font-scale="xl"]) .wp-shell .we-dock .we-d
   .wp-console-tabs { grid-template-columns: 1fr; }
   .wp-telem-seats,
   .wp-ch2-grid,
-  .wp-dl-channels { grid-template-columns: minmax(0, 1fr); }
+  .wp-dl-channels,
+  .wp-dl-channels.has-mirror { grid-template-columns: minmax(0, 1fr); }
+  .wp-dl-channels.has-mirror > .wp-dl-channel-card.is-mirror { grid-column: auto; }
   .wp-decklab-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .wp-qf-item { flex-direction: column; align-items: stretch; gap: 7px; }
   .wp-home-body,
@@ -6777,6 +6799,13 @@ html[data-theme="closure"] .wp-ch1-card.is-degraded { border-top-color: #fbbf24;
 html[data-theme="closure"] .wp-ch1-card.is-blocked { border-top-color: #f87171; }
 html[data-theme="closure"] .wp-dl-channel-card.is-quark { border-top-color: var(--wp-yellow); }
 html[data-theme="closure"] .wp-dl-channel-card.is-qq { border-top-color: var(--wp-cyan); }
+html[data-theme="closure"] .wp-dl-channel-card.is-mirror {
+  border-top-color: var(--wp-closure-pink);
+  border-left-color: var(--wp-closure-pink);
+}
+html[data-theme="closure"] .wp-dl-channel-card.is-mirror .wp-dl-channel-tag {
+  color: #ff8bc4;
+}
 
 html[data-theme="closure"] .wp-device-mockup {
   background: #0b0e2e;
@@ -7416,6 +7445,11 @@ html[data-theme="closure"] .we-toast {
   box-shadow: 4px 4px 0 var(--wp-closure-pink);
 }
 
+@media (max-width: 820px) {
+  .wp-dl-channels.has-mirror { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wp-dl-channels.has-mirror > .wp-dl-channel-card.is-mirror { grid-column: 1 / -1; }
+}
+
 @media (max-width: 720px) {
   html[data-theme="closure"] .wp-quick-finder.wp-hero-console {
     padding: 42px 12px 12px;
@@ -7862,6 +7896,11 @@ html[data-motion="off"] .wp-notice-dot {
 }
 
 /* Responsive Announcement */
+@media (max-width: 820px) {
+  .wp-dl-channels.has-mirror { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wp-dl-channels.has-mirror > .wp-dl-channel-card.is-mirror { grid-column: 1 / -1; }
+}
+
 @media (max-width: 720px) {
   .wp-notice-bar-inner {
     flex-direction: column;
@@ -9853,6 +9892,11 @@ html[data-theme="closure"] .wb-admin-badge {
 html[data-theme="closure"] .wb-att-card {
   background: #0a0c26;
   border-color: #3b49b8;
+}
+
+@media (max-width: 820px) {
+  .wp-dl-channels.has-mirror { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wp-dl-channels.has-mirror > .wp-dl-channel-card.is-mirror { grid-column: 1 / -1; }
 }
 
 @media (max-width: 720px) {

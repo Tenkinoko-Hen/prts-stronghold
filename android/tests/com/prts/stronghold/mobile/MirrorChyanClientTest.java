@@ -1,0 +1,61 @@
+package com.prts.stronghold.mobile;
+
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.security.MessageDigest;
+import java.math.BigInteger;
+import java.util.*;
+import org.json.JSONObject;
+
+public final class MirrorChyanClientTest {
+    static void require(boolean value) { if(!value) throw new AssertionError(); }
+    static class Reply extends HttpURLConnection {
+        final byte[] bytes;
+        Reply(URL url,int status,String body){super(url);responseCode=status;bytes=body.getBytes(StandardCharsets.UTF_8);}
+        public void disconnect(){} public void connect(){} public boolean usingProxy(){return false;}
+        public int getResponseCode(){return responseCode;}
+        public InputStream getInputStream(){return new ByteArrayInputStream(bytes);}
+        public InputStream getErrorStream(){return getInputStream();}
+    }
+    public static void main(String[] args) throws Exception {
+        File dir=Files.createTempDirectory("mirror-java").toFile().getCanonicalFile();
+        try {
+            JSONObject platform=new JSONObject().put("rid",""), config=new JSONObject().put("android",platform);
+            Deque<Reply> replies=new ArrayDeque<>(); List<URL> calls=new ArrayList<>();
+            URL url=new URL("https://mirrorchyan.com");
+            MirrorChyanClient c=new MirrorChyanClient(()->config,new MirrorChyanClient.Secret(){
+                String value=""; public String get(){return value;} public void set(String v){value=v;}
+            },u->{calls.add(u);return replies.removeFirst();},dir,"test","1.0.0",url.toString(),false);
+            c.execute(false);require(calls.isEmpty()&&c.snapshot().getString("status").equals("idle"));
+            platform.put("rid","active");
+            String hash=String.format("%064x",new BigInteger(1,MessageDigest.getInstance("SHA-256").digest(new byte[]{65})));
+            JSONObject data=new JSONObject().put("version_name","V1.2.3-beta.10").put("url","https://cdn.example/a?sign=private").put("sha256",hash);
+            String success=new JSONObject().put("code",0).put("data",data).toString();
+            replies.add(new Reply(url,200,success)); c.execute(false);
+            require(calls.get(0).getQuery().equals("channel=stable"));require(c.snapshot().getBoolean("canDownload"));
+            require(MirrorChyanClient.compareSemver("v1.0.0","1.0.0-beta.2")>0);
+            require(MirrorChyanClient.compareSemver("1.0.0-beta.10","1.0.0-beta.2")>0);
+            require(MirrorChyanClient.compareSemver("1.0.0+b","1.0.0+a")==0);
+            for(int code:new int[]{7001,7002,7003,7004,7005,8001,8009,1001,8002,8003,8004,1,-1}){
+                replies.add(new Reply(url,403,new JSONObject().put("code",code).toString())); c.execute(false);
+                require(c.snapshot().getInt("errorCode")==code && !c.snapshot().getString("error").isEmpty());
+            }
+            require(!MirrorChyanClient.redactSecrets("token123 cdk=bad https://cdn.example/a?sign=private","token123").matches(".*(token123|bad|private).*"));
+            c.setCdk(" token123 "); replies.add(new Reply(url,200,success)); c.execute(false);
+            replies.add(new Reply(url,200,"corrupt")); c.execute(true);
+            require(c.stagedFile()==null&&dir.list().length==0);
+            for(int code:new int[]{403,410}){
+                replies.add(new Reply(url,200,success));c.execute(false);
+                replies.add(new Reply(url,code,"expired"));replies.add(new Reply(url,200,success));replies.add(new Reply(url,200,"A"));c.execute(true);
+                require(c.stagedFile()!=null&&Arrays.equals(Files.readAllBytes(c.stagedFile().toPath()),new byte[]{65}));
+                require(!c.snapshot().toString().contains("private")&&replies.isEmpty());
+            }
+            for(String name:new String[]{"../x.apk","dir/x.apk","x.exe","..x.apk"}){
+                try{ApkUpdateProvider.resolve(dir,name);throw new AssertionError();}catch(IOException expected){}
+            }
+            System.out.println("PASS MirrorChyanClientTest");
+        } finally {for(File file:dir.listFiles())Files.delete(file.toPath());Files.delete(dir.toPath());}
+    }
+}

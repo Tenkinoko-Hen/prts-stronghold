@@ -9,7 +9,14 @@ export interface ReportBrand {
   diagnosticsTitle: string;
 }
 
+export interface MirrorChyanPlazaBrand {
+  url: string;
+  websiteUrl: string;
+  source: string;
+}
+
 export interface ProductBrand {
+  mirrorchyanPlaza?: MirrorChyanPlazaBrand;
   id: 'stronghold' | 'telemetry';
   mode: 'full' | 'telemetry';
   name: string;

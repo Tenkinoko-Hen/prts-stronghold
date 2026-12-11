@@ -6,7 +6,23 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {defineConfig, type Plugin} from 'vite';
 
+interface MirrorChyanPlatform {
+  rid: string;
+  os: string;
+  arch: string;
+  channel: string;
+  userAgent: string;
+  source: string;
+}
+
 interface ProductManifest {
+  mirrorchyan?: {
+    websiteUrl: string;
+    projectUrl: string;
+    desktop: MirrorChyanPlatform;
+    android: MirrorChyanPlatform;
+    plaza: { source: string; url: string };
+  };
   id: 'stronghold' | 'telemetry';
   mode: 'full' | 'telemetry';
   name: string;
@@ -168,6 +184,7 @@ function productFlavorPlugin(product: ProductManifest, mode: string): Plugin {
             faviconFile: product.faviconFile,
             reportBrand: product.reportBrand,
             desktop: product.desktop,
+            ...(product.mirrorchyan ? { mirrorchyan: product.mirrorchyan } : {}),
             ...(product.android?.builtinMinUiByNative
               ? { android: { builtinMinUiByNative: product.android.builtinMinUiByNative } }
               : {}),

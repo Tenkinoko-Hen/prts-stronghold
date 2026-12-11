@@ -20,6 +20,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     confirmHealthy: () => ipcRenderer.invoke('hot-update-confirm-healthy'),
     rollback: () => ipcRenderer.invoke('hot-update-rollback'),
     openNativeDownload: () => ipcRenderer.invoke('hot-update-open-native'),
+    setMirrorChyanCdk: (cdk) => ipcRenderer.invoke('hot-update-mirrorchyan-set-cdk', cdk),
+    downloadNativeMirrorChyan: () => ipcRenderer.invoke('hot-update-mirrorchyan-download'),
+    installNativeMirrorChyan: () => ipcRenderer.invoke('hot-update-mirrorchyan-install'),
+    revealNativeMirrorChyan: () => ipcRenderer.invoke('hot-update-mirrorchyan-reveal'),
+    openMirrorChyanWebsite: () => ipcRenderer.invoke('hot-update-mirrorchyan-open-web'),
     onState: (callback) => {
       const listener = (_event, state) => callback(state);
       ipcRenderer.on('hot-update-state', listener);

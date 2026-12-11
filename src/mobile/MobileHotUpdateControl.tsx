@@ -1,18 +1,33 @@
 // 青逝痕 Tenkinoko 制作
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Download, RefreshCw, RotateCcw, Sparkles, X } from 'lucide-react';
+import {
+  ArrowUpCircle,
+  Download,
+  ExternalLink,
+  RefreshCw,
+  Rocket,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import type { HotUpdateState } from '../desktop/battleReports';
 import {
   formatHotPatchLabel,
   formatHotUpdateError,
+  formatMirrorChyanBytes,
+  formatMirrorChyanExpiry,
   formatUiVersionLabel,
+  isMirrorChyanCdkError,
   parseHotUpdateChangelog,
+  shouldShowMirrorChyanFallbackHint,
 } from '../utils/hotUpdateDisplay';
 import {
   markHotUpdatePrompted,
   readHotUpdatePromptRecord,
   shouldAutoPromptHotUpdate,
 } from '../utils/hotUpdatePrompt';
+import './mobileMirrorChyan.css';
 
 interface UpdateBridge {
   getState(): string;
@@ -22,6 +37,10 @@ interface UpdateBridge {
   confirmHealthy?(): void;
   rollback(): void;
   openNativeUpdate(): void;
+  setMirrorChyanCdk?(cdk: string): void;
+  downloadNativeMirrorChyan?(): void;
+  installNativeMirrorChyan?(): void;
+  openMirrorChyanWebsite?(): void;
 }
 
 declare global {
@@ -60,6 +79,7 @@ export function MobileHotUpdateControl({
 }) {
   const bridge = typeof window !== 'undefined' ? window.PRTSUpdate : undefined;
   const [state, setState] = useState<HotUpdateState | undefined>(() => readBridgeState(bridge, silent));
+  const [cdkInput, setCdkInput] = useState('');
   const dialog = useRef<HTMLDialogElement>(null);
   const timer = useRef<number | undefined>(undefined);
   const autoPromptedKeysRef = useRef<Set<string>>(new Set());
@@ -70,7 +90,14 @@ export function MobileHotUpdateControl({
     if (!bridge) return undefined;
     const next: HotUpdateState = JSON.parse(bridge.getState());
     setState(next);
-    if (next.status === 'checking' || next.status === 'downloading') timer.current = window.setTimeout(read, 400);
+    if (
+      next.status === 'checking'
+      || next.status === 'downloading'
+      || next.mirrorchyan?.status === 'checking'
+      || next.mirrorchyan?.status === 'downloading'
+    ) {
+      timer.current = window.setTimeout(read, 400);
+    }
     return next;
   }, [bridge]);
 
@@ -156,24 +183,62 @@ export function MobileHotUpdateControl({
   useEffect(() => {
     if (silent || !state || !onSummaryChange) return;
     const ready = Boolean(state.stagedUiVersion && state.activeKind !== 'pending');
-    const hasUpdate = Boolean(state.availableUi || state.nativeUpdate || ready);
+    const mcActive = state.mirrorchyan?.configured ? state.mirrorchyan : null;
+    const mcReadyFlag = Boolean(mcActive && mcActive.status === 'ready' && mcActive.stagedFileName);
+    const mcDownloadingFlag = Boolean(mcActive && mcActive.status === 'downloading');
+    const hasUpdate = Boolean(state.availableUi || state.nativeUpdate || ready || mcReadyFlag || mcDownloadingFlag);
     const label = ready
       ? '重启更新'
-      : state.availableUi
-        ? `可更 ${formatHotPatchLabel(state.availableUi.version)}`
-        : state.nativeUpdate
-          ? `新版 v${state.nativeUpdate.version}`
-          : formatUiVersionLabel(state.uiVersion, state.nativeVersion, state.activeKind);
-    onSummaryChange({ label, hasUpdate, isReady: ready });
+      : mcReadyFlag
+        ? '安装新版'
+        : mcDownloadingFlag && mcActive
+          ? `新版下载 ${mcActive.downloadProgress}%`
+          : state.availableUi
+            ? `可更 ${formatHotPatchLabel(state.availableUi.version)}`
+            : state.nativeUpdate
+              ? `新版 v${state.nativeUpdate.version}`
+              : formatUiVersionLabel(state.uiVersion, state.nativeVersion, state.activeKind);
+    onSummaryChange({ label, hasUpdate, isReady: ready || mcReadyFlag });
   }, [onSummaryChange, silent, state]);
 
   if (!bridge || silent || !state) return null;
-  const busy = state.status === 'checking' || state.status === 'downloading';
+  const mc = state.mirrorchyan?.configured ? state.mirrorchyan : null;
+  const mcReady = Boolean(mc && mc.status === 'ready' && mc.stagedFileName);
+  const mcDownloading = Boolean(mc && mc.status === 'downloading');
+  const mcChecking = Boolean(mc && mc.status === 'checking');
+  const busy = state.status === 'checking' || state.status === 'downloading' || mcChecking || mcDownloading;
   const ready = Boolean(state.stagedUiVersion && state.activeKind !== 'pending');
-  const available = Boolean(state.availableUi || state.nativeUpdate || ready);
+  const available = Boolean(state.availableUi || state.nativeUpdate || ready || mcReady || mcDownloading);
   const changelog = parseHotUpdateChangelog(state.availableUi?.notes);
   const prevPatchLabel = state.previousUiVersion ? formatHotPatchLabel(state.previousUiVersion) : '';
   const targetPatchLabel = formatHotPatchLabel(state.stagedUiVersion ?? state.availableUi?.version);
+  const mcExpiry = mc ? formatMirrorChyanExpiry(mc.cdkExpiredAt) : null;
+  const mcFallbackHint = shouldShowMirrorChyanFallbackHint(mc);
+  const mcCdkError = Boolean(mc?.error && isMirrorChyanCdkError(mc.errorCode));
+  const mcTotalBytes = mc ? (mc.totalBytes > 0 ? mc.totalBytes : (mc.filesize ?? 0)) : 0;
+  const canMcDownload = Boolean(
+    mc
+    && mc.hasUpdate
+    && mc.canDownload
+    && !mcReady
+    && typeof bridge.downloadNativeMirrorChyan === 'function',
+  );
+
+  const handleSaveCdk = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = cdkInput.trim();
+    if (!trimmed || typeof bridge.setMirrorChyanCdk !== 'function') return;
+    setCdkInput('');
+    bridge.setMirrorChyanCdk(trimmed);
+    sync();
+  };
+
+  const handleClearCdk = () => {
+    if (typeof bridge.setMirrorChyanCdk !== 'function') return;
+    setCdkInput('');
+    bridge.setMirrorChyanCdk('');
+    sync();
+  };
 
   return (
     <div
@@ -243,16 +308,155 @@ export function MobileHotUpdateControl({
         )}
         {state.nativeUpdate && (
           <button type="button" onClick={() => { bridge.openNativeUpdate(); sync(); }}>
-            下载新版 APK · v{state.nativeUpdate.version}
+            {mc ? `浏览器下载新版 APK · v${state.nativeUpdate.version}` : `下载新版 APK · v${state.nativeUpdate.version}`}
           </button>
         )}
+        {mc && (state.nativeUpdate || mcDownloading || mcReady || mc.hasUpdate || mc.error) && (
+          <div className="m-mc-native">
+            {mcDownloading && (
+              <div className="m-mc-progress-box">
+                <div className="m-mc-progress-head">
+                  <strong>Mirror酱 高速下载中 {mc.downloadProgress}%</strong>
+                  <span>
+                    {formatMirrorChyanBytes(mc.downloadedBytes)}
+                    {mcTotalBytes > 0 ? ` / ${formatMirrorChyanBytes(mcTotalBytes)}` : ''}
+                  </span>
+                </div>
+                <progress max={100} value={mc.downloadProgress} />
+              </div>
+            )}
+
+            {mcReady && mc.stagedFileName && (
+              <div className="m-mc-ready-box" role="status">
+                <div className="m-mc-ready-msg">
+                  <ShieldCheck size={14} />
+                  <span>SHA-256 校验通过 · {mc.stagedFileName}</span>
+                </div>
+                {mc.needsInstallPermission && (
+                  <p className="m-mc-perm-notice">
+                    请先在系统设置中允许安装未知来源应用，授权后返回再点一次「立即安装新版 APK」（已校验安装包已保留，无需重下）
+                  </p>
+                )}
+                {typeof bridge.installNativeMirrorChyan === 'function' && (
+                  <button
+                    type="button"
+                    className="m-mc-btn-primary"
+                    onClick={() => { bridge.installNativeMirrorChyan?.(); sync(); }}
+                  >
+                    <ArrowUpCircle size={15} />
+                    <span>立即安装新版 APK</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {mcFallbackHint && !mcDownloading && !mcReady && (
+              <p className="m-mc-fallback">
+                未填写有效 CDK，可先通过浏览器下载，或在下方填入 Mirror酱 CDK 享高速直连
+              </p>
+            )}
+
+            {mc.error && (
+              <div className="m-mc-error" role="alert">
+                <p>{mc.error}</p>
+                {mcCdkError && typeof bridge.openMirrorChyanWebsite === 'function' && (
+                  <button
+                    type="button"
+                    onClick={() => bridge.openMirrorChyanWebsite?.()}
+                  >
+                    <ExternalLink size={14} />
+                    <span>前往 Mirror酱</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {canMcDownload && (
+              <button
+                type="button"
+                className="m-mc-action-btn m-mc-btn-primary"
+                disabled={busy}
+                onClick={() => { bridge.downloadNativeMirrorChyan?.(); sync(); }}
+              >
+                <Rocket size={15} />
+                <span>{mcDownloading ? `Mirror酱 下载中 ${mc.downloadProgress}%` : 'Mirror酱 高速下载 APK'}</span>
+              </button>
+            )}
+          </div>
+        )}
         <button type="button" disabled={busy} onClick={() => { bridge.check(); sync(); }}>
-          <RefreshCw size={15} />{state.status === 'checking' ? '正在检查…' : '检查更新'}
+          <RefreshCw size={15} />{state.status === 'checking' || mcChecking ? '正在检查…' : '检查更新'}
         </button>
         {state.activeKind !== 'builtin' && (
           <button type="button" disabled={busy} onClick={() => bridge.rollback()}>
             <RotateCcw size={15} />{prevPatchLabel ? `回退上一版本 (${prevPatchLabel})` : '回退上一版本'}
           </button>
+        )}
+        {mc && (
+          <details className="m-mc-box">
+            <summary className="m-mc-box-summary">
+              <span className="m-mc-summary-left">
+                <Rocket size={13} />
+                <span>Mirror酱 高速更新通道</span>
+              </span>
+              <span className={`m-mc-status${mc.hasCdk ? ' is-set' : ''}`}>
+                {mc.hasCdk ? `已配置 (${mc.cdkMasked})` : '未填 CDK'}
+              </span>
+            </summary>
+            <div className="m-mc-box-body">
+              {mc.hasCdk && (
+                <div className="m-mc-meta">
+                  <span>当前 CDK：<code>{mc.cdkMasked}</code></span>
+                  {mcExpiry && (
+                    <span className={`m-mc-expiry${mcExpiry.isExpired ? ' is-expired' : ''}`}>
+                      {mcExpiry.label}
+                    </span>
+                  )}
+                </div>
+              )}
+              <form className="m-mc-form" onSubmit={handleSaveCdk}>
+                <input
+                  type="password"
+                  className="m-mc-input"
+                  value={cdkInput}
+                  onChange={e => setCdkInput(e.target.value)}
+                  placeholder="输入 Mirror酱 CDK"
+                  aria-label="Mirror酱 CDK"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <div className="m-mc-btn-row">
+                  <button
+                    type="submit"
+                    className="m-mc-btn-primary"
+                    disabled={busy || !cdkInput.trim() || typeof bridge.setMirrorChyanCdk !== 'function'}
+                  >
+                    保存并校验
+                  </button>
+                  {mc.hasCdk && typeof bridge.setMirrorChyanCdk === 'function' && (
+                    <button
+                      type="button"
+                      className="m-mc-btn-ghost"
+                      disabled={busy}
+                      onClick={handleClearCdk}
+                    >
+                      清除 CDK
+                    </button>
+                  )}
+                </div>
+              </form>
+              {typeof bridge.openMirrorChyanWebsite === 'function' && (
+                <button
+                  type="button"
+                  className="m-mc-btn-web"
+                  onClick={() => bridge.openMirrorChyanWebsite?.()}
+                >
+                  <ExternalLink size={13} />
+                  <span>获取 Mirror酱 CDK</span>
+                </button>
+              )}
+            </div>
+          </details>
         )}
       </dialog>
     </div>

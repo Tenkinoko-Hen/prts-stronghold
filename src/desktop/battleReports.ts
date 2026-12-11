@@ -332,6 +332,30 @@ export interface HotUpdateNativeInfo {
   notes?: string;
 }
 
+export interface MirrorChyanState {
+  configured: boolean;
+  purchaseUrl: string;
+  projectUrl: string | null;
+  hasCdk: boolean;
+  cdkMasked: string;
+  cdkExpiredAt: number | null;
+  channel: 'stable' | 'beta' | 'alpha';
+  latestVersion: string | null;
+  hasUpdate: boolean;
+  releaseNote: string | null;
+  filesize: number | null;
+  canDownload: boolean;
+  status: 'idle' | 'checking' | 'available' | 'up-to-date' | 'downloading' | 'ready' | 'error';
+  downloadProgress: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  errorCode: number | null;
+  error: string | null;
+  stagedFileName: string | null;
+  needsInstallPermission: boolean;
+  lastCheckedAt: string | null;
+}
+
 export interface HotUpdateState {
   nativeVersion: string;
   uiVersion: string;
@@ -347,6 +371,7 @@ export interface HotUpdateState {
   nativeUpdate: HotUpdateNativeInfo | null;
   activeData: Record<string, unknown> | null;
   announcement: string | null;
+  mirrorchyan?: MirrorChyanState | null;
 }
 
 export interface HotUpdateBridge {
@@ -357,6 +382,11 @@ export interface HotUpdateBridge {
   confirmHealthy(): Promise<HotUpdateState>;
   rollback(): Promise<HotUpdateState>;
   openNativeDownload(): Promise<boolean>;
+  setMirrorChyanCdk?: (cdk: string) => Promise<HotUpdateState>;
+  downloadNativeMirrorChyan?: () => Promise<HotUpdateState>;
+  installNativeMirrorChyan?: () => Promise<HotUpdateState>;
+  revealNativeMirrorChyan?: () => Promise<HotUpdateState>;
+  openMirrorChyanWebsite?: () => Promise<HotUpdateState>;
   onState(callback: (state: HotUpdateState) => void): () => void;
 }
 

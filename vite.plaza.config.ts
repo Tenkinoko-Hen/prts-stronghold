@@ -79,6 +79,18 @@ function buildSlimTacticalDataSource(): string {
   return `const PACT_OPERATORS = ${JSON.stringify(slimOps)} as const;\nconst PACT_WEAPONS = ${JSON.stringify(slimWeapons)} as const;`;
 }
 
+function mirrorChyanPlazaBrand() {
+  const config = STRONGHOLD_MANIFEST.mirrorchyan;
+  const target = config?.plaza?.url?.trim() || config?.projectUrl?.trim();
+  if (!config || !target) return undefined;
+  const websiteUrl = config.websiteUrl || 'https://mirrorchyan.com';
+  const source = config.plaza?.source || '';
+  const url = new URL(target, websiteUrl);
+  if (url.protocol !== 'https:' || url.username || url.password) return undefined;
+  if (source && !url.searchParams.has('source')) url.searchParams.set('source', source);
+  return { url: url.href, websiteUrl, source };
+}
+
 function plazaPagesPlugin(): Plugin {
   const iconSource = path.resolve(ROOT_DIR, 'products/stronghold/public', STRONGHOLD_MANIFEST.faviconFile);
   const outDir = path.resolve(ROOT_DIR, 'dist-plaza');
@@ -187,6 +199,7 @@ export default defineConfig({
       faviconFile: STRONGHOLD_MANIFEST.faviconFile,
       defaultAlwaysOnTop: false,
       reportBrand: STRONGHOLD_MANIFEST.reportBrand,
+      mirrorchyanPlaza: mirrorChyanPlazaBrand(),
     }),
   },
   resolve: {

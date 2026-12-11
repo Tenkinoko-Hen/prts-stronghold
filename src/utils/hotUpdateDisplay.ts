@@ -1,4 +1,4 @@
-import type { HotUpdateState } from '../desktop/battleReports';
+import type { HotUpdateState, MirrorChyanState } from '../desktop/battleReports';
 import { classifyNetworkError } from '../shared/networkErrorFormat';
 
 export function parseHotPatchSuffix(version?: string | null): string | null {
@@ -115,4 +115,42 @@ export function formatHotUpdateError(error?: string | null): string | null {
     return `更新请求异常，请稍后重试（${raw}）`;
   }
   return raw;
+}
+
+export function formatMirrorChyanExpiry(
+  expiredAt?: number | null,
+  nowMs: number = Date.now(),
+): { label: string; isExpired: boolean } | null {
+  if (typeof expiredAt !== 'number' || !Number.isFinite(expiredAt) || expiredAt <= 0) {
+    return null;
+  }
+  const ms = expiredAt < 1e11 ? expiredAt * 1000 : expiredAt;
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) return null;
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  const formatted = `${year}-${month}-${day}`;
+  const currentMs = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
+  const isExpired = ms <= currentMs;
+  return {
+    label: isExpired ? `已过期 (${formatted})` : `到期：${formatted}`,
+    isExpired,
+  };
+}
+
+export function formatMirrorChyanBytes(bytes?: number | null): string {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function isMirrorChyanCdkError(errorCode?: number | null): boolean {
+  if (typeof errorCode !== 'number' || !Number.isInteger(errorCode)) return false;
+  return (errorCode >= 7001 && errorCode <= 7005) || errorCode === 8009;
+}
+
+export function shouldShowMirrorChyanFallbackHint(mc?: MirrorChyanState | null): boolean {
+  return Boolean(mc?.configured && mc.hasUpdate && !mc.canDownload);
 }

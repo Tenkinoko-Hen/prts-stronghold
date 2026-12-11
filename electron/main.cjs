@@ -135,6 +135,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
   const builtinDistDir = path.join(app.getAppPath(), 'dist');
   const directHotUpdateFetch = createDirectHotUpdateFetch({ allowedHosts: ALLOWED_DOWNLOAD_HOSTS });
   const hotUpdate = createHotUpdateManager({
+    app, shell,
     product,
     userDataDir: app.getPath('userData'),
     builtinDistDir,

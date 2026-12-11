@@ -45,6 +45,75 @@ final class HotUpdateManager {
     private volatile int progress;
     private boolean busy;
     private int generation;
+    private MirrorChyanClient mirror;
+    private void configureMirror(Context app) {
+        File cache;
+        try { cache = app.getCacheDir().getCanonicalFile(); }
+        catch (IOException unavailable) { cache = app.getCacheDir(); }
+        android.content.SharedPreferences prefs = app.getSharedPreferences("prts_mirrorchyan_prefs", Context.MODE_PRIVATE);
+        mirror = new MirrorChyanClient(() -> {
+            try (InputStream in = openUiAsset(app, "product.json")) {
+                return json(readLimited(in, 1048576)).optJSONObject("mirrorchyan");
+            }
+        }, new MirrorChyanClient.Secret() {
+            public String get() { return prefs.getString("cdk", ""); }
+            public void set(String value) { prefs.edit().putString("cdk", value).apply(); }
+        }, url -> (java.net.HttpURLConnection) url.openConnection(), new File(cache, "mirrorchyan-updates"),
+            product, nativeVersion, "https://mirrorchyan.com", false);
+    }
+    private synchronized void mergeMirrorNative(JSONObject apk) throws org.json.JSONException {
+        if (mirror == null) return;
+        JSONObject ms = mirror.snapshot();
+        if (!ms.optBoolean("hasUpdate")) return;
+        if (apk != null && product.equals(optStr(apk, "product", product))
+                && HotUpdateFiles.allowed(optStr(apk, "downloadUrl", ""))) {
+            try {
+                if (MirrorChyanClient.compareSemver(optStr(apk, "version", ""), ms.optString("latestVersion")) >= 0) nativeUpdate = apk;
+            } catch (IllegalArgumentException ignored) {}
+        }
+        if (nativeUpdate == null ||
+                MirrorChyanClient.compareSemver(nativeUpdate.optString("version"), ms.optString("latestVersion")) < 0) {
+            nativeUpdate = new JSONObject().put("version", ms.getString("latestVersion"))
+                .put("downloadUrl", "https://github.com/Tenkinoko-Hen/prts-stronghold/releases/latest");
+            if (!ms.isNull("filesize")) nativeUpdate.put("size", ms.getLong("filesize"));
+            if (!ms.isNull("releaseNote")) nativeUpdate.put("notes", ms.getString("releaseNote"));
+        }
+        if ("idle".equals(status) || "up-to-date".equals(status)) status = "available";
+    }
+    void setMirrorChyanCdk(String cdk) {
+        if (mirror == null) return;
+        mirror.setCdk(cdk);
+        if (mirror.snapshot().optBoolean("configured")) {
+            new Thread(() -> {
+                mirror.execute(false);
+                try { mergeMirrorNative(null); } catch (org.json.JSONException ignored) {}
+            }, "mirror-check").start();
+        }
+    }
+    void downloadNativeMirrorChyan() { if (mirror != null) new Thread(() -> mirror.execute(true), "mirror-download").start(); }
+    void installNativeMirrorChyan(Context ctx) {
+        if (mirror == null) return;
+        try {
+            File apk = mirror.stagedFile();
+            if (apk == null) return;
+            boolean needsPermission = android.os.Build.VERSION.SDK_INT >= 26 && !ctx.getPackageManager().canRequestPackageInstalls();
+            mirror.permission(needsPermission);
+            Intent intent = needsPermission
+                ? new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + ctx.getPackageName()))
+                : new Intent(Intent.ACTION_VIEW).setDataAndType(new Uri.Builder().scheme("content").authority(ctx.getPackageName()+".apkprovider")
+                    .appendPath(apk.getName()).build(), ApkUpdateProvider.MIME).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            ctx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (Exception e) { mirror.installFailed(); }
+    }
+    void openMirrorChyanWebsite(Context ctx) {
+        if (mirror == null) return;
+        JSONObject s=mirror.snapshot();
+        if (!s.optBoolean("configured")) return;
+        String url=s.optString("purchaseUrl");
+        if (url.isEmpty()) return;
+        try { ctx.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
+        catch(RuntimeException ignored) {}
+    }
 
     static synchronized HotUpdateManager getInstance(Context ctx) {
         if (instance == null) {
@@ -54,6 +123,7 @@ final class HotUpdateManager {
                 instance = new HotUpdateManager(app.getFilesDir(), app.getString(R.string.product_id), version,
                     MANIFEST, PUBLIC_KEY_PEM, HotUpdateFiles::download, GuideWebView::reloadActive,
                     app.getAssets()::open, HotUpdateFiles::downloadManifest, null);
+                instance.configureMirror(app);
             } catch (PackageManager.NameNotFoundException impossible) { throw new IllegalStateException(impossible); }
         }
         return instance;
@@ -254,6 +324,7 @@ final class HotUpdateManager {
                 .put("status", status).put("downloadProgress", progress);
             nullable(o, "error", error); nullable(o, "lastCheckedAt", lastChecked);
             nullable(o, "availableUi", availableUi); nullable(o, "nativeUpdate", nativeUpdate);
+            if (mirror != null) o.put("mirrorchyan", mirror.snapshot());
             nullable(o, "lastRollbackReason", saved.opt("lastRollbackReason"));
             JSONObject pending = saved.optJSONObject("pendingUi");
             nullable(o, "stagedUiVersion", pending == null ? null : pending.opt("version"));
@@ -393,6 +464,7 @@ final class HotUpdateManager {
             hasData = hasData && (data == null || activeData == null || compareVersions(info.getString("version"), activeData.getString("version")) > 0);
         }
         JSONObject value = hasData ? json(payload(info, null)) : null;
+        if (mirror != null) mirror.execute(false);
         synchronized (this) {
             if (generation != ticket) return;
             if (value != null) {
@@ -400,6 +472,7 @@ final class HotUpdateManager {
                 HotUpdateFiles.atomicWrite(new File(dataDir, info.getString("version") + ".json"), value.toString().getBytes(StandardCharsets.UTF_8));
                 save(copySaved().put("activeData", info)); data = value;
             }
+            mergeMirrorNative(apk);
             status = saved.has("pendingUi") && !"pending".equals(kind) ? "ready-to-restart"
                 : availableUi != null || nativeUpdate != null ? "available" : "up-to-date";
         }

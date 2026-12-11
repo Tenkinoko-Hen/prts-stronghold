@@ -8,10 +8,12 @@ import {
   Info,
   Monitor,
   Radio,
+  Rocket,
   ShieldCheck,
   Smartphone,
   Users,
 } from 'lucide-react';
+import { PRODUCT_BRAND } from '../brand/productBrand';
 import { DesktopDialog } from '../desktop/DesktopDialog';
 import { copyTextWithFallback } from '../shared/clipboard';
 
@@ -39,6 +41,8 @@ export function ClientDownloadDialog({
   }, []);
 
   if (!open) return null;
+
+  const mirrorPlaza = PRODUCT_BRAND.mirrorchyanPlaza;
 
   const handleCopyUrl = async () => {
     const ok = await copyTextWithFallback(QUARK_DOWNLOAD_URL);
@@ -89,7 +93,7 @@ export function ClientDownloadDialog({
           </p>
         </div>
 
-        <div className="wp-dl-channels">
+        <div className={mirrorPlaza ? 'wp-dl-channels has-mirror' : 'wp-dl-channels'}>
           <article className="wp-dl-channel-card is-quark">
             <div className="wp-dl-channel-head">
               <span className="wp-dl-channel-tag">渠道 01 · 夸克网盘</span>
@@ -142,6 +146,30 @@ export function ClientDownloadDialog({
               </button>
             </div>
           </article>
+
+          {mirrorPlaza && (
+            <article className="wp-dl-channel-card is-mirror">
+              <div className="wp-dl-channel-head">
+                <span className="wp-dl-channel-tag">渠道 03 · Mirror酱</span>
+                <strong>CDK 高速直连与自动更新</strong>
+              </div>
+              <p className="wp-dl-channel-desc">
+                支持客户端内填入 CDK 享国内 CDN 高速直连与 SHA-256 自动校验，零成本回退 GitHub / 夸克。
+              </p>
+              <div className="wp-dl-channel-actions">
+                <a
+                  className="wp-endfield-btn wp-dl-go"
+                  href={mirrorPlaza.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <Rocket size={14} />
+                  <span>前往 Mirror酱</span>
+                  <ExternalLink size={13} />
+                </a>
+              </div>
+            </article>
+          )}
         </div>
 
         <div className="wp-dl-matrix">

@@ -71,6 +71,9 @@
     "roundIcon": "@mipmap/ic_prts",
     "apkTemplate": "PRTS卫戍终端-v${version}-Android.apk",
     "releaseSubdir": "",
+    "builtinMinUiByNative": {
+      "3.2.5": "3.2.5-p1"
+    },
     "signing": {
       "mode": "jks",
       "dir": "PRTSStronghold\\signing",

@@ -1241,10 +1241,14 @@ export function buildHudCompanionOverlayData({
     || livePhase === 'lobby'
     || currentRoundPhase === 'end'
     || latestRoundPhase === 'end';
+  const allActiveSeatsEliminated = Boolean(parsed)
+    && activeSeats.length >= 2
+    && activeSeats.every(s => parsed!.eliminated[s] !== undefined || parsed!.hp[s] === 0);
   if (
     !parsed
     || mode === 'off'
     || isTerminalOrIdlePhase
+    || allActiveSeatsEliminated
     || isSoloMode(parsed.mode)
     || parsed.deckPool?.isSingle === true
     || activeSeats.length < 2

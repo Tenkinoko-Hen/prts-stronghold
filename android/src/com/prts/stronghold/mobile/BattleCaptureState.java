@@ -444,8 +444,15 @@ final class BattleCaptureState {
         final int[] assistedBySeat = new int[5];
         final int[] coveredForSeat = new int[5];
         final int[] escapedBySeat = new int[5];
+        final int[] hpCostBySeat = new int[5];
+        final int[] skippedHpCostBySeat = new int[5];
         boolean helpSettled = false;
+        boolean helpSkipped = false;
+        boolean hasEscapedReported = false;
         int selfLeaksRaw = -1;
+        int pendingSelfLeaks = -1;
+        final List<Integer> pendingSelfEscapedIds = new ArrayList<>();
+        final List<Integer> pendingSelfTokenIds = new ArrayList<>();
         final Set<String> selfEscapes = new HashSet<>(), helpEscapes = new HashSet<>();
         final Map<String, Integer> escapeOwners = new HashMap<>();
         final Map<String, String> escapeEnemyIds = new HashMap<>();
@@ -930,6 +937,60 @@ final class BattleCaptureState {
         accept(ev, now, now);
     }
 
+    private static void assignSelfSeat(int seat) {
+        if (seat < 1 || seat > 4) return;
+        if (selfSeat == seat) return;
+        selfSeat = seat;
+        flushPendingSelfLeaks();
+    }
+
+    private static void flushPendingSelfLeaks() {
+        if (selfSeat < 1 || selfSeat > 4) return;
+        for (RoundLeakRecord rec : leaksByRound.values()) {
+            if (rec.pendingSelfLeaks >= 0) {
+                rec.selfLeaksRaw = rec.pendingSelfLeaks;
+                rec.leakedBySeat[selfSeat] = rec.selfLeaksRaw;
+                rec.pendingSelfLeaks = -1;
+                if (rec.helpSkipped && !rec.helpSettled) {
+                    rec.escapedBySeat[selfSeat] = Math.max(rec.escapedBySeat[selfSeat], rec.selfLeaksRaw);
+                }
+            }
+            if (!rec.selfEscapes.isEmpty()) {
+                for (String key : rec.selfEscapes) {
+                    if (!rec.escapeOwners.containsKey(key)) rec.escapeOwners.put(key, selfSeat);
+                }
+                if (rec.selfLeaksRaw < 0 && rec.selfEscapes.size() > rec.leakedBySeat[selfSeat]) {
+                    rec.leakedBySeat[selfSeat] = rec.selfEscapes.size();
+                }
+            }
+        }
+    }
+
+    private static void tryIdentifySelfSeatFromPendingEscapes() {
+        if (selfSeat >= 1 && selfSeat <= 4) return;
+        int candidate = 0;
+        for (RoundLeakRecord rec : leaksByRound.values()) {
+            if (rec.escapeOwners.isEmpty()) continue;
+            for (int id : rec.pendingSelfEscapedIds) {
+                Integer owner = rec.escapeOwners.get(id + ":false");
+                if (owner != null && owner >= 1 && owner <= 4) {
+                    if (candidate == 0) candidate = owner;
+                    else if (candidate != owner) return;
+                }
+            }
+            for (int id : rec.pendingSelfTokenIds) {
+                Integer owner = rec.escapeOwners.get(id + ":true");
+                if (owner != null && owner >= 1 && owner <= 4) {
+                    if (candidate == 0) candidate = owner;
+                    else if (candidate != owner) return;
+                }
+            }
+        }
+        if (candidate >= 1 && candidate <= 4) {
+            assignSelfSeat(candidate);
+        }
+    }
+
     static synchronized void accept(StrongholdWireDecoder.Event ev, long wallNowMs, long monoNowMs) {
         long now = wallNowMs;
         if (ev == null) return;
@@ -937,6 +998,7 @@ final class BattleCaptureState {
         messageCount++;
         lastUpdateAt = now;
         int prevRound = currentRound;
+        String prevPhase = phase;
         boolean shouldPushOverlay = true;
 
         boolean team = "team_status".equals(ev.kind);
@@ -971,7 +1033,7 @@ final class BattleCaptureState {
                     prepRound = next;
                 }
             }
-            if (ev.selfUid >= 1 && ev.selfUid <= 4 && selfSeat == 0) selfSeat = ev.selfUid;
+            if (ev.selfUid >= 1 && ev.selfUid <= 4) assignSelfSeat(ev.selfUid);
             if (ev.stageId != null && !ev.stageId.isEmpty()) stageId = ev.stageId;
             if (ev.bossId != null && !ev.bossId.isEmpty()) bossIdRaw = ev.bossId;
             if (ev.hiddenBossId != null && !ev.hiddenBossId.isEmpty()) hiddenBossIdRaw = ev.hiddenBossId;
@@ -1036,9 +1098,46 @@ final class BattleCaptureState {
             updateRuntimeMaps(ev, now);
             mergeSpawns(ev.spawnPreviews);
 
+            if (!ev.lastHpCostBySeat.isEmpty() && ev.round >= 1 && ev.round <= 15) {
+                boolean isPrepLike = "prep".equals(ev.phase) || "special_prep".equals(ev.phase);
+                int costRound = isPrepLike ? (ev.round - 1) : ev.round;
+                boolean fromBoss = "boss".equals(prevPhase) && prevRound == costRound;
+                if (costRound >= 1 && costRound <= 15 && !fromBoss && costRound != bossRoundNumber) {
+                    RoundLeakRecord costRec = leakRecord(costRound);
+                    boolean skippedTransition = ("self".equals(prevPhase) && prevRound == costRound
+                        && (isPrepLike || "settle".equals(ev.phase)))
+                        || (!costRec.helpSettled && !costRec.hasEscapedReported && costRec.seenHelpKillKeys.isEmpty());
+                    if (skippedTransition && !costRec.helpSettled) {
+                        costRec.helpSkipped = true;
+                    }
+                    for (Map.Entry<Integer, Integer> hc : ev.lastHpCostBySeat.entrySet()) {
+                        int s = hc.getKey();
+                        int cost = hc.getValue();
+                        if (s < 1 || s > 4 || cost < 0) continue;
+                        if (cost > costRec.hpCostBySeat[s]) costRec.hpCostBySeat[s] = cost;
+                        if (costRec.helpSkipped && cost > costRec.skippedHpCostBySeat[s]) {
+                            costRec.skippedHpCostBySeat[s] = cost;
+                        }
+                        if (cost > 0 && costRec.helpSkipped && !costRec.hasEscapedReported) {
+                            // 对齐 PC battleReportData.roundMetrics：协防跳过时队友缺 escaped_enemies，按 min(cost, 10) 估漏/逃，本机若有精确 self_finish 则优先保留精确值
+                            int estLeak = Math.min(cost, 10);
+                            boolean hasExactSelf = (s == selfSeat && costRec.selfLeaksRaw >= 0);
+                            if (!hasExactSelf && estLeak > costRec.leakedBySeat[s]) {
+                                costRec.leakedBySeat[s] = estLeak;
+                            }
+                            if (!costRec.helpSettled) {
+                                int effLeak = costRec.leakedBySeat[s];
+                                if (effLeak > costRec.escapedBySeat[s]) costRec.escapedBySeat[s] = effLeak;
+                            }
+                        }
+                    }
+                }
+            }
+
             if (ev.hasEscapedSection) {
                 int r = ev.round > 0 ? ev.round : Math.max(1, currentRound);
                 RoundLeakRecord rec = leakRecord(r);
+                rec.hasEscapedReported = true;
                 // 按席位汇总本回合漏出数
                 int[] counts = new int[5];
                 rec.leakedEnemyIds.clear();
@@ -1067,6 +1166,7 @@ final class BattleCaptureState {
                 for (int s = 1; s <= 4; s++) {
                     if (counts[s] > rec.leakedBySeat[s]) rec.leakedBySeat[s] = counts[s];
                 }
+                tryIdentifySelfSeatFromPendingEscapes();
             }
             if (ev.bossHp >= 0) {
                 bossHp = ev.bossHp;
@@ -1085,6 +1185,9 @@ final class BattleCaptureState {
             }
         } else if ("step".equals(ev.kind) || "uplink".equals(ev.kind)) {
             boolean uplink = "uplink".equals(ev.kind);
+            if (uplink && selfSeat == 0 && ev.seat >= 1 && ev.seat <= 4 && seatHp(ev.seat) != 0) {
+                assignSelfSeat(ev.seat);
+            }
             boolean combat = currentRound == bossRoundNumber && "boss".equals(phase);
             boolean terminal = currentRound == bossRoundNumber && ("settle".equals(phase) || "end".equals(phase));
             shouldPushOverlay = (combat || (!uplink && terminal)) && applyBossSteps(ev, uplink);
@@ -1107,7 +1210,10 @@ final class BattleCaptureState {
                 if (confirmedPhaseRound != ev.round) phase = "prep";
             }
             if (ev.seat >= 1 && ev.seat <= 4) {
-                if (selfSeat == 0) selfSeat = ev.seat;
+                // 306 备战帧会广播给全员（常先发 1P），仅 354 购买响应属于本机席位（与 PC analyzer.py 严格一致）
+                if (ev.messageId == 354 && selfSeat == 0 && seatHp(ev.seat) != 0) {
+                    assignSelfSeat(ev.seat);
+                }
                 if (ev.hp >= 0) hpBySeat.put(ev.seat, ev.hp);
             }
             updateShopLevels(ev);
@@ -1129,10 +1235,12 @@ final class BattleCaptureState {
             RoundLeakRecord rec = leakRecord(currentRound);
             StrongholdWireDecoder.EscapedEnemy enemy = ev.escapedEnemies.get(0);
             String key = enemy.instanceId + ":" + enemy.isToken;
-            if ("self_escape".equals(ev.kind) && "self".equals(phase) && selfSeat > 0 && seatHp(selfSeat) != 0
+            if ("self_escape".equals(ev.kind) && "self".equals(phase) && (selfSeat == 0 || seatHp(selfSeat) != 0)
                     && rec.selfLeaksRaw < 0 && rec.selfEscapes.add(key)) {
-                rec.leakedBySeat[selfSeat] = rec.selfEscapes.size();
-                rec.escapeOwners.put(key, selfSeat);
+                if (selfSeat >= 1 && selfSeat <= 4) {
+                    rec.leakedBySeat[selfSeat] = rec.selfEscapes.size();
+                    rec.escapeOwners.put(key, selfSeat);
+                }
             } else if ("help_escape".equals(ev.kind) && "assist".equals(phase) && !rec.helpSettled && rec.helpEscapes.add(key)) {
                 Integer owner = rec.escapeOwners.get(key);
                 if (owner != null) rec.escapedBySeat[owner]++;
@@ -1161,9 +1269,26 @@ final class BattleCaptureState {
                 if (!selfEliminated) {
                     if (ev.round > currentRound) currentRound = ev.round;
                     RoundLeakRecord rec = leakRecord(ev.round);
-                    rec.selfLeaksRaw = Math.max(0, ev.selfEscapedCount);
-                    int seat = selfSeat >= 1 && selfSeat <= 4 ? selfSeat : 1;
-                    rec.leakedBySeat[seat] = rec.selfLeaksRaw;
+                    int escapedCount = Math.max(0, ev.selfEscapedCount);
+                    if (!ev.selfEscapedIds.isEmpty()) {
+                        rec.pendingSelfEscapedIds.clear();
+                        rec.pendingSelfEscapedIds.addAll(ev.selfEscapedIds);
+                    }
+                    if (!ev.selfEscapedTokenIds.isEmpty()) {
+                        rec.pendingSelfTokenIds.clear();
+                        rec.pendingSelfTokenIds.addAll(ev.selfEscapedTokenIds);
+                    }
+                    if (selfSeat >= 1 && selfSeat <= 4) {
+                        rec.selfLeaksRaw = escapedCount;
+                        rec.leakedBySeat[selfSeat] = rec.selfLeaksRaw;
+                        if (rec.helpSkipped && !rec.helpSettled) {
+                            rec.escapedBySeat[selfSeat] = Math.max(rec.escapedBySeat[selfSeat], rec.selfLeaksRaw);
+                        }
+                    } else {
+                        // 尚未确认本机席位（如对局中途重连未见 300/354/341）时先暂存，严禁误归给 1P
+                        rec.pendingSelfLeaks = escapedCount;
+                        tryIdentifySelfSeatFromPendingEscapes();
+                    }
                     recordKillOperators(rec, ev);
                     rec.charStatus.putAll(ev.charStatus);
                 } else {
@@ -1239,6 +1364,7 @@ final class BattleCaptureState {
                     int minLeaked = rec.coveredForSeat[s] + rec.escapedBySeat[s];
                     if (minLeaked > rec.leakedBySeat[s]) rec.leakedBySeat[s] = minLeaked;
                 }
+                tryIdentifySelfSeatFromPendingEscapes();
             }
         }
 
@@ -2352,7 +2478,7 @@ final class BattleCaptureState {
 
         int sumLeak = 0, sumAssist = 0, sumEsc = 0;
         List<SeatLeakRow> rows = new ArrayList<>();
-        int effectiveSelf = selfSeat >= 1 && selfSeat <= 4 ? selfSeat : 1;
+        int effectiveSelf = selfSeat >= 1 && selfSeat <= 4 ? selfSeat : 0;
         for (int s = 1; s <= 4; s++) {
             sumLeak += leaked[s];
             sumAssist += assisted[s];
@@ -2437,7 +2563,7 @@ final class BattleCaptureState {
         int hpPct = bossDefeated ? 0 : (effMaxHp > 0 && effectiveBossHp >= 0)
             ? Math.max(0, Math.min(100, Math.round(effectiveBossHp * 100f / effMaxHp))) : -1;
 
-        int effectiveSelf = selfSeat >= 1 && selfSeat <= 4 ? selfSeat : 1;
+        int effectiveSelf = selfSeat >= 1 && selfSeat <= 4 ? selfSeat : 0;
         Collections.sort(rawSeats, (a, b) -> {
             int c = Integer.compare(b[1], a[1]);
             return c != 0 ? c : Integer.compare(a[0], b[0]);
@@ -2476,7 +2602,7 @@ final class BattleCaptureState {
         LeakSnapshot curLeak = buildLeakSnapshot(curR);
         LeakSnapshot cumLeak = buildLeakSnapshot(0);
         boolean activeHasLeaks = curLeak.totalLeaks > 0 || curLeak.totalEscaped > 0 || "assist".equals(phase);
-        int myHp = selfSeat >= 1 && selfSeat <= 4 ? seatHp(selfSeat) : seatHp(1);
+        int myHp = selfSeat >= 1 && selfSeat <= 4 ? seatHp(selfSeat) : -1;
         Map<String, Integer> owned = new HashMap<>();
         Set<String> golden = new HashSet<>();
         for (int ident : pieceIds.getOrDefault(selfSeat, Collections.emptyMap()).values()) {
@@ -2914,7 +3040,15 @@ final class BattleCaptureState {
                     rEnemies.put(new JSONObject().put("id", ec.enemyId).put("name", ec.name).put("count", ec.count));
                 }
                 RoundLeakRecord rec = leaksByRound.get(r);
-                roundsArr.put(new JSONObject()
+                JSONObject rHpCosts = new JSONObject();
+                JSONObject rSkippedCosts = new JSONObject();
+                if (rec != null) {
+                    for (int s = 1; s <= 4; s++) {
+                        if (rec.hpCostBySeat[s] > 0) rHpCosts.put(String.valueOf(s), rec.hpCostBySeat[s]);
+                        if (rec.skippedHpCostBySeat[s] > 0) rSkippedCosts.put(String.valueOf(s), rec.skippedHpCostBySeat[s]);
+                    }
+                }
+                JSONObject roundObj = new JSONObject()
                     .put("self_kills_by_operator", killsByOperator(rec))
                     .put("assist_kills_by_operator", assistKillsByOperator(r, rec))
                     .put("round", r)
@@ -2922,7 +3056,10 @@ final class BattleCaptureState {
                     .put("totalAssisted", rs.totalAssisted)
                     .put("totalEscaped", rs.totalEscaped)
                     .put("seats", rSeats)
-                    .put("enemies", rEnemies));
+                    .put("enemies", rEnemies);
+                if (rHpCosts.length() > 0) roundObj.put("hp_costs", rHpCosts);
+                if (rSkippedCosts.length() > 0) roundObj.put("skipped_hp_costs", rSkippedCosts);
+                roundsArr.put(roundObj);
             }
             obj.put("rounds", roundsArr);
 

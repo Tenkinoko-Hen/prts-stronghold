@@ -3439,4 +3439,16 @@ test('2-player duo and 3-player trio private rooms filter unfilled phantom seats
     mode: 'auto',
   });
   assert.equal(idlePhase.visible, false, 'livePhase=idle must keep PC left companion hidden');
+
+  const allEliminated = buildHudCompanionOverlayData({
+    parsed: {
+      ...duoReport,
+      livePhase: 'self',
+      hp: { 1: 0, 2: 0 },
+      eliminated: { 1: 5, 2: 5 },
+    },
+    mode: 'auto',
+    style: 'minimal',
+  });
+  assert.equal(allEliminated.visible, false, 'all populated seats eliminated (模拟中断) must auto-hide PC left companion');
 });

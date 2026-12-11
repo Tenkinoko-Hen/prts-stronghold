@@ -752,7 +752,7 @@ public class OverlayService extends Service {
         String mode = normalizeLeftCompanionMode(leftMode);
         if ("off".equals(mode) || !hasMultiSeatData) return "off";
         String p = phase == null ? "" : phase.trim().toLowerCase(Locale.ROOT);
-        if ("idle".equals(p) || "end".equals(p) || "lobby".equals(p)) return "off";
+        if ("idle".equals(p) || "end".equals(p) || "settle".equals(p) || "result".equals(p) || "lobby".equals(p)) return "off";
         if (!"auto".equals(mode)) return mode;
         if (bossActive || currentRound >= 14 || "boss".equals(p) || "boss_wait".equals(p)) {
             return "dps";
@@ -760,10 +760,21 @@ public class OverlayService extends Service {
         if ("prep".equals(p) || "special_prep".equals(p) || "loading".equals(p)) {
             return "bonds";
         }
-        if ("self".equals(p) || "battle".equals(p) || "battle_wait".equals(p) || "combat".equals(p) || "assist".equals(p) || "settle".equals(p) || "result".equals(p)) {
+        if ("self".equals(p) || "battle".equals(p) || "battle_wait".equals(p) || "combat".equals(p) || "assist".equals(p)) {
             return "leak";
         }
         return currentRound >= 1 ? "bonds" : "off";
+    }
+
+    static boolean areAllPopulatedSeatsEliminated(List<BattleCaptureState.SeatLeakRow> seats) {
+        if (seats == null || seats.isEmpty()) return false;
+        boolean sawSeat = false;
+        for (BattleCaptureState.SeatLeakRow row : seats) {
+            if (row == null) continue;
+            sawSeat = true;
+            if (!row.eliminated && row.hp != 0) return false;
+        }
+        return sawSeat;
     }
 
     static List<BattleCaptureState.SeatLeakRow> sortCompanionSeatsToMatchNativeHud(
@@ -2305,7 +2316,7 @@ public class OverlayService extends Service {
         List<BattleCaptureState.SeatLeakRow> sortedSeats = sortCompanionSeatsToMatchNativeHud(
             populatedSeats, isKoSinkSortEnabled()
         );
-        if (sortedSeats.isEmpty()) {
+        if (sortedSeats.isEmpty() || areAllPopulatedSeatsEliminated(sortedSeats)) {
             detachLeftCompanion();
             return;
         }

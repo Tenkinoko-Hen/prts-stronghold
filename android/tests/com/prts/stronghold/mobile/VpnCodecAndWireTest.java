@@ -911,6 +911,7 @@ public final class VpnCodecAndWireTest {
         testPrepReminder();
         testStackOwnership();
         testHiddenBossAndFullNickname();
+        testDuoSkippedAssistLastHpCostAndMidMatchSelfSeat();
         testPrepTrace(f306);
         System.out.println("VpnCodecAndWire: " + checks + " checks passed");
     }
@@ -999,11 +1000,15 @@ public final class VpnCodecAndWireTest {
     private static void testPrepReminder() throws Exception {
         BattleCaptureState.resetMatch();
         check(snapshot().isNull("prep_reminders"), "unknown self reminder");
-        byte[] frame = buildPrep306(2, 2, new int[0], new int[0], new int[0][], new int[0], new int[0], new int[0]);
-        frame[13] = 3; frame[17] = 4;
-        java.nio.ByteBuffer tail = java.nio.ByteBuffer.wrap(frame, frame.length-13, 13);
+        // 306 is broadcast for any seat; wrap as authoritative 354 (shop_purchase_result) so selfSeat=2 is confirmed
+        byte[] raw306 = buildPrep306(2, 2, new int[0], new int[0], new int[0][], new int[0], new int[0], new int[0]);
+        raw306[13] = 3; raw306[17] = 4;
+        java.nio.ByteBuffer tail = java.nio.ByteBuffer.wrap(raw306, raw306.length-13, 13);
         tail.put(new byte[]{1,0,0,1,0}).putInt(-2).putInt(123456);
-        BattleCaptureState.accept(singleFrame(1, frame));
+        ByteArrayOutputStream b354 = new ByteArrayOutputStream();
+        b354.write(new byte[] { 0, 0, 0, 0, 0, 0, 1 });
+        b354.write(raw306, 8, raw306.length - 8);
+        BattleCaptureState.accept(singleFrame(1, wrapFrame(354, b354.toByteArray())));
         org.json.JSONObject r = snapshot().getJSONObject("prep_reminders");
         check(r.getInt("seat") == 2 && r.getInt("coin") == 3 && r.getInt("free_refresh_cnt") == 4, "reminder shop offsets");
         org.json.JSONObject skill = r.getJSONObject("skill_status");
@@ -1015,7 +1020,12 @@ public final class VpnCodecAndWireTest {
         BattleCaptureState.resetMatch();
         StrongholdEnemyCatalog.registerCatalogForTest(88, "chess_synthetic", "char_synthetic");
         StrongholdEnemyCatalog.registerOperatorCovenantsForTest(88, "砾", java.util.Collections.emptyList());
-        BattleCaptureState.accept(singleFrame(1, buildPrep306(1,1,new int[0],new int[0],new int[0][],new int[0],new int[0],new int[0])));
+        // Establish authoritative selfSeat=1 via 354 before receiving peer seat-2 306
+        byte[] rawSelf1 = buildPrep306(1,1,new int[0],new int[0],new int[0][],new int[0],new int[0],new int[0]);
+        ByteArrayOutputStream b354Self1 = new ByteArrayOutputStream();
+        b354Self1.write(new byte[] { 0, 0, 0, 0, 0, 0, 1 });
+        b354Self1.write(rawSelf1, 8, rawSelf1.length - 8);
+        BattleCaptureState.accept(singleFrame(1, wrapFrame(354, b354Self1.toByteArray())));
         BattleCaptureState.accept(singleFrame(1, buildPrep306(2,1,new int[]{77},new int[]{88},new int[][]{{}},new int[]{0},new int[0],new int[0])));
         java.nio.ByteBuffer updates = java.nio.ByteBuffer.allocate(14);
         updates.putInt(77).putShort((short)8).putShort((short)1).put((byte)0).put((byte)1).putShort((short)7).putShort((short)10);
@@ -1633,6 +1643,135 @@ public final class VpnCodecAndWireTest {
         BattleCaptureState.BossSnapshot r15Boss = BattleCaptureState.buildBossSnapshot();
         check("enemy_9037_aceel_2".equals(r15Boss.bossEnemyId), "R15 hidden boss enemyId should switch to boss_16");
         check("假想敌：鳝".equals(r15Boss.bossName), "R15 hidden boss name should switch to 假想敌：鳝");
+    }
+
+    private static byte[] buildSceneWithHpCosts(int state, int round, int[][] hpCosts) throws Exception {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(baos);
+        out.writeByte(0);
+        out.writeByte(state);
+        out.writeByte(round);
+        out.writeLong(234567L);
+        // runtime: 2 seats
+        out.writeShort(2);
+        for (int s = 1; s <= 2; s++) {
+            out.writeByte(s);
+            out.writeByte(0); out.writeByte(1); out.writeByte(1);
+            out.writeShort(18);
+            out.writeByte(2); out.writeByte(0); out.writeByte(0); out.writeByte(0);
+            out.writeInt(0);
+        }
+        out.writeShort(0); // spawnPreviews
+        out.writeShort(0); // sp_prep
+        out.writeShort(0); // preparations
+        out.writeShort(0); // boss_rounds
+        out.writeShort(0); // spawn_groups
+        out.writeShort(0); // escaped_enemies (empty: assist skipped!)
+        out.writeShort(0); // boss_hp
+        // last_hp_cost: list(B + h)
+        out.writeShort(hpCosts.length);
+        for (int[] row : hpCosts) {
+            out.writeByte(row[0]);
+            out.writeShort(row[1]);
+        }
+        out.writeShort(0); // boss_records
+        out.writeShort(0); // global_effects
+        return wrapFrame(302, baos.toByteArray());
+    }
+
+    private static byte[] buildSelfFinish311(int round, int[] escapedIds, int[] tokenIds) throws Exception {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        DataOutputStream out = new DataOutputStream(baos);
+        out.writeByte(round);
+        out.writeBoolean(false);
+        out.writeShort(escapedIds.length);
+        for (int id : escapedIds) out.writeInt(id);
+        out.writeShort(tokenIds.length);
+        for (int id : tokenIds) out.writeInt(id);
+        out.writeShort(0); // kills
+        out.writeShort(0); // charStatus
+        return wrapFrame(311, baos.toByteArray());
+    }
+
+    private static void testDuoSkippedAssistLastHpCostAndMidMatchSelfSeat() throws Exception {
+        BattleCaptureState.resetMatch();
+        StrongholdWireDecoder dec = new StrongholdWireDecoder();
+
+        // 1. Mid-match join WITHOUT frame 300: broadcast frame 306 for seat 1 (teammate) MUST NOT steal selfSeat!
+        byte[] f306Seat1 = buildPrep306(1, 4, new int[0], new int[0], new int[0][], new int[0], new int[0], new int[0]);
+        for (StrongholdWireDecoder.Event ev : dec.feed(StrongholdWireDecoder.DIR_DOWN, f306Seat1, 0, f306Seat1.length)) {
+            BattleCaptureState.accept(ev, 1000L);
+        }
+        BattleCaptureState.TelemetrySnapshot snapBeforeId = BattleCaptureState.buildTelemetrySnapshot();
+        check(snapBeforeId.selfSeat == 0, "Frame 306 for teammate seat 1 must not lock selfSeat=1");
+        check(!snapBeforeId.cumulativeLeak.seats.get(0).isSelf, "Seat 1 must not be falsely flagged as isSelf when selfSeat=0");
+
+        // 2. Round 4 self phase -> local player (actually 2P) sends self_finish(11 leaks) BEFORE selfSeat is confirmed
+        byte[] f302Self = buildSceneWithHpCosts(4, 4, new int[0][]);
+        for (StrongholdWireDecoder.Event ev : dec.feed(StrongholdWireDecoder.DIR_DOWN, f302Self, 0, f302Self.length)) {
+            BattleCaptureState.accept(ev, 2000L);
+        }
+        int[] elevenIds = new int[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 };
+        byte[] f311 = buildSelfFinish311(4, elevenIds, new int[0]);
+        for (StrongholdWireDecoder.Event ev : dec.feed(StrongholdWireDecoder.DIR_UP, f311, 0, f311.length)) {
+            BattleCaptureState.accept(ev, 2500L);
+        }
+        BattleCaptureState.LeakSnapshot midSnap = BattleCaptureState.buildLeakSnapshot(4);
+        check(midSnap.seats.get(0).leaked == 0, "Pending self_finish must NOT be dumped onto seat 1 while selfSeat=0");
+
+        // 3. Round 5 prep arrives directly (assist skipped!) carrying last_hp_cost: seat 1 lost 12 HP (capped to 10 est), seat 2 lost 7 HP
+        byte[] f302R5Prep = buildSceneWithHpCosts(3, 5, new int[][] { { 1, 12 }, { 2, 7 } });
+        for (StrongholdWireDecoder.Event ev : dec.feed(StrongholdWireDecoder.DIR_DOWN, f302R5Prep, 0, f302R5Prep.length)) {
+            BattleCaptureState.accept(ev, 3000L);
+        }
+        // Teammate seat 1 must now show leaked=10, escaped=10 (matching PC Math.min(cost, 10))
+        BattleCaptureState.LeakSnapshot r4AfterCost = BattleCaptureState.buildLeakSnapshot(4);
+        check(r4AfterCost.seats.get(0).leaked == 10 && r4AfterCost.seats.get(0).escaped == 10,
+            "Skipped-assist last_hp_cost must attribute teammate seat 1 leak/escape (capped at 10)");
+
+        // 4. Authoritative uplink frame 341 identifies local player as seat 2 -> pending 11 leaks flush to seat 2 (exact 11, not 7)
+        ByteArrayOutputStream b341 = new ByteArrayOutputStream();
+        DataOutputStream d341 = new DataOutputStream(b341);
+        d341.writeInt(10); // seq
+        d341.writeByte(2); // uid = 2P
+        d341.writeShort(0); // actions
+        byte[] f341 = wrapFrame(341, b341.toByteArray());
+        for (StrongholdWireDecoder.Event ev : dec.feed(StrongholdWireDecoder.DIR_UP, f341, 0, f341.length)) {
+            BattleCaptureState.accept(ev, 3500L);
+        }
+        BattleCaptureState.TelemetrySnapshot snapAfterId = BattleCaptureState.buildTelemetrySnapshot();
+        check(snapAfterId.selfSeat == 2, "Uplink frame 341 must identify selfSeat=2");
+        check(!snapAfterId.cumulativeLeak.seats.get(0).isSelf && snapAfterId.cumulativeLeak.seats.get(1).isSelf,
+            "Seat 2 must be flagged isSelf=true while Seat 1 is false");
+        BattleCaptureState.LeakSnapshot r4Final = BattleCaptureState.buildLeakSnapshot(4);
+        check(r4Final.seats.get(0).leaked == 10 && r4Final.seats.get(0).escaped == 10, "Seat 1 retains teammate last_hp_cost leak=10");
+        check(r4Final.seats.get(1).leaked == 11 && r4Final.seats.get(1).escaped == 11, "Seat 2 flushes exact pending self_finish=11");
+
+        // JSON rounds payload must also expose hp_costs and skipped_hp_costs
+        org.json.JSONObject jsonSnap = snapshot();
+        org.json.JSONArray roundsJson = jsonSnap.getJSONArray("rounds");
+        boolean foundCost = false;
+        for (int i = 0; i < roundsJson.length(); i++) {
+            org.json.JSONObject rObj = roundsJson.getJSONObject(i);
+            if (rObj.getInt("round") == 4) {
+                foundCost = rObj.getJSONObject("hp_costs").getInt("1") == 12
+                    && rObj.getJSONObject("skipped_hp_costs").getInt("1") == 12;
+            }
+        }
+        check(foundCost, "Android JSON rounds must include hp_costs and skipped_hp_costs for skipped assist");
+
+        // 5. Also verify frame 354 (shop_purchase_result) identifies selfSeat=2 while frame 306 does not
+        BattleCaptureState.resetMatch();
+        StrongholdWireDecoder dec2 = new StrongholdWireDecoder();
+        byte[] rawPrep2 = buildPrep306(2, 2, new int[0], new int[0], new int[0][], new int[0], new int[0], new int[0]);
+        ByteArrayOutputStream b354 = new ByteArrayOutputStream();
+        b354.write(new byte[] { 0, 0, 0, 0, 0, 0, 1 });
+        b354.write(rawPrep2, 8, rawPrep2.length - 8);
+        byte[] f354 = wrapFrame(354, b354.toByteArray());
+        for (StrongholdWireDecoder.Event ev : dec2.feed(StrongholdWireDecoder.DIR_DOWN, f354, 0, f354.length)) {
+            BattleCaptureState.accept(ev, 4000L);
+        }
+        check(BattleCaptureState.buildTelemetrySnapshot().selfSeat == 2, "Frame 354 shop_purchase_result must identify selfSeat=2");
     }
 
     private static int countActive(List<BattleCaptureState.BondStatus> list) {

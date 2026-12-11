@@ -306,6 +306,9 @@ final class StrongholdWireDecoder {
         final List<SpawnPreview> spawnPreviews = new ArrayList<>();
         final List<EscapedEnemy> escapedEnemies = new ArrayList<>();
         boolean hasEscapedSection = false;
+        final Map<Integer, Integer> lastHpCostBySeat = new HashMap<>();
+        final List<Integer> selfEscapedIds = new ArrayList<>();
+        final List<Integer> selfEscapedTokenIds = new ArrayList<>();
         int selfEscapedCount = -1;
         boolean fromRejoin = false;
         final List<HelpKill> helpKills = new ArrayList<>();
@@ -524,9 +527,11 @@ final class StrongholdWireDecoder {
                 if (round < 1 || round > 15) throw new WireException("self_finish round out of range");
                 ev.round = round;
                 ev.fromRejoin = r.bool();
-                int escapedCnt = r.skipIntsAndCount();
-                int tokenCnt = r.skipIntsAndCount();
-                ev.selfEscapedCount = escapedCnt + tokenCnt;
+                List<Integer> escapedIds = r.readInts();
+                List<Integer> tokenIds = r.readInts();
+                ev.selfEscapedIds.addAll(escapedIds);
+                ev.selfEscapedTokenIds.addAll(tokenIds);
+                ev.selfEscapedCount = escapedIds.size() + tokenIds.size();
                 int killCount = r.count();
                 for (int i = 0; i < killCount; i++) {
                     ev.selfKillAttackers.put(r.i32(), r.i32());
@@ -834,7 +839,15 @@ final class StrongholdWireDecoder {
         }
 
         // last_hp_cost: list(B + h)
-        r.skipFixedList(3);
+        int costCnt = r.count();
+        for (int i = 0; i < costCnt; i++) {
+            int seat = r.u8();
+            int cost = r.i16();
+            if (seat >= 1 && seat <= 4 && cost >= 0) {
+                Integer prev = ev.lastHpCostBySeat.get(seat);
+                ev.lastHpCostBySeat.put(seat, prev == null ? cost : Math.max(prev, cost));
+            }
+        }
 
         // boss_records
         int recOuter = r.count();

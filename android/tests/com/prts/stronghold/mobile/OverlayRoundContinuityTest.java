@@ -55,10 +55,15 @@ public final class OverlayRoundContinuityTest {
         check(!AndroidOverlayGeometry.isWideHudCanvas(904, 2316, 2.75f), "foldable narrow cover portrait stays ball mode");
         check(OverlayService.normalizeCutoutMarginPct(-5) == -1 && OverlayService.normalizeCutoutMarginPct(19) == 12
             && OverlayService.normalizeCutoutMarginPct(0) == 0, "margin preference limits");
-        for (String phase : Arrays.asList("idle", "lobby", "end"))
+        for (String phase : Arrays.asList("idle", "lobby", "end", "settle", "result"))
             check("off".equals(OverlayService.resolveEffectiveLeftCompanionView("dps", phase, 15, true, true)), phase);
         check("leak".equals(OverlayService.resolveEffectiveLeftCompanionView("auto", "battle_wait", 5, true, false)), "battle_wait -> leak");
         check("dps".equals(OverlayService.resolveEffectiveLeftCompanionView("auto", "boss_wait", 13, true, false)), "boss_wait -> dps");
+        BattleCaptureState.SeatLeakRow elim1 = new BattleCaptureState.SeatLeakRow(1, "1P", false, 0, 1, 10, 0, 0, 10, Collections.<BattleCaptureState.BondStatus>emptyList());
+        BattleCaptureState.SeatLeakRow elim2 = new BattleCaptureState.SeatLeakRow(2, "2P", true, 0, 1, 7, 0, 0, 7, Collections.<BattleCaptureState.BondStatus>emptyList());
+        BattleCaptureState.SeatLeakRow alive2 = new BattleCaptureState.SeatLeakRow(2, "2P", true, 7, 1, 7, 0, 0, 7, Collections.<BattleCaptureState.BondStatus>emptyList());
+        check(OverlayService.areAllPopulatedSeatsEliminated(Arrays.asList(elim1, elim2)), "all seats eliminated hides left companion on 模拟中断");
+        check(!OverlayService.areAllPopulatedSeatsEliminated(Arrays.asList(elim1, alive2)), "at least one alive seat keeps left companion visible");
     }
 
     private static void testShopHighlights() {

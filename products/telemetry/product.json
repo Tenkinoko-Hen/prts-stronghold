@@ -71,6 +71,9 @@
     "roundIcon": "@mipmap/ic_launcher_round",
     "apkTemplate": "PRTS卫戍终端[Lite]-v${version}-Android.apk",
     "releaseSubdir": "telemetry-${version}",
+    "builtinMinUiByNative": {
+      "3.2.5": "3.2.5-p1"
+    },
     "signing": {
       "mode": "jks",
       "dir": "PRTSTelemetry\\signing",

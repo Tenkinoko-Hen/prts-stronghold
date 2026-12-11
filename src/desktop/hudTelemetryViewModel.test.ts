@@ -3412,4 +3412,31 @@ test('2-player duo and 3-player trio private rooms filter unfilled phantom seats
     initialViewport: { width: 1920, height: 1080 },
   }));
   assert.match(calOverrideHtml, /data-testid="overlay-left-companions"/, 'calibration preview overrides companionUiVisible auto-hide');
+
+  // 6. Match-end settlement (livePhase='end'/'idle'/'lobby' or latest round phase='end') immediately hides PC left companion
+  const endedByLivePhase = buildHudCompanionOverlayData({
+    parsed: { ...duoReport, livePhase: 'end' },
+    mode: 'auto',
+    style: 'minimal',
+  });
+  assert.equal(endedByLivePhase.visible, false, 'livePhase=end must auto-hide PC left companion on settlement screen');
+  assert.equal(endedByLivePhase.view, 'off');
+
+  const endedByRoundPhase = buildHudCompanionOverlayData({
+    parsed: {
+      ...duoReport,
+      current: 14,
+      livePhase: 'boss',
+      rounds: duoReport.rounds.map((r, i) => (i === duoReport.rounds.length - 1 ? { ...r, number: 14, phase: 'end' } : r)),
+    },
+    mode: 'dps',
+    style: 'minimal',
+  });
+  assert.equal(endedByRoundPhase.visible, false, 'terminal round phase=end must auto-hide PC left companion even in manual dps lock');
+
+  const idlePhase = buildHudCompanionOverlayData({
+    parsed: { ...duoReport, livePhase: 'idle' },
+    mode: 'auto',
+  });
+  assert.equal(idlePhase.visible, false, 'livePhase=idle must keep PC left companion hidden');
 });

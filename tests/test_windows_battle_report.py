@@ -559,6 +559,12 @@ class AnalyzerTests(unittest.TestCase):
         self.event(NEW, phase(1, 'prep', seed=2), 300)
         self.assertNotIn(14, self.analyzer.snapshot()['rounds'])
 
+    def test_round_zero_end_phase_keeps_capture_phase_end(self):
+        self.event(OLD, phase(14, 'boss'), 302)
+        self.event(OLD, phase(0, 'end'), 302)
+        snap = self.analyzer.snapshot()
+        self.assertEqual(snap['capture']['phase'], 'end')
+
     def test_local_result_and_cooperative_result_keep_distinct_counts(self):
         self.event(OLD, phase(2, 'settle', seed=20, escaped=()), 300)
         self.event(OLD, settle(2, 3), 311)

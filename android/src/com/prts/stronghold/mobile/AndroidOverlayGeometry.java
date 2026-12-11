@@ -75,7 +75,7 @@ final class AndroidOverlayGeometry {
         return r >= 48 && (r - g) >= 25 && (r - b) >= 25 && (10 * r) >= (18 * g) && (10 * r) >= (18 * b);
     }
     static boolean isDetailBlueBarPixel(int r, int g, int b) {
-        return b >= 160 && (b - r) >= 75 && g >= 70;
+        return b >= 165 && (b - r) >= 90 && g >= 85 && g <= 230 && r <= 95;
     }
     static final class BoardHudProbeState {
         boolean boardAnchorSeenOnce;
@@ -89,6 +89,14 @@ final class AndroidOverlayGeometry {
         }
 
         boolean update(boolean exitDoorBlockedByHud, float crimsonPct, boolean blueBarDetected) {
+            if (blueBarDetected) {
+                if (!exitDoorBlockedByHud && crimsonPct >= 0.22f) {
+                    boardAnchorSeenOnce = true;
+                }
+                hideStreak++;
+                if (hideStreak >= 2) hidden = true;
+                return hidden;
+            }
             if (!exitDoorBlockedByHud) {
                 if (crimsonPct >= 0.22f) {
                     boardAnchorSeenOnce = true;
@@ -97,7 +105,7 @@ final class AndroidOverlayGeometry {
                     return false;
                 }
                 if (crimsonPct < 0.08f) {
-                    if (boardAnchorSeenOnce || blueBarDetected) {
+                    if (boardAnchorSeenOnce) {
                         hideStreak++;
                         if (hideStreak >= 2) hidden = true;
                     } else {
@@ -108,14 +116,9 @@ final class AndroidOverlayGeometry {
                 }
                 return hidden;
             }
-            if (blueBarDetected) {
-                hideStreak++;
-                if (hideStreak >= 2) hidden = true;
-            } else {
-                hideStreak = 0;
-                hidden = false;
-            }
-            return hidden;
+            hideStreak = 0;
+            hidden = false;
+            return false;
         }
     }
     static int resolveVisualShopSlot(int protocolSlot) {

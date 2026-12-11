@@ -1110,57 +1110,66 @@ public static class PrtsGameViewportWatcher {
     if (bgra == null || stripW <= 0 || stripH <= 0 || fullW < 320 || fullH < 180) return false;
     if (bgra.Length < stripW * stripH * 4) return false;
     int gameW = Math.Max(1, fullW - Math.Max(0, offsetX) * 2);
-    double scale = Math.Min(gameW / 1920.0, fullH / 1080.0);
-    if (scale <= 0.0) return false;
+    double xScale = Math.Min(gameW / 1920.0, fullH / 1080.0);
+    double yScale = fullH / 1080.0;
+    if (xScale <= 0.0 || yScale <= 0.0) return false;
 
-    for (int yRef = 450; yRef <= 545; yRef += 2) {
-      int py = (int)Math.Round(yRef * scale) - stripTopOffset;
+    for (int yRef = 430; yRef <= 735; yRef += 3) {
+      int py = (int)Math.Round(yRef * yScale) - stripTopOffset;
       if (py < 0 || py >= stripH) continue;
       int rowOff = py * stripW * 4;
 
       int rHit = 0;
       int rTot = 0;
-      for (int i = 0; i < 8; i++) {
-        int px = (int)Math.Round(offsetX + (400.0 + 130.0 * (i + 0.5) / 8.0) * scale);
+      for (int i = 0; i < 12; i++) {
+        int px = (int)Math.Round(offsetX + (380.0 + 300.0 * (i + 0.5) / 12.0) * xScale);
         if (px < 0 || px >= stripW) continue;
         int off = rowOff + px * 4;
         int b = bgra[off];
         int g = bgra[off + 1];
         int r = bgra[off + 2];
-        if (b >= 160 && (b - r) >= 75 && g >= 70) rHit++;
+        if (b >= 165 && (b - r) >= 90 && g >= 85 && g <= 230 && r <= 95) rHit++;
         rTot++;
       }
-      if (rTot < 6 || (rHit / (double)rTot) < 0.55) continue;
+      if (rTot < 6 || (rHit / (double)rTot) < 0.45) continue;
 
       int spanHit = 0;
       int spanTot = 0;
-      for (int i = 0; i < 20; i++) {
-        int px = (int)Math.Round(offsetX + (40.0 + 490.0 * (i + 0.5) / 20.0) * scale);
+      int run = 0;
+      int maxRun = 0;
+      for (int i = 0; i < 24; i++) {
+        int px = (int)Math.Round(offsetX + (20.0 + 680.0 * (i + 0.5) / 24.0) * xScale);
         if (px < 0 || px >= stripW) continue;
         int off = rowOff + px * 4;
         int b = bgra[off];
         int g = bgra[off + 1];
         int r = bgra[off + 2];
-        if (b >= 160 && (b - r) >= 75 && g >= 70) spanHit++;
+        if (b >= 165 && (b - r) >= 90 && g >= 85 && g <= 230 && r <= 95) {
+          spanHit++;
+          run++;
+          if (run > maxRun) maxRun = run;
+        } else if (run > 0) {
+          run--;
+        }
         spanTot++;
       }
-      if (spanTot < 12 || (spanHit / (double)spanTot) < 0.45) continue;
+      if (spanTot < 14 || (spanHit / (double)spanTot) < 0.35 || maxRun < 6) continue;
 
       int darkCnt = 0;
       int darkTot = 0;
-      for (int dy = 22; dy <= 52; dy += 10) {
-        int pyD = (int)Math.Round((yRef + dy) * scale) - stripTopOffset;
+      for (int dy = 26; dy <= 58; dy += 16) {
+        int pyD = (int)Math.Round((yRef + dy) * yScale) - stripTopOffset;
         if (pyD < 0 || pyD >= stripH) continue;
         int dRowOff = pyD * stripW * 4;
         for (int ix = 0; ix < 10; ix++) {
-          int pxD = (int)Math.Round(offsetX + (150.0 + 380.0 * (ix + 0.5) / 10.0) * scale);
+          int pxD = (int)Math.Round(offsetX + (60.0 + 600.0 * (ix + 0.5) / 10.0) * xScale);
           if (pxD < 0 || pxD >= stripW) continue;
           int off = dRowOff + pxD * 4;
           int b = bgra[off];
           int g = bgra[off + 1];
           int r = bgra[off + 2];
           double lum = 0.299 * r + 0.587 * g + 0.114 * b;
-          if (lum <= 95.0) darkCnt++;
+          if (lum <= 115.0) darkCnt++;
           darkTot++;
         }
       }
@@ -1179,6 +1188,18 @@ public static class PrtsGameViewportWatcher {
     ref int hideStreak,
     ref bool companionUiVisible
   ) {
+    // 干员详情页的电光蓝血条优先判定：点击场上干员时左上角红退出门仍常驻可见，不能被红门覆盖忽略
+    if (detailBlueBar) {
+      if (!exitRoiBlockedByPrts && crimsonPct >= 0.22) {
+        boardAnchorSeenOnce = true;
+      }
+      hideStreak++;
+      if (hideStreak >= 2) {
+        companionUiVisible = false;
+      }
+      return companionUiVisible;
+    }
+
     if (!exitRoiBlockedByPrts) {
       if (crimsonPct >= 0.22) {
         boardAnchorSeenOnce = true;
@@ -1187,7 +1208,7 @@ public static class PrtsGameViewportWatcher {
         return companionUiVisible;
       }
       if (crimsonPct < 0.08) {
-        if (boardAnchorSeenOnce || detailBlueBar) {
+        if (boardAnchorSeenOnce) {
           hideStreak++;
           if (hideStreak >= 2) {
             companionUiVisible = false;
@@ -1202,16 +1223,9 @@ public static class PrtsGameViewportWatcher {
       return companionUiVisible;
     }
 
-    // Top-left exit door is physically occluded by our own PRTS HUD window: rely on Operator Detail blue-bar probe
-    if (detailBlueBar) {
-      hideStreak++;
-      if (hideStreak >= 2) {
-        companionUiVisible = false;
-      }
-    } else {
-      hideStreak = 0;
-      companionUiVisible = true;
-    }
+    // Top-left exit door is physically occluded by our own PRTS HUD window and no detail blue bar present
+    hideStreak = 0;
+    companionUiVisible = true;
     return companionUiVisible;
   }
 
@@ -1803,22 +1817,21 @@ public static class PrtsGameViewportWatcher {
                   }
                 }
 
-                bool needBlueBarProbe = exitBlocked || (captureOk && crimPct < 0.08 && !boardAnchorSeenOnce);
-                if (needBlueBarProbe) {
-                  int stripTop = Math.Max(0, (int)Math.Round(440.0 * bScale));
-                  int stripBot = Math.Min(height, (int)Math.Round(610.0 * bScale));
-                  int dStripH = stripBot - stripTop;
-                  int dStripW = Math.Min(width, Math.Max(120, (int)Math.Round(insetX + 550.0 * bScale)));
-                  if (dStripW > 0 && dStripH > 16 && dStripW <= MAX_CAPTURE_W && dStripH <= MAX_CAPTURE_H) {
-                    byte[] detailBuf;
-                    if (detailCapture.Capture(cr.Left, cr.Top + stripTop, dStripW, dStripH, out detailBuf)) {
-                      detailBlue = EvaluateOperatorDetailBlueBar(detailBuf, dStripW, dStripH, width, height, stripTop, insetX);
-                      if (!detailBlue && insetX > 0) {
-                        detailBlue = EvaluateOperatorDetailBlueBar(detailBuf, dStripW, dStripH, width, height, stripTop, 0);
-                      }
-                    } else if (exitBlocked) {
-                      captureOk = false;
+                // 每次棋盘轮询均探测干员详情蓝血条（即使左上角红退出门常驻可见也要立即避让）
+                double yScale = height / 1080.0;
+                int stripTop = Math.Max(0, (int)Math.Round(420.0 * yScale));
+                int stripBot = Math.Min(height, (int)Math.Round(805.0 * yScale));
+                int dStripH = stripBot - stripTop;
+                int dStripW = Math.Min(width, Math.Max(160, (int)Math.Round(insetX + 740.0 * bScale)));
+                if (dStripW > 0 && dStripH > 16 && dStripW <= MAX_CAPTURE_W && dStripH <= MAX_CAPTURE_H) {
+                  byte[] detailBuf;
+                  if (detailCapture.Capture(cr.Left, cr.Top + stripTop, dStripW, dStripH, out detailBuf)) {
+                    detailBlue = EvaluateOperatorDetailBlueBar(detailBuf, dStripW, dStripH, width, height, stripTop, insetX);
+                    if (!detailBlue && insetX > 0) {
+                      detailBlue = EvaluateOperatorDetailBlueBar(detailBuf, dStripW, dStripH, width, height, stripTop, 0);
                     }
+                  } else if (exitBlocked) {
+                    captureOk = false;
                   }
                 }
 

@@ -1848,7 +1848,49 @@ public class OverlayService extends Service {
             leftMenuView.addView(row, rLp);
         }
 
-        int menuW = dp(172);
+        // Full 版在下拉菜单底部直出「商店描框」一键开关（零顶栏占宽，备战阶段随时秒开/秒关）
+        if (!isLiteTelemetryMode()) {
+            View divider = new View(this);
+            divider.setBackgroundColor(pal.line);
+            LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(-1, Math.max(1, dp(1)));
+            divLp.topMargin = dp(4);
+            divLp.bottomMargin = dp(4);
+            leftMenuView.addView(divider, divLp);
+
+            final boolean shopOn = shopHighlight;
+            LinearLayout shopRow = new LinearLayout(this);
+            shopRow.setOrientation(LinearLayout.HORIZONTAL);
+            shopRow.setGravity(Gravity.CENTER_VERTICAL);
+            shopRow.setPadding(dp(8), dp(6), dp(8), dp(6));
+            if (shopOn) {
+                shopRow.setBackground(background(withAlpha(pal.sec, 0x24), 5, withAlpha(pal.sec, 0x88)));
+            }
+            TextView shopTitleTv = new TextView(this);
+            shopTitleTv.setText(shopOn ? "● 商店描框：开" : "商店描框：关");
+            shopTitleTv.setTextSize(10.5f);
+            shopTitleTv.setTypeface(prtsSans(true));
+            shopTitleTv.setTextColor(shopOn ? pal.sec : pal.textSec);
+            shopTitleTv.setSingleLine(true);
+            shopRow.addView(shopTitleTv, new LinearLayout.LayoutParams(0, -2, 1f));
+
+            TextView shopDescTv = new TextView(this);
+            shopDescTv.setText(shopOn ? "备战自动框牌" : "点击开启");
+            shopDescTv.setTextSize(9f);
+            shopDescTv.setTypeface(prtsSans(false));
+            shopDescTv.setTextColor(shopOn ? withAlpha(pal.sec, 0xd8) : pal.muted);
+            shopDescTv.setSingleLine(true);
+            LinearLayout.LayoutParams sdLp = new LinearLayout.LayoutParams(-2, -2);
+            sdLp.leftMargin = dp(8);
+            shopRow.addView(shopDescTv, sdLp);
+
+            shopRow.setOnClickListener(v -> {
+                setShopHighlightEnabled(this, !shopHighlight);
+                dismissLeftModeMenu();
+            });
+            leftMenuView.addView(shopRow, new LinearLayout.LayoutParams(-1, -2));
+        }
+
+        int menuW = dp(176);
         leftMenuParams = new WindowManager.LayoutParams(
             menuW,
             WindowManager.LayoutParams.WRAP_CONTENT,

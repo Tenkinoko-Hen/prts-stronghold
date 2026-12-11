@@ -248,6 +248,7 @@ export interface ShopTargetInlineBarProps {
   syncRound?: number | null;
   shortcut?: string;
   safeGpu?: boolean;
+  onRelaunchNormalGpu?: () => void | Promise<unknown>;
   className?: string;
 }
 
@@ -262,8 +263,28 @@ export const ShopTargetInlineBar: React.FC<ShopTargetInlineBarProps> = ({
   compTitle = '',
   syncRound = null,
   safeGpu = false,
+  onRelaunchNormalGpu,
   className = '',
 }) => {
+  const [relaunchingGpu, setRelaunchingGpu] = useState(false);
+  const nativeRelaunchNormalGpu = typeof window !== 'undefined'
+    && typeof window.electronAPI?.relaunchNormalGpu === 'function'
+    ? window.electronAPI.relaunchNormalGpu
+    : undefined;
+  const relaunchHandler = onRelaunchNormalGpu ?? nativeRelaunchNormalGpu;
+  const canRelaunchNormalGpu = Boolean(relaunchHandler);
+  const handleRelaunchNormalGpu = () => {
+    if (!relaunchHandler || relaunchingGpu) return;
+    setRelaunchingGpu(true);
+    try {
+      const res = relaunchHandler();
+      if (res && typeof (res as Promise<unknown>).catch === 'function') {
+        void (res as Promise<unknown>).catch(() => setRelaunchingGpu(false));
+      }
+    } catch {
+      setRelaunchingGpu(false);
+    }
+  };
   const previewMax = variant === 'guide' ? 6 : variant === 'lite' ? 4 : 3;
   const previewTargets = targets.slice(0, previewMax);
   const overflowCount = Math.max(0, targets.length - previewTargets.length);
@@ -298,7 +319,34 @@ export const ShopTargetInlineBar: React.FC<ShopTargetInlineBarProps> = ({
 
       <div className="st-inline-summary">
         {safeGpu ? (
-          <span className="st-inline-placeholder">安全图形模式已停用覆层</span>
+          <div className="st-inline-safe-gpu">
+            <span
+              className="st-inline-placeholder"
+              title={canRelaunchNormalGpu
+                ? '安全图形模式已停用覆层；若此前仅为偶发崩溃，可点右侧按钮恢复标准模式并重启'
+                : '安全图形模式已停用覆层；请升级新版底壳或删除数据目录下 startup-prefs.json 后重启'}
+            >
+              安全图形模式已停用覆层
+            </span>
+            {canRelaunchNormalGpu && (
+              <button
+                type="button"
+                className="st-safe-gpu-recover-btn"
+                disabled={relaunchingGpu}
+                onClick={handleRelaunchNormalGpu}
+                title="清除安全图形模式并重启终端；若本机显卡环境仍异常，终端将自动退回安全模式"
+              >
+                <RotateCcw size={11} aria-hidden="true" />
+                <span>
+                  {relaunchingGpu
+                    ? '重启中…'
+                    : variant === 'drawer' || variant === 'lite'
+                      ? '恢复标准模式'
+                      : '恢复标准模式并重启'}
+                </span>
+              </button>
+            )}
+          </div>
         ) : targets.length === 0 && covenants.length === 0 ? (
           <span
             className="st-inline-placeholder"
@@ -371,6 +419,7 @@ export interface ShopTargetModalProps {
   onUpdatePrefs?: (patch: Partial<ShopOverlayPrefs>) => void | Promise<unknown>;
   onTriggerCalibration?: (durationMs?: number) => void | Promise<unknown>;
   safeGpu?: boolean;
+  onRelaunchNormalGpu?: () => void | Promise<unknown>;
   productMode?: 'full' | 'telemetry';
   initialView?: 'pick' | 'calibrate';
 }
@@ -396,12 +445,33 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
   onUpdatePrefs,
   onTriggerCalibration,
   safeGpu = false,
+  onRelaunchNormalGpu,
   productMode,
   initialView = 'pick',
 }) => {
   const effectiveMode = productMode ?? PRODUCT_BRAND.mode;
   const isFullMode = effectiveMode === 'full';
   const matchKey = matchKeyProp ?? buildDeckMatchKey(report);
+
+  const [relaunchingGpu, setRelaunchingGpu] = useState(false);
+  const nativeRelaunchNormalGpu = typeof window !== 'undefined'
+    && typeof window.electronAPI?.relaunchNormalGpu === 'function'
+    ? window.electronAPI.relaunchNormalGpu
+    : undefined;
+  const relaunchHandler = onRelaunchNormalGpu ?? nativeRelaunchNormalGpu;
+  const canRelaunchNormalGpu = Boolean(relaunchHandler);
+  const handleRelaunchNormalGpu = () => {
+    if (!relaunchHandler || relaunchingGpu) return;
+    setRelaunchingGpu(true);
+    try {
+      const res = relaunchHandler();
+      if (res && typeof (res as Promise<unknown>).catch === 'function') {
+        void (res as Promise<unknown>).catch(() => setRelaunchingGpu(false));
+      }
+    } catch {
+      setRelaunchingGpu(false);
+    }
+  };
 
   const [view, setView] = useState<'pick' | 'calibrate'>(initialView);
   const [userState, setUserState] = useState<ShopTargetUserState>(() => readShopTargetUserState());
@@ -882,6 +952,30 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
             </button>
           </div>
         </header>
+
+        {safeGpu && (
+          <div className="st-safe-gpu-banner" role="status">
+            <div className="st-safe-gpu-banner-copy">
+              <strong>当前处于安全图形模式（硬件加速与透明覆层已停用）</strong>
+              <span>
+                {canRelaunchNormalGpu
+                  ? '若此前仅为偶发显卡驱动或远控/注入组件崩溃，可尝试恢复标准模式；若环境仍异常会自动退回安全模式。'
+                  : '当前底壳不支持一键恢复，请升级新版客户端或删除数据目录下的 startup-prefs.json 后重启恢复。'}
+              </span>
+            </div>
+            {canRelaunchNormalGpu && (
+              <button
+                type="button"
+                className="st-safe-gpu-recover-btn is-modal"
+                disabled={relaunchingGpu}
+                onClick={handleRelaunchNormalGpu}
+              >
+                <RotateCcw size={13} aria-hidden="true" />
+                <span>{relaunchingGpu ? '正在重启…' : '恢复标准模式并重启'}</span>
+              </button>
+            )}
+          </div>
+        )}
 
         {view === 'pick' ? (
           <div className="st-modal-body">

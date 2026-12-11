@@ -908,7 +908,7 @@ class Analyzer:
             "round": conn.model.current_round if conn else 0,
             "phase": (
                 conn.last_phase[1] if conn and conn.last_phase
-                else (conn.provisional_phase[1] if conn and conn.provisional_phase else "")
+                else (conn.provisional_phase[1] if conn and conn.provisional_phase else ("end" if conn and conn.trace_scene_ended else ""))
             ),
             "state": conn.last_state if conn else None,
             "unknown_messages": dict(self.unknown.most_common(40)),

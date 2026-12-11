@@ -8,6 +8,7 @@ const hasMergedTitleBar = process.platform === 'win32'
 contextBridge.exposeInMainWorld('electronAPI', {
   setAlwaysOnTop: (flag) => ipcRenderer.invoke('set-always-on-top', Boolean(flag)),
   relaunchApp: () => ipcRenderer.invoke('app-relaunch'),
+  relaunchNormalGpu: () => ipcRenderer.invoke('relaunch-normal-gpu'),
   plazaNet: {
     request: (payload) => ipcRenderer.invoke('plaza-net-request', payload),
     abort: (requestId) => ipcRenderer.invoke('plaza-net-abort', String(requestId || '')),

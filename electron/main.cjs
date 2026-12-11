@@ -17,6 +17,7 @@ const { computeMumuDrawerBounds, computeMumuHudBounds } = require('./mumu-layout
 const { loadRuntimeProduct, brandingAssetPath } = require('./product-runtime.cjs');
 const {
   applyStartupGpuWorkarounds,
+  buildNormalGpuRelaunchArgs,
   buildSafeGpuRelaunchArgs,
   createStartupLogger,
   readStartupPrefs,
@@ -129,6 +130,22 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     try { app.releaseSingleInstanceLock(); } catch {}
     app.relaunch({
       args: safeGpuMode ? buildSafeGpuRelaunchArgs(process.argv) : process.argv.slice(1),
+    });
+    app.exit(0);
+  };
+  const relaunchNormalGpu = () => {
+    if (writeStartupPrefs(userDataDir, {
+      preferSafeGpu: false,
+      reason: 'manual-normal-gpu',
+      updatedAt: new Date().toISOString(),
+    })) {
+      startupPrefs.preferSafeGpu = false;
+    }
+    logStartup('manual-normal-gpu-relaunch');
+    isQuitting = true;
+    try { app.releaseSingleInstanceLock(); } catch {}
+    app.relaunch({
+      args: buildNormalGpuRelaunchArgs(process.argv),
     });
     app.exit(0);
   };
@@ -563,6 +580,11 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
   ipcMain.handle('app-relaunch', (event) => {
     if (!isTrustedMainSender(event)) return;
     return relaunchApp();
+  });
+  ipcMain.handle('relaunch-normal-gpu', (event) => {
+    if (!isTrustedMainSender(event)) return false;
+    relaunchNormalGpu();
+    return true;
   });
   ipcMain.handle('set-always-on-top', (event, flag) => {
     if (!isTrustedMainSender(event) || typeof flag !== 'boolean') return false;

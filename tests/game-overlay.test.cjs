@@ -2100,11 +2100,17 @@ test('companionUiVisible auto-hides left companion strip when operator detail dr
     f.overlay.syncCompanions({ visible: false, view: 'off', rows: [] });
     assert.equal(f.shopConfigWrites.at(-1).checkCompanionUi, false);
 
-    // Ensure watcher C# script includes board-HUD & detail-panel evaluators
+    // Ensure watcher C# script includes board-HUD & detail-panel evaluators with red-door-visible priority & yRef=430..735 scan
     assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /MeasureCrimsonExitDoorPct/);
     assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /EvaluateOperatorDetailBlueBar/);
     assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /EvaluateBoardHudState/);
     assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /IsRoiCoveredByOwnPrtsWindow/);
+    assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /for \(int yRef = 430; yRef <= 735; yRef \+= 3\)/);
+    assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /if \(detailBlueBar\)/);
+    assert.ok(
+      PS_VIEWPORT_WATCHER_SCRIPT.indexOf('if (detailBlueBar)') < PS_VIEWPORT_WATCHER_SCRIPT.indexOf('if (!exitRoiBlockedByPrts)'),
+      'detailBlueBar must take priority over red exit door check when clicking an operator on board',
+    );
   } finally {
     f.cleanup();
   }

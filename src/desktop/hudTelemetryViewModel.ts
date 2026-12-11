@@ -1230,9 +1230,21 @@ export function buildHudCompanionOverlayData({
 }): HudCompanionOverlayPayload {
   const roundNo = parsed?.current || parsed?.rounds.at(-1)?.number || 1;
   const activeSeats = parsed ? resolvePopulatedMultiSeats(parsed) : [];
+  const currentRoundRow = parsed?.rounds.find(r => r.number === roundNo);
+  const latestRoundRow = parsed?.rounds.at(-1);
+  const livePhase = (parsed?.livePhase ?? '').toLowerCase();
+  const currentRoundPhase = (currentRoundRow?.phase ?? '').toLowerCase();
+  const latestRoundPhase = (latestRoundRow?.phase ?? '').toLowerCase();
+  const isTerminalOrIdlePhase =
+    livePhase === 'end'
+    || livePhase === 'idle'
+    || livePhase === 'lobby'
+    || currentRoundPhase === 'end'
+    || latestRoundPhase === 'end';
   if (
     !parsed
     || mode === 'off'
+    || isTerminalOrIdlePhase
     || isSoloMode(parsed.mode)
     || parsed.deckPool?.isSingle === true
     || activeSeats.length < 2
@@ -1252,11 +1264,9 @@ export function buildHudCompanionOverlayData({
   const selfSeat = parsed.self ?? null;
   const bossRounds = reportBossRounds(parsed);
   const bossRoundNo = defaultBossRound(parsed);
-  const currentRoundRow = parsed.rounds.find(r => r.number === roundNo);
   const bossRound = parsed.rounds.find(r => r.number === bossRoundNo)
     ?? (currentRoundRow?.phase === 'boss' ? currentRoundRow : undefined);
 
-  const livePhase = (parsed.livePhase ?? '').toLowerCase();
   const hasCurrentBossDamage = hasBossDamage(currentRoundRow)
     || (Boolean(bossRound) && bossRound!.number === roundNo && hasBossDamage(bossRound));
   const isBossPhase =

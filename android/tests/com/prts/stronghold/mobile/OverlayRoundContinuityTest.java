@@ -385,6 +385,16 @@ public final class OverlayRoundContinuityTest {
         check(blockedProbe.update(true, 0f, true), "Left-docked ribbon auto-hides on 2nd blue-bar tick");
         check(!blockedProbe.update(true, 0f, false), "Left-docked ribbon restores when blue bar disappears");
 
+        // Operator detail blue bar MUST take priority even when top-left crimson exit door stays visible (real PC/Android layout)
+        AndroidOverlayGeometry.BoardHudProbeState detailWithDoorProbe = new AndroidOverlayGeometry.BoardHudProbeState();
+        check(!detailWithDoorProbe.update(false, 0.72f, false), "Normal board with red exit door keeps left companion visible");
+        check(!detailWithDoorProbe.update(false, 0.70f, true), "First blue-bar tick with red door still visible debounces");
+        check(detailWithDoorProbe.update(false, 0.70f, true), "Second blue-bar tick with red door still visible hides left companion");
+        check(!detailWithDoorProbe.update(false, 0.72f, false), "Closing operator detail restores left companion in 1 tick");
+
+        check(AndroidOverlayGeometry.isDetailBlueBarPixel(0, 159, 255), "Real operator detail electric cyan-blue HP bar matches");
+        check(!AndroidOverlayGeometry.isDetailBlueBarPixel(15, 23, 42), "Dark slate UI background does not match detail blue bar");
+
         check(OverlayService.shouldHideLeftCompanionForDetail(true, false), "Auto-hide suppresses left companion");
         check(OverlayService.shouldHideLeftCompanionForDetail(false, true), "Quick-hide toggle suppresses left companion");
         check(!OverlayService.shouldHideLeftCompanionForDetail(false, false), "Both false keeps left companion visible");

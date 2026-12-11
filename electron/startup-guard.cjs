@@ -106,6 +106,19 @@ function buildSafeGpuRelaunchArgs(argv = process.argv) {
   return merged;
 }
 
+const SAFE_GPU_FLAG_SET = new Set(SAFE_GPU_RELAUNCH_FLAGS);
+
+function buildNormalGpuRelaunchArgs(argv = process.argv) {
+  const baseArgs = Array.isArray(argv)
+    ? argv.slice(1).filter((arg) => typeof arg === 'string' && !SAFE_GPU_FLAG_SET.has(arg))
+    : [];
+  const merged = [...baseArgs];
+  if (!merged.includes('--prts-normal-gpu')) {
+    merged.push('--prts-normal-gpu');
+  }
+  return merged;
+}
+
 function shouldRelaunchForChildProcessGone(
   details,
   { mainWindowShown = false, safeGpuMode = false, hasRelaunched = false, isQuitting = false } = {},
@@ -292,6 +305,7 @@ module.exports = {
   isSafeGpuMode,
   applyStartupGpuWorkarounds,
   buildSafeGpuRelaunchArgs,
+  buildNormalGpuRelaunchArgs,
   shouldRelaunchForChildProcessGone,
   shouldRelaunchForRenderProcessGone,
   formatErrorForLog,

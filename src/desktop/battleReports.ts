@@ -508,6 +508,8 @@ declare global {
   interface Window {
     electronAPI?: {
       setAlwaysOnTop(flag: boolean): Promise<boolean>;
+      relaunchApp?(): Promise<unknown>;
+      relaunchNormalGpu?(): Promise<boolean>;
       plazaNet?: PlazaNetBridge;
       hotUpdate?: HotUpdateBridge;
       windowLayout?: WindowLayoutBridge;

@@ -2575,3 +2575,74 @@ test('showSubtagProb defaults to true, formats 余N/M · X.X% vs 余N/M when off
     assert.match(calOffHtml, /<input type="checkbox" disabled=""\s*\/><span>副标显示单刷概率/);
   });
 });
+
+test('safeGpu recovery UI renders relaunch button when handler/bridge is available and degrades gracefully on legacy shells', () => {
+  // 1. Legacy shell (no bridge, no handler) -> keeps placeholder, no recovery button, shows startup-prefs.json hint in modal
+  const legacyInlineHtml = renderToStaticMarkup(
+    createElement(ShopTargetInlineBar, {
+      variant: 'picker',
+      enabled: true,
+      onToggleEnabled: () => {},
+      onOpenModal: () => {},
+      targets: [],
+      covenants: [],
+      safeGpu: true,
+    }),
+  );
+  assert.match(legacyInlineHtml, /安全图形模式已停用覆层/);
+  assert.doesNotMatch(legacyInlineHtml, /st-safe-gpu-recover-btn/);
+
+  const legacyModalHtml = renderToStaticMarkup(
+    createElement(ShopTargetModal, {
+      open: true,
+      onClose: () => {},
+      safeGpu: true,
+    }),
+  );
+  assert.match(legacyModalHtml, /st-safe-gpu-banner/);
+  assert.match(legacyModalHtml, /startup-prefs\.json/);
+  assert.doesNotMatch(legacyModalHtml, /st-safe-gpu-recover-btn/);
+
+  // 2. New shell (handler or electronAPI.relaunchNormalGpu present) -> shows one-click recovery button in inline bar & modal
+  const activeInlineHtml = renderToStaticMarkup(
+    createElement(ShopTargetInlineBar, {
+      variant: 'picker',
+      enabled: true,
+      onToggleEnabled: () => {},
+      onOpenModal: () => {},
+      targets: [],
+      covenants: [],
+      safeGpu: true,
+      onRelaunchNormalGpu: () => {},
+    }),
+  );
+  assert.match(activeInlineHtml, /st-safe-gpu-recover-btn/);
+  assert.match(activeInlineHtml, /恢复标准模式并重启/);
+
+  const drawerInlineHtml = renderToStaticMarkup(
+    createElement(ShopTargetInlineBar, {
+      variant: 'drawer',
+      enabled: true,
+      onToggleEnabled: () => {},
+      onOpenModal: () => {},
+      targets: [],
+      covenants: [],
+      safeGpu: true,
+      onRelaunchNormalGpu: () => {},
+    }),
+  );
+  assert.match(drawerInlineHtml, /st-safe-gpu-recover-btn/);
+  assert.match(drawerInlineHtml, />恢复标准模式</);
+
+  const activeModalHtml = renderToStaticMarkup(
+    createElement(ShopTargetModal, {
+      open: true,
+      onClose: () => {},
+      safeGpu: true,
+      onRelaunchNormalGpu: () => {},
+    }),
+  );
+  assert.match(activeModalHtml, /st-safe-gpu-banner/);
+  assert.match(activeModalHtml, /st-safe-gpu-recover-btn is-modal/);
+  assert.match(activeModalHtml, /恢复标准模式并重启/);
+});

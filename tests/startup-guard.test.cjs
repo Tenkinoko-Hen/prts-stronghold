@@ -13,6 +13,7 @@ const {
   isSafeGpuMode,
   applyStartupGpuWorkarounds,
   buildSafeGpuRelaunchArgs,
+  buildNormalGpuRelaunchArgs,
   shouldRelaunchForChildProcessGone,
   shouldRelaunchForRenderProcessGone,
   appendStartupLog,
@@ -71,6 +72,41 @@ test('buildSafeGpuRelaunchArgs preserves existing args without duplicating safe 
   for (const flag of SAFE_GPU_RELAUNCH_FLAGS) {
     assert.ok(buildSafeGpuRelaunchArgs(['app.exe']).includes(flag));
   }
+});
+
+test('buildNormalGpuRelaunchArgs strips all safe GPU flags, appends --prts-normal-gpu once, and round-trips safely with safe fallback', () => {
+  assert.deepEqual(
+    buildNormalGpuRelaunchArgs([
+      'C:\\app.exe',
+      '--foo',
+      '--prts-safe-gpu',
+      '--disable-gpu',
+      '--disable-gpu-sandbox',
+      '--no-sandbox',
+    ]),
+    ['--foo', '--prts-normal-gpu'],
+  );
+  // Idempotent when --prts-normal-gpu is already present
+  assert.deepEqual(
+    buildNormalGpuRelaunchArgs(['app.exe', '--prts-normal-gpu', '--prts-safe-gpu']),
+    ['--prts-normal-gpu'],
+  );
+  // If normal-gpu relaunch crashes again, buildSafeGpuRelaunchArgs strips --prts-normal-gpu cleanly (zero boot loop)
+  const normalArgs = buildNormalGpuRelaunchArgs(['app.exe', '--prts-safe-gpu', '--disable-gpu']);
+  assert.equal(isSafeGpuMode({ argv: ['app.exe', ...normalArgs], startupPrefs: { preferSafeGpu: true } }), false);
+  const fallbackArgs = buildSafeGpuRelaunchArgs(['app.exe', ...normalArgs]);
+  assert.ok(!fallbackArgs.includes('--prts-normal-gpu'));
+  assert.ok(fallbackArgs.includes('--prts-safe-gpu'));
+  assert.equal(isSafeGpuMode({ argv: ['app.exe', ...fallbackArgs], startupPrefs: { preferSafeGpu: false } }), true);
+
+  // Main + preload wire trusted relaunch-normal-gpu IPC
+  const root = path.resolve(__dirname, '..');
+  const mainSource = fs.readFileSync(path.join(root, 'electron', 'main.cjs'), 'utf8');
+  const preloadSource = fs.readFileSync(path.join(root, 'electron', 'preload.cjs'), 'utf8');
+  assert.ok(mainSource.includes("ipcMain.handle('relaunch-normal-gpu'"));
+  assert.ok(mainSource.includes('buildNormalGpuRelaunchArgs'));
+  assert.ok(mainSource.includes("logStartup('manual-normal-gpu-relaunch')"));
+  assert.ok(preloadSource.includes("relaunchNormalGpu: () => ipcRenderer.invoke('relaunch-normal-gpu')"));
 });
 
 test('shouldRelaunchForChildProcessGone allows single GPU recovery relaunch and prevents loops', () => {

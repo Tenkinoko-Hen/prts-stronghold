@@ -206,8 +206,8 @@ public class MainActivity extends Activity {
         statusCard.addView(permissionBadge);
         TextView gestureGuide = label(
             isLite
-                ? "悬浮球手势：单击弹出实时 Logs 战报抽屉 · 长按切顶部纯战报 HUD（4人漏兜 + 下波出怪 + Boss DPS）\n不抢游戏焦点：异常或切网 5ms 自动切回游戏直连，零断线风险"
-                : "悬浮助手：顶边战术条自动同步回合与阵容 · 左侧 4 席伴生条 + 底部商店自动描框 · 点击右侧滑条或顶栏按钮展开抽屉\n不抢游戏焦点：展开抽屉时窗外点击直达游戏，退出游戏或切回本应用自动隐藏悬浮框",
+                ? "悬浮战报仪：进游默认显示顶栏，点顶栏「收球」可缩为迷你悬浮球；单击悬浮球展开顶栏，点顶栏展开战报抽屉\n不抢游戏焦点：异常或切网 5ms 自动切回游戏直连，切回本应用自动隐藏悬浮框"
+                : "悬浮助手：进游默认显示顶栏与左侧 4 席伴生条，点顶栏「收球」可缩为迷你悬浮球；单击悬浮球展开顶栏，点顶栏展开抽屉\n不抢游戏焦点：展开抽屉时窗外点击直达游戏，切回本应用自动隐藏悬浮框",
             12.5f, 0xffb2b9e4, false
         );
         gestureGuide.setLineSpacing(dp(3), 1f);
@@ -328,13 +328,42 @@ public class MainActivity extends Activity {
         catch (RuntimeException error) { Toast.makeText(this, "请在系统设置中为" + getString(R.string.app_name) + "开启悬浮窗权限", Toast.LENGTH_LONG).show(); }
     }
 
+    private static final String[] ARKNIGHTS_PACKAGES = {
+        "com.hypergryph.arknights",
+        "com.hypergryph.arknights.bilibili",
+        "com.YoStarEN.Arknights",
+        "com.YoStarJP.Arknights",
+        "com.YoStarKR.Arknights",
+        "tw.txwy.and.arknights"
+    };
+
+    private boolean launchArknightsIfInstalled() {
+        PackageManager pm = getPackageManager();
+        if (pm == null) return false;
+        for (String pkg : ARKNIGHTS_PACKAGES) {
+            try {
+                Intent launch = pm.getLaunchIntentForPackage(pkg);
+                if (launch != null) {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(launch);
+                    return true;
+                }
+            } catch (RuntimeException ignored) {}
+        }
+        return false;
+    }
+
     private void startOverlay() {
         if (!Settings.canDrawOverlays(this)) { openOverlaySettings(); return; }
+        boolean hadGuide = guide != null;
         if (guide != null) { guide.destroy(); guide = null; }
         try {
             startForegroundService(new Intent(this, OverlayService.class));
-            showHome();
-            moveTaskToBack(true);
+            if (hadGuide) showHome();
+            if (!launchArknightsIfInstalled()) {
+                moveTaskToBack(true);
+                Toast.makeText(this, "悬浮助手已开启，请切换至明日方舟", Toast.LENGTH_SHORT).show();
+            }
         } catch (RuntimeException error) { Toast.makeText(this, "无法开启悬浮助手，请检查系统后台运行权限", Toast.LENGTH_LONG).show(); }
     }
 

@@ -1652,7 +1652,7 @@ export default function MobileApp(props: MobileAppProps) {
               title="主题、字号、丝带停靠与更多设置"
               onClick={() => setSysMenuOpen(true)}
             >
-              <SlidersHorizontal size={12} />
+              <SlidersHorizontal size={14} strokeWidth={2.1} />
             </button>
             {canCollapseDrawer && (
               <button
@@ -2677,12 +2677,12 @@ export default function MobileApp(props: MobileAppProps) {
                     </button>
                   </div>
                   <div className="m-ov-comp-ctrl-group">
-                    <span>呼出方式</span>
+                    <span>折叠形态</span>
                     <button type="button" aria-pressed={!hudPrefs.legacyBall} onClick={() => { if (hudPrefs.legacyBall) handleToggleLegacyBall(); }}>
-                      右缘贴边滑条
+                      顶栏丝带
                     </button>
                     <button type="button" aria-pressed={hudPrefs.legacyBall} onClick={() => { if (!hudPrefs.legacyBall) handleToggleLegacyBall(); }}>
-                      经典悬浮球
+                      缩为悬浮球
                     </button>
                   </div>
                 </div>

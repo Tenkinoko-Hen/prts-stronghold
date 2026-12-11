@@ -85,7 +85,13 @@ final class BattleCaptureState {
         final int covered;   // 本人漏怪中被队友兜住数
         final int escaped;   // 本人漏怪中最终未兜住逃跑数
         final List<BondStatus> bonds;
+        final String strategist; // 策略家短名（去技能后缀，对齐 PC 伴生条）
+        final int deployedCount;
+        final int goldenCount;
         SeatLeakRow(int seat, String name, boolean isSelf, int hp, int shopLevel, int leaked, int assisted, int covered, int escaped, List<BondStatus> bonds) {
+            this(seat, name, isSelf, hp, shopLevel, leaked, assisted, covered, escaped, bonds, "", 0, 0);
+        }
+        SeatLeakRow(int seat, String name, boolean isSelf, int hp, int shopLevel, int leaked, int assisted, int covered, int escaped, List<BondStatus> bonds, String strategist, int deployedCount, int goldenCount) {
             this.seat = seat;
             this.name = name;
             this.isSelf = isSelf;
@@ -99,6 +105,9 @@ final class BattleCaptureState {
             this.covered = covered;
             this.escaped = escaped;
             this.bonds = bonds != null ? bonds : Collections.<BondStatus>emptyList();
+            this.strategist = strategist != null ? strategist : "";
+            this.deployedCount = Math.max(0, deployedCount);
+            this.goldenCount = Math.max(0, goldenCount);
         }
     }
 
@@ -2345,7 +2354,9 @@ final class BattleCaptureState {
             sumLeak += leaked[s];
             sumAssist += assisted[s];
             sumEsc += escaped[s];
-            rows.add(new SeatLeakRow(s, seatLabel(s), s == effectiveSelf, seatHp(s), seatShopLevel(s), leaked[s], assisted[s], covered[s], escaped[s], getSeatBonds(s)));
+            String stratShort = shortStrategistName(resolveStrategistName(skillIdBySeat.getOrDefault(s, "")));
+            int[] unitCounts = countSeatBoardUnits(s);
+            rows.add(new SeatLeakRow(s, seatLabel(s), s == effectiveSelf, seatHp(s), seatShopLevel(s), leaked[s], assisted[s], covered[s], escaped[s], getSeatBonds(s), stratShort, unitCounts[0], unitCounts[1]));
         }
         List<EnemyCount> enemies = new ArrayList<>();
         for (Map.Entry<String, Integer> e : enemyCounts.entrySet()) {
@@ -2353,6 +2364,44 @@ final class BattleCaptureState {
         }
         Collections.sort(enemies, (a, b) -> Integer.compare(b.count, a.count));
         return new LeakSnapshot(targetRound, sumLeak, sumAssist, sumEsc, rows, enemies);
+    }
+
+    static String shortStrategistName(String raw) {
+        if (raw == null) return "";
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) return "";
+        if ("盟约·辅助干员".equals(trimmed)) return "Pith";
+        String unquoted = trimmed.replaceAll("^[“”\"'「」『』]+", "");
+        if (unquoted.startsWith("伊奥莱塔·罗素") || unquoted.startsWith("伊奥莱塔・罗素")) {
+            return "伊奥莱塔·罗素";
+        }
+        int dot = -1;
+        for (int i = 0; i < unquoted.length(); i++) {
+            char c = unquoted.charAt(i);
+            if (c == '·' || c == '・') { dot = i; break; }
+        }
+        String head = dot > 0 ? unquoted.substring(0, dot) : unquoted;
+        String base = head.replaceAll("[“”\"'「」『』]+$", "").trim();
+        if (base.isEmpty()) base = trimmed.replaceAll("[“”\"'「」『』]+", "").trim();
+        if ("mechanist".equalsIgnoreCase(base)) return "Mech";
+        if ("stormeye".equalsIgnoreCase(base)) return "Storm";
+        return base;
+    }
+
+    private static int[] countSeatBoardUnits(int seat) {
+        Map<Integer, Integer> seatPieces = pieceIds.get(seat);
+        if (seatPieces == null || seatPieces.isEmpty()) return new int[] { 0, 0 };
+        Map<Integer, Integer> board = positions.getOrDefault(seat, Collections.<Integer, Integer>emptyMap());
+        boolean hasPacked = StrongholdWireDecoder.hasPackedBoardPositions(board);
+        int deployed = 0, golden = 0;
+        for (Map.Entry<Integer, Integer> piece : seatPieces.entrySet()) {
+            Integer posObj = board.get(piece.getKey());
+            if (!StrongholdWireDecoder.isDeployedPosition(posObj, hasPacked)) continue;
+            deployed++;
+            String[] meta = resolvePieceMeta(seat, piece.getValue());
+            if ("1".equals(meta[4])) golden++;
+        }
+        return new int[] { deployed, golden };
     }
 
     static synchronized BossSnapshot buildBossSnapshot() {

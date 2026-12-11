@@ -273,6 +273,53 @@ public final class OverlayRoundContinuityTest {
         check("196.4万".equals(OverlayService.formatCompanionDamageCn(1964000)), "fmt wan");
         check("1.25亿".equals(OverlayService.formatCompanionDamageCn(125000000)), "fmt yi");
 
+        // ===== 悬浮球 <-> 顶栏折叠状态机（横屏默认顶栏，点收球缩球，竖屏默认悬浮球）=====
+        check(!OverlayService.isBallCollapsedState(true, false, true, false), "landscape defaults to ribbon");
+        check(OverlayService.isBallCollapsedState(true, true, false, false), "landscape minimized shows ball");
+        check(!OverlayService.isBallCollapsedState(true, true, true, true), "expanded drawer never stays in ball mode");
+        check(OverlayService.isBallCollapsedState(false, false, true, false), "portrait defaults to mini ball");
+        check(!OverlayService.isBallCollapsedState(false, false, false, false), "portrait tap ball expands ribbon");
+
+        // ===== 未开局不伪造 R01 =====
+        BattleCaptureState.TelemetrySnapshot idleSnap = new BattleCaptureState.TelemetrySnapshot(
+            true, 0, "idle", 1, -1, -1, 0,
+            Collections.<BattleCaptureState.EnemyCount>emptyList(),
+            Collections.<BattleCaptureState.RoundWave>emptyList(),
+            Collections.<BattleCaptureState.RoundWave>emptyList(),
+            false, soloLeak, soloLeak, emptyBoss, Collections.<BattleCaptureState.EventLogEntry>emptyList());
+        check(OverlayService.resolveActiveMatchRound(idleSnap, 0) == 0, "idle round=0 resolves to 0 (待开局)");
+        check(OverlayService.resolveActiveMatchRound(coopSnap, 0) == 8, "live match round resolves to 8");
+        check(OverlayService.resolveActiveMatchRound(null, 5) == 5, "pending manual round resolves to 5");
+
+        // ===== 左框防冲突：已就绪/有备战态/有上阵人绝不追加「选牌中」=====
+        check(!OverlayService.shouldShowPickingPlaceholder(false, 0, true, true, 0), "ready seat never shows picking placeholder");
+        check(!OverlayService.shouldShowPickingPlaceholder(false, 0, true, false, 0), "prep-ready badge already shown -> no duplicate picking text");
+        check(!OverlayService.shouldShowPickingPlaceholder(false, 0, false, false, 2), "deployed units > 0 -> no picking text");
+        check(!OverlayService.shouldShowPickingPlaceholder(false, 1, false, false, 0), "bond already shown -> no picking text");
+        check(!OverlayService.shouldShowPickingPlaceholder(true, 0, false, false, 0), "KO seat -> no picking text");
+        check(OverlayService.shouldShowPickingPlaceholder(false, 0, false, false, 0), "non-prep empty seat allows fallback");
+
+        // ===== 意向盟约计数严格走 opCount 且钳制 < threshold（杜绝 坚守2/2 与 0 人残余层数）=====
+        BattleCaptureState.BondStatus steadStackBug = new BattleCaptureState.BondStatus("steadShip", "坚守", 2, 1, 2, 0, 2, 2, false);
+        check(OverlayService.resolveIntentBondCount(steadStackBug) == 1, "inactive 1-op 2-stack bond shows 1/2, not 2/2");
+        BattleCaptureState.BondStatus zeroOpLeftover = new BattleCaptureState.BondStatus("indomShip", "不屈", 4, 0, 4, 0, 4, 2, false);
+        check(OverlayService.resolveIntentBondCount(zeroOpLeftover) == 0, "0-op leftover stacks suppressed");
+        BattleCaptureState.BondStatus activeYan = new BattleCaptureState.BondStatus("yanShip", "炎", 9, 3, 9, 0, 9, 3, true);
+        check(OverlayService.resolveIntentBondCount(activeYan) == 0, "active bond skipped from intent");
+        BattleCaptureState.BondStatus arcaneOne = new BattleCaptureState.BondStatus("arcaneShip", "奥术", 1, 1, 0, 0, 0, 2, false);
+        check(OverlayService.resolveIntentBondCount(arcaneOne) == 1, "arcane 1/2 intent kept");
+
+        // ===== 策略家短名与 SeatLeakRow 扩展字段对齐 PC =====
+        check("鸭爵".equals(BattleCaptureState.shortStrategistName("鸭爵·“神秘顾客”")), "short strategist duck");
+        check("大嘴莫布".equals(BattleCaptureState.shortStrategistName("大嘴莫布·全场聚焦")), "short strategist mob");
+        check("Pith".equals(BattleCaptureState.shortStrategistName("盟约·辅助干员")), "short strategist pith");
+        check("伊奥莱塔·罗素".equals(BattleCaptureState.shortStrategistName("伊奥莱塔·罗素")), "keep full Ioletta");
+        check("Mech".equals(BattleCaptureState.shortStrategistName("Mechanist·机械师")), "short mechanist");
+        BattleCaptureState.SeatLeakRow richSeat = new BattleCaptureState.SeatLeakRow(
+            2, "队友B", false, 24, 2, 0, 1, 0, 0, yanAndSwift, "鸭爵", 3, 1);
+        check("鸭爵".equals(richSeat.strategist) && richSeat.deployedCount == 3 && richSeat.goldenCount == 1,
+            "SeatLeakRow carries strategist and unit counts");
+
         System.out.println("OverlayRoundContinuity: " + checks + " checks passed");
     }
 }

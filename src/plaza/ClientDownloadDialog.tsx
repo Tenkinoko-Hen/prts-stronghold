@@ -213,10 +213,10 @@ export function ClientDownloadDialog({
         <div className="wp-dl-notice" role="note">
           <div className="wp-dl-notice-head">
             <Info size={16} />
-            <strong>v3.0.1 底层重构与 v3.0.0 停止后续热更说明</strong>
+            <strong>v3.2.5 全四端正式版发布与升级须知</strong>
           </div>
           <p>
-            当前 <code>v3.0.0</code> 已收到的补丁为其<strong>最后一版热更新</strong>，后续所有热更与新功能将<strong>仅向 v3.0.1 及以上版本推送</strong>；同时 <strong>PC 端 HUD 自适应缩高零遮挡穿透、26/26 盟约 OCR 与 USB 隧道，以及安卓 VPN 防卡死防断连大退、平板无线副屏主机与悬浮窗首点弹键盘</strong>均须安装 <strong>v3.0.1</strong> 方可生效（覆盖安装保留全部数据，亦可从 <a href={GITHUB_RELEASE_URL} target="_blank" rel="noopener noreferrer" style={{ textDecoration: 'underline' }}>GitHub Releases</a> 直下）。
+            <code>v3.0.1</code> 已停止后续热更新，请升级至最新 <strong><code>v3.2.5</code></strong> 以享受 <strong>Mirror酱原生加速更新、安卓双端自定义商店描框、首页权限体检、PC/安卓干员详情与局末自动避让、双/三排左框自适应及 PC 无沙盒两级自愈</strong>。<strong>Windows 用户</strong>直接覆盖安装保留全部数据；<strong>安卓 <code>v3.0.1</code> 老用户</strong>因更换正式签名证书，请先在应用内导出/保存重要战报，<strong>卸载旧版后再安装 <code>v3.2.5</code></strong>（亦可从 <a href={GITHUB_RELEASE_URL} target="_blank" rel="noopener noreferrer" style={{ textDecoration: 'underline' }}>GitHub Releases</a> 直下）。
           </p>
         </div>
 

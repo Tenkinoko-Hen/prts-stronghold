@@ -34,7 +34,13 @@ export async function load(url, context, nextLoad) {
 register(`data:text/javascript;base64,${Buffer.from(assetHook, 'utf8').toString('base64')}`, import.meta.url);
 
 const { MobileHotUpdateControl } = await import('../mobile/MobileHotUpdateControl');
-const { ClientDownloadDialog } = await import('../plaza/ClientDownloadDialog');
+const {
+  ClientDownloadDialog,
+  DownloadChannelGrid,
+  GITHUB_RELEASE_URL,
+  OFFICIAL_QQ_GROUP,
+  QUARK_DOWNLOAD_URL,
+} = await import('../plaza/ClientDownloadDialog');
 const { default: MobileApp } = await import('../mobile/MobileApp');
 const { default: TelemetryMobileApp } = await import('../mobile/TelemetryMobileApp');
 
@@ -327,11 +333,28 @@ test('MobileHotUpdateControl stays silent when MirrorChyan is unconfigured and r
   });
 });
 
-test('ClientDownloadDialog omits MirrorChyan card when PRODUCT_BRAND.mirrorchyanPlaza is undefined', () => {
-  const html = renderToStaticMarkup(
+test('ClientDownloadDialog and DownloadChannelGrid render all 4 download channels with MirrorChyan fallback and GitHub Releases', () => {
+  const modalHtml = renderToStaticMarkup(
     createElement(ClientDownloadDialog, { open: true, onClose: () => {} }),
   );
-  assert.match(html, /wp-dl-channels"/);
-  assert.doesNotMatch(html, /has-mirror/);
-  assert.doesNotMatch(html, /渠道 03 · Mirror酱/);
+  assert.match(modalHtml, /wp-dl-channels is-modal has-mirror"/);
+  assert.match(modalHtml, /四个地方的安装包都一样，选一个顺手的。/);
+  assert.match(modalHtml, /Mirror酱 高速下载/);
+  assert.match(modalHtml, /夸克网盘/);
+  assert.match(modalHtml, /QQ 群文件/);
+  assert.match(modalHtml, /GitHub Releases/);
+  assert.match(modalHtml, /href="https:\/\/mirrorchyan\.com\/[^"]*source=prts_stronghold_plaza"/);
+  assert.ok(modalHtml.includes(`href="${GITHUB_RELEASE_URL}"`), 'expected GITHUB_RELEASE_URL link');
+  assert.ok(modalHtml.includes(`href="${QUARK_DOWNLOAD_URL}"`), 'expected QUARK_DOWNLOAD_URL link');
+  assert.ok(modalHtml.includes(OFFICIAL_QQ_GROUP), 'expected OFFICIAL_QQ_GROUP button');
+
+  const homeHtml = renderToStaticMarkup(
+    createElement(DownloadChannelGrid, { variant: 'home' }),
+  );
+  assert.match(homeHtml, /wp-dl-channels is-home has-mirror"/);
+  assert.match(homeHtml, /Mirror酱 高速下载/);
+  assert.match(homeHtml, /夸克网盘/);
+  assert.match(homeHtml, /QQ 群文件/);
+  assert.match(homeHtml, /GitHub Releases/);
+  assert.ok(homeHtml.includes(`href="${GITHUB_RELEASE_URL}"`), 'expected GITHUB_RELEASE_URL in home grid');
 });

@@ -5,8 +5,6 @@ import {
   Ban,
   Check,
   CloudDownload,
-  Copy,
-  ExternalLink,
   Heart,
   Layers,
   MapPin,
@@ -31,8 +29,7 @@ import { TRANSFER_ITEM_RECIPES } from '../data/strongholdData';
 import { OperatorAvatar } from '../components/OperatorAvatar';
 import { CovenantEmblemSvg } from '../components/StrongholdSvgIcons';
 import { EquipIcon } from '../desktop/EquipIcon';
-import { copyTextWithFallback } from '../shared/clipboard';
-import { OFFICIAL_QQ_GROUP, QUARK_DOWNLOAD_URL } from './ClientDownloadDialog';
+import { DownloadChannelGrid } from './ClientDownloadDialog';
 
 export interface DeckLabInput {
   poolTotal: number;
@@ -887,46 +884,6 @@ export const PlazaProductMatrix = memo(function PlazaProductMatrix() {
 
 /* ==================== 7. DOWNLOAD & QQ GROUP SECTION ==================== */
 export const PlazaDownloadSection = memo(function PlazaDownloadSection({ onCopied }: { onCopied?(msg: string): void }) {
-  const [copiedUrl, setCopiedUrl] = useState(false);
-  const [copiedQq, setCopiedQq] = useState(false);
-  const urlTimerRef = useRef<number | null>(null);
-  const qqTimerRef = useRef<number | null>(null);
-
-  useEffect(() => () => {
-    if (urlTimerRef.current !== null) window.clearTimeout(urlTimerRef.current);
-    if (qqTimerRef.current !== null) window.clearTimeout(qqTimerRef.current);
-  }, []);
-
-  const copyUrl = async () => {
-    const ok = await copyTextWithFallback(QUARK_DOWNLOAD_URL);
-    if (ok) {
-      setCopiedUrl(true);
-      onCopied?.('已复制夸克网盘下载地址');
-      if (urlTimerRef.current !== null) window.clearTimeout(urlTimerRef.current);
-      urlTimerRef.current = window.setTimeout(() => {
-        urlTimerRef.current = null;
-        setCopiedUrl(false);
-      }, 1600);
-    } else {
-      onCopied?.('复制失败，请手动复制夸克网盘地址');
-    }
-  };
-
-  const copyQq = async () => {
-    const ok = await copyTextWithFallback(OFFICIAL_QQ_GROUP);
-    if (ok) {
-      setCopiedQq(true);
-      onCopied?.(`已复制官方 QQ 群号：${OFFICIAL_QQ_GROUP}`);
-      if (qqTimerRef.current !== null) window.clearTimeout(qqTimerRef.current);
-      qqTimerRef.current = window.setTimeout(() => {
-        qqTimerRef.current = null;
-        setCopiedQq(false);
-      }, 1600);
-    } else {
-      onCopied?.(`复制失败，请手动搜索群号 ${OFFICIAL_QQ_GROUP}`);
-    }
-  };
-
   return (
     <section id="download" className="wp-download-sec wp-reveal" aria-label="客户端与群文件下载">
       <div className="wp-dl-baseline">
@@ -934,56 +891,7 @@ export const PlazaDownloadSection = memo(function PlazaDownloadSection({ onCopie
         <strong>客户端 v3.0.1 正式版 · 应用内自动热更新 · 当前数据：序列 I</strong>
       </div>
 
-      <div className="wp-dl-channels is-home">
-        <article className="wp-dl-channel-card is-quark">
-          <div className="wp-dl-channel-head">
-            <span className="wp-dl-channel-tag">渠道 01 · 夸克网盘</span>
-            <strong>免登录直下全平台安装包</strong>
-          </div>
-          <p className="wp-dl-channel-desc">
-            收录 Windows 完整版、Stronghold Lite 与 Android 安装包，装好即自动热更新。
-          </p>
-          <div className="wp-dl-code-box">
-            <code>{QUARK_DOWNLOAD_URL}</code>
-          </div>
-          <div className="wp-dl-channel-actions">
-            <a
-              className="wp-endfield-btn wp-dl-go"
-              href={QUARK_DOWNLOAD_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              <CloudDownload size={15} />
-              <span>前往夸克网盘下载</span>
-              <ExternalLink size={13} />
-            </a>
-            <button type="button" className="d-button d-small" onClick={() => void copyUrl()}>
-              {copiedUrl ? <Check size={13} /> : <Copy size={13} />}
-              <span>{copiedUrl ? '已复制' : '复制网盘链接'}</span>
-            </button>
-          </div>
-        </article>
-
-        <article className="wp-dl-channel-card is-qq">
-          <div className="wp-dl-channel-head">
-            <span className="wp-dl-channel-tag">渠道 02 · 官方 QQ 群</span>
-            <strong>群文件同步最新版与实战交流</strong>
-          </div>
-          <div className="wp-dl-qq-plate">
-            <small>官方 QQ 群号</small>
-            <strong>{OFFICIAL_QQ_GROUP}</strong>
-          </div>
-          <p className="wp-dl-channel-desc">
-            群文件同步最新版安装包、热更新说明与序列 I 阵容实战交流。
-          </p>
-          <div className="wp-dl-channel-actions">
-            <button type="button" className="wp-cyan-btn" onClick={() => void copyQq()}>
-              {copiedQq ? <Check size={14} /> : <Users size={14} />}
-              <span>{copiedQq ? '已复制群号' : `复制 QQ 群号 ${OFFICIAL_QQ_GROUP}`}</span>
-            </button>
-          </div>
-        </article>
-      </div>
+      <DownloadChannelGrid variant="home" onCopied={onCopied} />
     </section>
   );
 });

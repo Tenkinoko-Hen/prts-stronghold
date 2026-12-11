@@ -5,13 +5,14 @@ import {
   CloudDownload,
   Copy,
   ExternalLink,
+  GitBranch,
   Info,
   Monitor,
   Radio,
-  Rocket,
   ShieldCheck,
   Smartphone,
   Users,
+  Zap,
 } from 'lucide-react';
 import { PRODUCT_BRAND } from '../brand/productBrand';
 import { DesktopDialog } from '../desktop/DesktopDialog';
@@ -20,14 +21,14 @@ import { copyTextWithFallback } from '../shared/clipboard';
 export const QUARK_DOWNLOAD_URL = 'https://pan.quark.cn/s/ef6c74639c03';
 export const GITHUB_RELEASE_URL = 'https://github.com/Tenkinoko-Hen/prts-stronghold/releases/latest';
 export const OFFICIAL_QQ_GROUP = '1042680905';
+const DEFAULT_MIRRORCHYAN_PLAZA_URL =
+  'https://mirrorchyan.com/zh/projects?rid=prts-stronghold&source=prts_stronghold_plaza';
 
-export function ClientDownloadDialog({
-  open,
-  onClose,
+export function DownloadChannelGrid({
+  variant,
   onCopied,
 }: {
-  open: boolean;
-  onClose(): void;
+  variant: 'home' | 'modal';
   onCopied?(msg: string): void;
 }) {
   const [copiedUrl, setCopiedUrl] = useState(false);
@@ -40,9 +41,7 @@ export function ClientDownloadDialog({
     if (qqTimerRef.current !== null) window.clearTimeout(qqTimerRef.current);
   }, []);
 
-  if (!open) return null;
-
-  const mirrorPlaza = PRODUCT_BRAND.mirrorchyanPlaza;
+  const mirrorUrl = PRODUCT_BRAND.mirrorchyanPlaza?.url || DEFAULT_MIRRORCHYAN_PLAZA_URL;
 
   const handleCopyUrl = async () => {
     const ok = await copyTextWithFallback(QUARK_DOWNLOAD_URL);
@@ -75,6 +74,134 @@ export function ClientDownloadDialog({
   };
 
   return (
+    <div className="wp-dl-grid-wrap">
+      <p className="wp-dl-lead">四个地方的安装包都一样，选一个顺手的。</p>
+      <div className={`wp-dl-channels is-${variant}${mirrorUrl ? ' has-mirror' : ''}`}>
+        {mirrorUrl && (
+          <article className="wp-dl-channel-card is-mirror">
+            <div className="wp-dl-channel-top">
+              <span className="wp-dl-badge is-mirror-badge">推荐 · 国内高速</span>
+              <span className="wp-dl-channel-tag">MIRROR酱 · CDN</span>
+            </div>
+            <div className="wp-dl-channel-title wp-dl-channel-head">
+              <Zap size={16} aria-hidden="true" />
+              <strong>Mirror酱 高速下载</strong>
+            </div>
+            <p className="wp-dl-channel-desc">
+              国内线路下载快，填进客户端「版本与热更新」设置后，以后的整包更新也走高速直连。需要 Mirror酱 CDK，同一个 CDK 也能用在 MAA 等其他接入软件上。
+            </p>
+            <div className="wp-dl-channel-actions">
+              <a
+                className="wp-dl-mirror-cta"
+                href={mirrorUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <span>前往 Mirror酱 下载</span>
+                <ExternalLink size={13} aria-hidden="true" />
+              </a>
+            </div>
+          </article>
+        )}
+
+        <article className="wp-dl-channel-card is-quark">
+          <div className="wp-dl-channel-top">
+            <span className="wp-dl-badge">免费 · 免登录</span>
+            <span className="wp-dl-channel-tag">QUARK · 网盘</span>
+          </div>
+          <div className="wp-dl-channel-title wp-dl-channel-head">
+            <CloudDownload size={16} aria-hidden="true" />
+            <strong>夸克网盘</strong>
+          </div>
+          <p className="wp-dl-channel-desc">
+            国内免登录直下全平台安装包，内含 Windows 完整版、Lite 纯净版与 Android 端，装好即支持应用内免费热更新。
+          </p>
+          <div className="wp-dl-channel-actions">
+            <a
+              className="wp-dl-sec-btn is-quark-go"
+              href={QUARK_DOWNLOAD_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span>前往夸克网盘</span>
+              <ExternalLink size={13} aria-hidden="true" />
+            </a>
+            <button
+              type="button"
+              className={`wp-dl-copy-btn${copiedUrl ? ' is-copied' : ''}`}
+              onClick={() => void handleCopyUrl()}
+            >
+              {copiedUrl ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+              <span>{copiedUrl ? '已复制' : '复制链接'}</span>
+            </button>
+          </div>
+        </article>
+
+        <article className="wp-dl-channel-card is-qq">
+          <div className="wp-dl-channel-top">
+            <span className="wp-dl-badge">免费</span>
+            <span className="wp-dl-channel-tag">QQ GROUP</span>
+          </div>
+          <div className="wp-dl-channel-title wp-dl-channel-head">
+            <Users size={16} aria-hidden="true" />
+            <strong>QQ 群文件</strong>
+          </div>
+          <p className="wp-dl-channel-desc">
+            加群后在群文件下载最新版安装包与热更新说明，遇到配阵、抓包或安装问题也可以直接在群里交流。
+          </p>
+          <div className="wp-dl-channel-actions">
+            <button
+              type="button"
+              className={`wp-dl-sec-btn is-qq-copy${copiedQq ? ' is-copied' : ''}`}
+              onClick={() => void handleCopyQq()}
+            >
+              {copiedQq ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+              <span>{copiedQq ? `已复制 ${OFFICIAL_QQ_GROUP}` : OFFICIAL_QQ_GROUP}</span>
+            </button>
+          </div>
+        </article>
+
+        <article className="wp-dl-channel-card is-github">
+          <div className="wp-dl-channel-top">
+            <span className="wp-dl-badge">免费</span>
+            <span className="wp-dl-channel-tag">GITHUB RELEASES</span>
+          </div>
+          <div className="wp-dl-channel-title wp-dl-channel-head">
+            <GitBranch size={16} aria-hidden="true" />
+            <strong>GitHub Releases</strong>
+          </div>
+          <p className="wp-dl-channel-desc">
+            开源仓库的正式发布页，每一版的四端安装包、更新日志与 SHA-256 校验值都在这里；国内直连访问可能较慢。
+          </p>
+          <div className="wp-dl-channel-actions">
+            <a
+              className="wp-dl-sec-btn is-github-go"
+              href={GITHUB_RELEASE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span>前往 GitHub 下载</span>
+              <ExternalLink size={13} aria-hidden="true" />
+            </a>
+          </div>
+        </article>
+      </div>
+    </div>
+  );
+}
+
+export function ClientDownloadDialog({
+  open,
+  onClose,
+  onCopied,
+}: {
+  open: boolean;
+  onClose(): void;
+  onCopied?(msg: string): void;
+}) {
+  if (!open) return null;
+
+  return (
     <DesktopDialog
       title="获取 PRTS Stronghold 客户端"
       onClose={onClose}
@@ -93,84 +220,7 @@ export function ClientDownloadDialog({
           </p>
         </div>
 
-        <div className={mirrorPlaza ? 'wp-dl-channels has-mirror' : 'wp-dl-channels'}>
-          <article className="wp-dl-channel-card is-quark">
-            <div className="wp-dl-channel-head">
-              <span className="wp-dl-channel-tag">渠道 01 · 夸克网盘</span>
-              <strong>免登录直下全平台安装包</strong>
-            </div>
-            <p className="wp-dl-channel-desc">
-              内含 Windows 完整版、Stronghold Lite 与 Android 安装包。
-            </p>
-            <div className="wp-dl-code-box">
-              <code>{QUARK_DOWNLOAD_URL}</code>
-            </div>
-            <div className="wp-dl-channel-actions">
-              <a
-                className="wp-endfield-btn wp-dl-go"
-                href={QUARK_DOWNLOAD_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                <CloudDownload size={14} />
-                <span>前往夸克网盘</span>
-                <ExternalLink size={13} />
-              </a>
-              <button type="button" className="d-button d-small" onClick={() => void handleCopyUrl()}>
-                {copiedUrl ? <Check size={13} /> : <Copy size={13} />}
-                <span>{copiedUrl ? '已复制' : '复制链接'}</span>
-              </button>
-            </div>
-          </article>
-
-          <article className="wp-dl-channel-card is-qq">
-            <div className="wp-dl-channel-head">
-              <span className="wp-dl-channel-tag">渠道 02 · 官方 QQ 群</span>
-              <strong>群文件同步最新版与实战交流</strong>
-            </div>
-            <div className="wp-dl-qq-plate" aria-label={`官方 QQ 群号 ${OFFICIAL_QQ_GROUP}`}>
-              <small>官方 QQ 群号</small>
-              <strong>{OFFICIAL_QQ_GROUP}</strong>
-            </div>
-            <p className="wp-dl-channel-desc">
-              群文件同步最新版安装包、更新说明与序列 I 阵容交流。
-            </p>
-            <div className="wp-dl-channel-actions">
-              <button
-                type="button"
-                className="wp-cyan-btn"
-                onClick={() => void handleCopyQq()}
-              >
-                {copiedQq ? <Check size={14} /> : <Users size={14} />}
-                <span>{copiedQq ? '已复制群号' : `复制 QQ 群号 ${OFFICIAL_QQ_GROUP}`}</span>
-              </button>
-            </div>
-          </article>
-
-          {mirrorPlaza && (
-            <article className="wp-dl-channel-card is-mirror">
-              <div className="wp-dl-channel-head">
-                <span className="wp-dl-channel-tag">渠道 03 · Mirror酱</span>
-                <strong>CDK 高速直连与自动更新</strong>
-              </div>
-              <p className="wp-dl-channel-desc">
-                支持客户端内填入 CDK 享国内 CDN 高速直连与 SHA-256 自动校验，零成本回退 GitHub / 夸克。
-              </p>
-              <div className="wp-dl-channel-actions">
-                <a
-                  className="wp-endfield-btn wp-dl-go"
-                  href={mirrorPlaza.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  <Rocket size={14} />
-                  <span>前往 Mirror酱</span>
-                  <ExternalLink size={13} />
-                </a>
-              </div>
-            </article>
-          )}
-        </div>
+        <DownloadChannelGrid variant="modal" onCopied={onCopied} />
 
         <div className="wp-dl-matrix">
           <article className="wp-dl-platform">

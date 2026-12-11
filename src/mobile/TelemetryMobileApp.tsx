@@ -418,13 +418,7 @@ export default function TelemetryMobileApp() {
   if (secondScreenOn && lanSync.lan) {
     return (
       <>
-        <MobileHotUpdateControl
-          variant="lite"
-          overlay={overlay}
-          headless
-          externalOpenSignal={hotUpdateOpenSignal}
-          onSummaryChange={setHotUpdateSummary}
-        />
+        <MobileHotUpdateControl variant="lite" overlay={true} silent />
         <Suspense fallback={<div style={{ padding: 16 }}>正在载入双屏看板…</div>}>
           <MobileSecondScreen
             lan={lanSync.lan}

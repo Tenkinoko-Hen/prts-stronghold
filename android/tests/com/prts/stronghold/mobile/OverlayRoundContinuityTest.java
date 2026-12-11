@@ -389,6 +389,22 @@ public final class OverlayRoundContinuityTest {
         check(OverlayService.shouldHideLeftCompanionForDetail(false, true), "Quick-hide toggle suppresses left companion");
         check(!OverlayService.shouldHideLeftCompanionForDetail(false, false), "Both false keeps left companion visible");
 
+        // Top ribbon tap recognition (normal ACTION_UP + HyperOS pilferPointers stationary ACTION_CANCEL)
+        check(OverlayService.shouldTriggerRibbonTap(android.view.MotionEvent.ACTION_UP, false, 80L, false),
+            "Normal stationary ACTION_UP triggers ribbon tap");
+        check(!OverlayService.shouldTriggerRibbonTap(android.view.MotionEvent.ACTION_UP, true, 80L, false),
+            "Dragged ACTION_UP does not trigger ribbon tap");
+        check(!OverlayService.shouldTriggerRibbonTap(android.view.MotionEvent.ACTION_UP, false, 80L, true),
+            "Already-fired ACTION_UP does not double trigger");
+        check(OverlayService.shouldTriggerRibbonTap(android.view.MotionEvent.ACTION_CANCEL, false, 180L, false),
+            "Stationary ACTION_CANCEL within 15..650ms (HyperOS pilferPointers) still triggers tap");
+        check(!OverlayService.shouldTriggerRibbonTap(android.view.MotionEvent.ACTION_CANCEL, true, 180L, false),
+            "Moved ACTION_CANCEL (status bar pull-down swipe) never triggers tap");
+        check(!OverlayService.shouldTriggerRibbonTap(android.view.MotionEvent.ACTION_CANCEL, false, 5L, false),
+            "Instant <15ms ACTION_CANCEL does not trigger ghost tap");
+        check(!OverlayService.shouldTriggerRibbonTap(android.view.MotionEvent.ACTION_CANCEL, false, 900L, false),
+            "Long >650ms ACTION_CANCEL does not trigger tap");
+
         System.out.println("OverlayRoundContinuity: " + checks + " checks passed");
     }
 }

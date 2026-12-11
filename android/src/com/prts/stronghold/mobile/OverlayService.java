@@ -15,7 +15,6 @@ import android.graphics.PixelFormat;
 import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.Typeface;
-import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
 import android.hardware.display.DisplayManager;
@@ -310,6 +309,7 @@ public class OverlayService extends Service {
     private WindowManager.LayoutParams leftMenuParams;
     private boolean leftMenuOpen = false;
     private boolean ribbonButtonDown;
+    private long lastRibbonTapElapsedMs = 0L;
     private final Runnable dismissMenuTask = this::dismissLeftModeMenu;
 
     private void cancelOutsideDismiss() {
@@ -321,27 +321,76 @@ public class OverlayService extends Service {
         if (expanded) collapseDrawer(); else expand();
     }
 
+    /**
+     * 判定顶栏按钮手势是否应触发点击：
+     * - 常规 ACTION_UP 在未拖动时立即触发（不依赖易被丢弃的 View.OnClickListener）；
+     * - 小米 HyperOS 等系统顶边防误触/手势监控对静止点按执行 pilferPointers() 下发 ACTION_CANCEL 时，
+     *   只要手指未发生滑动且时长落在正常点击窗口 [15ms, 650ms]，仍照常响应点击；
+     *   真正下滑拉通知栏会先触发 ACTION_MOVE 使 moved=true，绝不误触。
+     */
+    static boolean shouldTriggerRibbonTap(int actionMasked, boolean moved, long elapsedMs, boolean alreadyFired) {
+        if (alreadyFired || moved) return false;
+        if (actionMasked == MotionEvent.ACTION_UP) return true;
+        return actionMasked == MotionEvent.ACTION_CANCEL && elapsedMs >= 15L && elapsedMs <= 650L;
+    }
+
     private void bindRibbonButton(View button, Runnable action) {
         if (button instanceof TextView) {
             ((TextView) button).setIncludeFontPadding(false);
         }
         button.setClickable(true);
-        button.setOnTouchListener((v, event) -> {
-            int actionMasked = event.getActionMasked();
-            if (actionMasked == MotionEvent.ACTION_DOWN) {
-                ribbonButtonDown = true;
-                v.setAlpha(0.72f);
-                cancelOutsideDismiss();
-            } else if (actionMasked == MotionEvent.ACTION_UP || actionMasked == MotionEvent.ACTION_CANCEL) {
-                ribbonButtonDown = false;
-                v.setAlpha(1f);
+        final int tapSlop = Math.max(ViewConfiguration.get(this).getScaledTouchSlop(), dp(12));
+        button.setOnTouchListener(new View.OnTouchListener() {
+            float downRawX;
+            float downRawY;
+            long downElapsedMs;
+            boolean moved;
+            boolean fired;
+
+            @Override public boolean onTouch(View v, MotionEvent event) {
+                int actionMasked = event.getActionMasked();
+                if (actionMasked == MotionEvent.ACTION_DOWN) {
+                    downRawX = event.getRawX();
+                    downRawY = event.getRawY();
+                    downElapsedMs = SystemClock.elapsedRealtime();
+                    moved = false;
+                    fired = false;
+                    ribbonButtonDown = true;
+                    v.setAlpha(0.72f);
+                    cancelOutsideDismiss();
+                    return true;
+                }
+                if (actionMasked == MotionEvent.ACTION_MOVE) {
+                    if (!moved) {
+                        float dx = Math.abs(event.getRawX() - downRawX);
+                        float dy = Math.abs(event.getRawY() - downRawY);
+                        if (dx > tapSlop || dy > tapSlop) {
+                            moved = true;
+                            v.setAlpha(1f);
+                        }
+                    }
+                    return true;
+                }
+                if (actionMasked == MotionEvent.ACTION_UP || actionMasked == MotionEvent.ACTION_CANCEL) {
+                    ribbonButtonDown = false;
+                    v.setAlpha(1f);
+                    long now = SystemClock.elapsedRealtime();
+                    long elapsed = Math.max(0L, now - downElapsedMs);
+                    boolean attached = !disposed && v.isAttachedToWindow()
+                        && ribbonView != null && ribbonView.isAttachedToWindow();
+                    if (attached
+                            && shouldTriggerRibbonTap(actionMasked, moved, elapsed, fired)
+                            && (now - lastRibbonTapElapsedMs) >= 220L) {
+                        fired = true;
+                        lastRibbonTapElapsedMs = now;
+                        v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                        cancelOutsideDismiss();
+                        action.run();
+                    }
+                    return true;
+                }
+                return false;
             }
-            return false;
-        });
-        button.setOnClickListener(v -> {
-            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-            cancelOutsideDismiss();
-            action.run();
         });
     }
 
@@ -1153,18 +1202,10 @@ public class OverlayService extends Service {
         return shape;
     }
 
-    /** 视觉保持 22dp 精致胶囊，触控热区撑满整个 30dp 顶栏高度，消除窄栏点击漏触。 */
-    private Drawable ribbonPillBackground(int color, int radiusDp, int strokeColor) {
-        return new InsetDrawable(background(color, radiusDp, strokeColor), 0, dp(4), 0, dp(4));
-    }
-
-    private GradientDrawable bottomRoundedBackground(int color, int radiusDp, int strokeColor) {
-        float r = dp(radiusDp);
-        GradientDrawable shape = new GradientDrawable();
-        shape.setColor(color);
-        shape.setCornerRadii(new float[] { 0f, 0f, 0f, 0f, r, r, r, r });
-        shape.setStroke(dp(1), strokeColor);
-        return shape;
+    /** 为顶栏胶囊应用背景并显式重设内边距，绝不使用 InsetDrawable 避免系统覆写左右 padding 为 0。 */
+    private void applyRibbonPill(View view, int color, int radiusDp, int strokeColor, int padHdp) {
+        view.setBackground(background(color, radiusDp, strokeColor));
+        view.setPadding(dp(padHdp), 0, dp(padHdp), 0);
     }
 
     private GradientDrawable gradientFadeBackground(int[] colors, int radiusDp, int strokeColor) {
@@ -1401,18 +1442,13 @@ public class OverlayService extends Service {
     // ===== Layer 1: 极顶边居中原生丝带 + [左标:自动 ▾] 五项直选下拉 + [收球] =====
 
     private void createRibbon() {
-        final int itemH = dp(30);
+        final int itemH = dp(26);
         ribbonView = new LinearLayout(this);
         ribbonView.setOrientation(LinearLayout.HORIZONTAL);
         ribbonView.setGravity(Gravity.CENTER_VERTICAL);
-        ribbonView.setPadding(dp(6), 0, dp(6), 0);
+        ribbonView.setPadding(dp(8), dp(4), dp(8), dp(4));
         ribbonView.setElevation(dp(6));
-        ribbonView.setClickable(true);
-        ribbonView.setOnClickListener(v -> {
-            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-            cancelOutsideDismiss();
-            toggleDrawer();
-        });
+        bindRibbonButton(ribbonView, this::toggleDrawer);
         if (Build.VERSION.SDK_INT >= 29) {
             ribbonView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> {
                 int w = r - l, h = b - t;
@@ -1424,14 +1460,15 @@ public class OverlayService extends Service {
             });
         }
 
-        // 1. [PRTS] / [LITE] 品牌胶囊（30dp 满高触控热区 + 22dp 视觉胶囊严格居中）
+        // 1. [PRTS] / [LITE] 品牌胶囊
         ribbonBrandView = new TextView(this);
         ribbonBrandView.setText(isLiteTelemetryMode() ? "LITE" : "PRTS");
-        ribbonBrandView.setTextSize(9.5f);
+        ribbonBrandView.setTextSize(10f);
         ribbonBrandView.setTypeface(prtsNumeric(true));
         ribbonBrandView.setGravity(Gravity.CENTER);
         ribbonBrandView.setIncludeFontPadding(false);
-        ribbonBrandView.setPadding(dp(6), 0, dp(6), 0);
+        ribbonBrandView.setMinWidth(dp(38));
+        ribbonBrandView.setPadding(dp(7), 0, dp(7), 0);
         ribbonBrandView.setSingleLine(true);
         bindRibbonButton(ribbonBrandView, this::toggleDrawer);
         ribbonView.addView(ribbonBrandView, new LinearLayout.LayoutParams(-2, itemH));
@@ -1440,12 +1477,12 @@ public class OverlayService extends Service {
         ribbonRoundBox = new LinearLayout(this);
         ribbonRoundBox.setOrientation(LinearLayout.HORIZONTAL);
         ribbonRoundBox.setGravity(Gravity.CENTER);
-        ribbonRoundBox.setPadding(dp(6), 0, dp(6), 0);
+        ribbonRoundBox.setPadding(dp(7), 0, dp(7), 0);
         LinearLayout.LayoutParams rBoxLp = new LinearLayout.LayoutParams(-2, itemH);
-        rBoxLp.leftMargin = dp(4);
+        rBoxLp.leftMargin = dp(5);
 
         ribbonRoundText = new TextView(this);
-        ribbonRoundText.setTextSize(10f);
+        ribbonRoundText.setTextSize(10.5f);
         ribbonRoundText.setTypeface(prtsNumeric(true));
         ribbonRoundText.setFontFeatureSettings("tnum");
         ribbonRoundText.setGravity(Gravity.CENTER);
@@ -1478,12 +1515,12 @@ public class OverlayService extends Service {
         ribbonCompTitle.setTypeface(prtsSans(true));
         ribbonCompTitle.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
         ribbonCompTitle.setIncludeFontPadding(false);
-        ribbonCompTitle.setPadding(dp(2), 0, dp(2), 0);
+        ribbonCompTitle.setPadding(dp(4), 0, dp(4), 0);
         ribbonCompTitle.setSingleLine(true);
         ribbonCompTitle.setEllipsize(TextUtils.TruncateAt.END);
         bindRibbonButton(ribbonCompTitle, this::toggleDrawer);
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(-2, itemH);
-        titleLp.leftMargin = dp(5);
+        titleLp.leftMargin = dp(6);
         ribbonView.addView(ribbonCompTitle, titleLp);
 
         // 4. 宽屏可选抓牌微缩芯片（≤2枚）
@@ -1492,29 +1529,29 @@ public class OverlayService extends Service {
         ribbonOpChips.setGravity(Gravity.CENTER_VERTICAL);
         bindRibbonButton(ribbonOpChips, this::toggleDrawer);
         LinearLayout.LayoutParams chipsLp = new LinearLayout.LayoutParams(-2, itemH);
-        chipsLp.leftMargin = dp(4);
+        chipsLp.leftMargin = dp(5);
         ribbonView.addView(ribbonOpChips, chipsLp);
 
         // 5. [左标:自动 ▾] 直选下拉触发钮 + [藏左/显左] 一键暂隐避让钮（查看干员详情时单点秒藏，换阶段自动恢复）
         ribbonLeftModeBtn = new TextView(this);
-        ribbonLeftModeBtn.setTextSize(9.5f);
+        ribbonLeftModeBtn.setTextSize(10f);
         ribbonLeftModeBtn.setTypeface(prtsSans(true));
         ribbonLeftModeBtn.setSingleLine(true);
         ribbonLeftModeBtn.setGravity(Gravity.CENTER);
         ribbonLeftModeBtn.setIncludeFontPadding(false);
-        ribbonLeftModeBtn.setPadding(dp(7), 0, dp(7), 0);
+        ribbonLeftModeBtn.setPadding(dp(8), 0, dp(8), 0);
         bindRibbonButton(ribbonLeftModeBtn, this::toggleLeftModeMenu);
         LinearLayout.LayoutParams lmLp = new LinearLayout.LayoutParams(-2, itemH);
-        lmLp.leftMargin = dp(5);
+        lmLp.leftMargin = dp(6);
         ribbonView.addView(ribbonLeftModeBtn, lmLp);
 
         ribbonQuickHideLeftBtn = new TextView(this);
-        ribbonQuickHideLeftBtn.setTextSize(9f);
+        ribbonQuickHideLeftBtn.setTextSize(9.5f);
         ribbonQuickHideLeftBtn.setTypeface(prtsSans(true));
         ribbonQuickHideLeftBtn.setSingleLine(true);
         ribbonQuickHideLeftBtn.setGravity(Gravity.CENTER);
         ribbonQuickHideLeftBtn.setIncludeFontPadding(false);
-        ribbonQuickHideLeftBtn.setPadding(dp(6), 0, dp(6), 0);
+        ribbonQuickHideLeftBtn.setPadding(dp(7), 0, dp(7), 0);
         ribbonQuickHideLeftBtn.setContentDescription("一键暂隐或恢复左侧伴生条，查看干员详情不遮挡");
         bindRibbonButton(ribbonQuickHideLeftBtn, () -> {
             if (detailQuickHidden) {
@@ -1531,38 +1568,39 @@ public class OverlayService extends Service {
             refreshRibbonContent();
         });
         LinearLayout.LayoutParams qhLp = new LinearLayout.LayoutParams(-2, itemH);
-        qhLp.leftMargin = dp(3);
+        qhLp.leftMargin = dp(5);
         ribbonView.addView(ribbonQuickHideLeftBtn, qhLp);
 
         // 6. [阵容/换阵 ▾]（Lite: [战报/详情 ▾]）直接呼出/收起侧边抽屉
         ribbonExpandBtn = new TextView(this);
-        ribbonExpandBtn.setTextSize(10f);
+        ribbonExpandBtn.setTextSize(10.5f);
         ribbonExpandBtn.setTypeface(prtsSans(true));
         ribbonExpandBtn.setSingleLine(true);
         ribbonExpandBtn.setGravity(Gravity.CENTER);
         ribbonExpandBtn.setIncludeFontPadding(false);
-        ribbonExpandBtn.setPadding(dp(7), 0, dp(7), 0);
+        ribbonExpandBtn.setPadding(dp(8), 0, dp(8), 0);
         bindRibbonButton(ribbonExpandBtn, this::toggleDrawer);
         LinearLayout.LayoutParams expLp = new LinearLayout.LayoutParams(-2, itemH);
-        expLp.leftMargin = dp(4);
+        expLp.leftMargin = dp(6);
         ribbonView.addView(ribbonExpandBtn, expLp);
 
         // 7. [收球] 一键隐藏顶栏并收缩为可拖动迷你悬浮球
         ribbonMinimizeBtn = new TextView(this);
         ribbonMinimizeBtn.setText("收球");
         ribbonMinimizeBtn.setContentDescription("收起顶栏为迷你悬浮球");
-        ribbonMinimizeBtn.setTextSize(9.5f);
+        ribbonMinimizeBtn.setTextSize(10f);
         ribbonMinimizeBtn.setTypeface(prtsSans(true));
         ribbonMinimizeBtn.setSingleLine(true);
         ribbonMinimizeBtn.setGravity(Gravity.CENTER);
         ribbonMinimizeBtn.setIncludeFontPadding(false);
-        ribbonMinimizeBtn.setPadding(dp(6), 0, dp(6), 0);
+        ribbonMinimizeBtn.setMinWidth(dp(40));
+        ribbonMinimizeBtn.setPadding(dp(8), 0, dp(8), 0);
         bindRibbonButton(ribbonMinimizeBtn, this::minimizeToBall);
         LinearLayout.LayoutParams minLp = new LinearLayout.LayoutParams(-2, itemH);
-        minLp.leftMargin = dp(4);
+        minLp.leftMargin = dp(6);
         ribbonView.addView(ribbonMinimizeBtn, minLp);
 
-        ribbonParams = params(WindowManager.LayoutParams.WRAP_CONTENT, dp(30), false, true);
+        ribbonParams = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, false, true);
         applyRibbonDockLayoutParams();
 
         // 穿透解锁小钮（保留 enterStrip(true) 兼容路径）
@@ -1583,12 +1621,13 @@ public class OverlayService extends Service {
         String dock = currentDock();
         boolean landscape = isLandscapeScreen();
         ribbonParams.width = WindowManager.LayoutParams.WRAP_CONTENT;
-        ribbonParams.height = dp(30);
-        // 不设 FLAG_LAYOUT_IN_SCREEN / setFitInsetsTypes(0)：由系统自动避让状态栏与灵动岛，杜绝顶部状态栏抢占触控
+        ribbonParams.height = WindowManager.LayoutParams.WRAP_CONTENT;
+        // 不设 FLAG_LAYOUT_IN_SCREEN / setFitInsetsTypes(0)：由系统自动避让状态栏与灵动岛；
+        // 横屏额外下移至 y=10dp + 34dp 高（落区 10..44dp），避开贴边防误触同时不挡方舟盟约图标
         ribbonParams.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
             | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
             | (stripLocked ? WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE : 0);
-        ribbonParams.y = landscape ? dp(6) : dp(4);
+        ribbonParams.y = landscape ? dp(10) : dp(6);
         if (!landscape) {
             ribbonParams.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
             ribbonParams.x = 0;
@@ -1699,7 +1738,7 @@ public class OverlayService extends Service {
                 | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
             PixelFormat.TRANSLUCENT
         );
-        leftMenuParams.y = dp(36);
+        leftMenuParams.y = isLandscapeScreen() ? dp(48) : dp(44);
 
         String dock = currentDock();
         int[] btnLoc = new int[2];
@@ -1781,19 +1820,20 @@ public class OverlayService extends Service {
                 || (snap.boss != null && (snap.boss.teamDamage > 0 || snap.boss.bossHp >= 0))));
 
         int borderCol = stripLocked ? withAlpha(pal.border, 0x88) : pal.border;
-        ribbonView.setBackground(bottomRoundedBackground(pal.headBg, 8, borderCol));
+        ribbonView.setBackground(background(pal.headBg, 6, borderCol));
+        ribbonView.setPadding(dp(8), dp(4), dp(8), dp(4));
 
         ribbonBrandView.setText(liteMode ? "LITE" : "PRTS");
         ribbonBrandView.setTextColor(pal.accentFg);
-        ribbonBrandView.setBackground(ribbonPillBackground(pal.accent, 3, pal.accent));
+        applyRibbonPill(ribbonBrandView, pal.accent, 3, pal.accent, 7);
 
-        ribbonRoundBox.setBackground(ribbonPillBackground(pal.trackBg, 4, pal.line));
+        applyRibbonPill(ribbonRoundBox, pal.trackBg, 4, pal.line, 7);
 
         String roundBadge;
         if (!vpnRunning) {
             roundBadge = "未抓包·开启";
             ribbonRoundText.setTextColor(0xffffd278);
-            ribbonRoundBox.setBackground(ribbonPillBackground(0xff582811, 4, 0xffffb54b));
+            applyRibbonPill(ribbonRoundBox, 0xff582811, 4, 0xffffb54b, 7);
         } else if (activeRound <= 0) {
             roundBadge = "待开局";
             ribbonRoundText.setTextColor(pal.sec);
@@ -1865,13 +1905,13 @@ public class OverlayService extends Service {
         ribbonLeftModeBtn.setVisibility((stripLocked || !landscape) ? View.GONE : View.VISIBLE);
         if (leftMenuOpen) {
             ribbonLeftModeBtn.setTextColor(pal.accent);
-            ribbonLeftModeBtn.setBackground(ribbonPillBackground(withAlpha(pal.accent, 0x33), 4, pal.accent));
+            applyRibbonPill(ribbonLeftModeBtn, withAlpha(pal.accent, 0x33), 4, pal.accent, 8);
         } else if (!"off".equals(curLeftMode)) {
             ribbonLeftModeBtn.setTextColor(pal.sec);
-            ribbonLeftModeBtn.setBackground(ribbonPillBackground(pal.trackBg, 4, withAlpha(pal.sec, 0xa6)));
+            applyRibbonPill(ribbonLeftModeBtn, pal.trackBg, 4, withAlpha(pal.sec, 0xa6), 8);
         } else {
             ribbonLeftModeBtn.setTextColor(pal.muted);
-            ribbonLeftModeBtn.setBackground(ribbonPillBackground(pal.trackBg, 4, pal.line));
+            applyRibbonPill(ribbonLeftModeBtn, pal.trackBg, 4, pal.line, 8);
         }
 
         if (ribbonQuickHideLeftBtn != null) {
@@ -1882,15 +1922,15 @@ public class OverlayService extends Service {
                 if (detailQuickHidden) {
                     ribbonQuickHideLeftBtn.setText("显左");
                     ribbonQuickHideLeftBtn.setTextColor(pal.accentFg);
-                    ribbonQuickHideLeftBtn.setBackground(ribbonPillBackground(pal.accent, 4, pal.accent));
+                    applyRibbonPill(ribbonQuickHideLeftBtn, pal.accent, 4, pal.accent, 7);
                 } else if (detailAutoHidden) {
                     ribbonQuickHideLeftBtn.setText("已避让");
                     ribbonQuickHideLeftBtn.setTextColor(pal.sec);
-                    ribbonQuickHideLeftBtn.setBackground(ribbonPillBackground(withAlpha(pal.sec, 0x24), 4, withAlpha(pal.sec, 0x88)));
+                    applyRibbonPill(ribbonQuickHideLeftBtn, withAlpha(pal.sec, 0x24), 4, withAlpha(pal.sec, 0x88), 7);
                 } else {
                     ribbonQuickHideLeftBtn.setText("藏左");
                     ribbonQuickHideLeftBtn.setTextColor(pal.textSec);
-                    ribbonQuickHideLeftBtn.setBackground(ribbonPillBackground(pal.trackBg, 4, pal.line));
+                    applyRibbonPill(ribbonQuickHideLeftBtn, pal.trackBg, 4, pal.line, 7);
                 }
             }
         }
@@ -1899,17 +1939,17 @@ public class OverlayService extends Service {
         if (expanded) {
             ribbonExpandBtn.setText("收起面板 ▴");
             ribbonExpandBtn.setTextColor(pal.accentFg);
-            ribbonExpandBtn.setBackground(ribbonPillBackground(pal.accent, 4, pal.accent));
+            applyRibbonPill(ribbonExpandBtn, pal.accent, 4, pal.accent, 8);
         } else {
             ribbonExpandBtn.setText(liteMode ? "战报/详情 ▾" : "阵容/换阵 ▾");
             ribbonExpandBtn.setTextColor(pal.accent);
-            ribbonExpandBtn.setBackground(ribbonPillBackground(withAlpha(pal.accent, 0x2e), 4, withAlpha(pal.accent, 0xb8)));
+            applyRibbonPill(ribbonExpandBtn, withAlpha(pal.accent, 0x2e), 4, withAlpha(pal.accent, 0xb8), 8);
         }
 
         if (ribbonMinimizeBtn != null) {
             ribbonMinimizeBtn.setVisibility(stripLocked ? View.GONE : View.VISIBLE);
             ribbonMinimizeBtn.setTextColor(pal.textSec);
-            ribbonMinimizeBtn.setBackground(ribbonPillBackground(pal.trackBg, 4, pal.line));
+            applyRibbonPill(ribbonMinimizeBtn, pal.trackBg, 4, pal.line, 8);
         }
 
         if (unlockChip != null) {
@@ -2958,7 +2998,7 @@ public class OverlayService extends Service {
             int wideW = Math.max(dp(280), usableWidth - dp(8));
             preferredWidth = wide ? wideW : narrowW;
         }
-        int topMargin = dp(36);
+        int topMargin = landscape ? dp(46) : dp(42);
         panelParams.width = Math.min(preferredWidth, Math.max(1, usableWidth - dp(8)));
         panelParams.height = Math.max(dp(180), usableHeight - topMargin);
         panelParams.x = Math.max(0, usableWidth - panelParams.width);

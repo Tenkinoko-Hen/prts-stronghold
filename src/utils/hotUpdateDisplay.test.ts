@@ -307,7 +307,12 @@ test('MobileHotUpdateControl stays silent when MirrorChyan is unconfigured and r
   });
 
   const configuredState = createAvailableUpdateState();
-  configuredState.nativeUpdate = { version: '3.2.0', downloadUrl: 'https://github.com/example/releases/latest' };
+  configuredState.nativeUpdate = {
+    version: '3.2.0',
+    size: 48234781,
+    notes: '1. 升级原生底壳至 v3.2.0\n2. 修复悬浮顶栏触控响应',
+    downloadUrl: 'https://github.com/example/releases/latest',
+  };
   configuredState.mirrorchyan = createMirrorChyanState({
     configured: true,
     hasCdk: true,
@@ -323,6 +328,9 @@ test('MobileHotUpdateControl stays silent when MirrorChyan is unconfigured and r
     const html = renderToStaticMarkup(
       createElement(MobileHotUpdateControl, { variant: 'full', overlay: false, headless: true }),
     );
+    assert.match(html, /客户端整包更新/);
+    assert.match(html, /升级原生底壳至 v3\.2\.0/);
+    assert.match(html, /修复悬浮顶栏触控响应/);
     assert.match(html, /Mirror酱 高速更新通道/);
     assert.match(html, /ab••••yz/);
     assert.match(html, /到期：2028-01-15/);

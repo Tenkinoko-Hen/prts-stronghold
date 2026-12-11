@@ -1439,6 +1439,8 @@ export default function App() {
               onRefreshPlaza={() => void refreshPlaza(true)}
               onOpenTickets={() => setTicketModalOpen(true)}
               onOpenLanSync={desktopAPI?.lanSync ? () => setLanDialogOpen(true) : undefined}
+              hotUpdateSummary={hotUpdateSummary}
+              onOpenHotUpdate={() => setHotUpdateSignal(s => s + 1)}
               lanEnabled={Boolean(lanState?.enabled)}
               guideStage={guideStage}
               shopOverlay={hasShopOverlayUi ? shopOverlay.barState : undefined}

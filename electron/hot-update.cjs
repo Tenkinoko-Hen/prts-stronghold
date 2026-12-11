@@ -799,19 +799,36 @@ function createHotUpdateManager({
       const ossBase = ossManifestBaseUrl ?? (official ? 'https://prts-stronghold-hot.oss-cn-hangzhou.aliyuncs.com' : null);
       const mirror = ossBase && new URL(`manifests/${product.id}-${url.searchParams.get('platform')}-stable.json`, ossBase.replace(/\/+$/, '') + '/');
       if (mirror && manual) mirror.searchParams.set('_t', url.searchParams.get('_t'));
-      const manifest = await getBytes(url, 1024 * 1024, 3500, undefined, {
-        manifestMirror: mirror?.href,
-        decode(bytes) {
-          const value = JSON.parse(bytes.toString('utf8'));
-          const expectedPlatform = url.searchParams.get('platform');
-          if (value?.schemaVersion !== 1 || value.product !== product.id || (value.platform && value.platform !== expectedPlatform)) {
-            throw new Error('Invalid hot update manifest');
+      let manifest;
+      try {
+        manifest = await getBytes(url, 1024 * 1024, 3500, undefined, {
+          manifestMirror: mirror?.href,
+          decode(bytes) {
+            const value = JSON.parse(bytes.toString('utf8'));
+            const expectedPlatform = url.searchParams.get('platform');
+            if (value?.schemaVersion !== 1 || value.product !== product.id || (value.platform && value.platform !== expectedPlatform)) {
+              throw new Error('Invalid hot update manifest');
+            }
+            return value;
+          },
+          stallTimeoutMs: 0,
+          maxRangeResumes: 0,
+        });
+      } catch (manifestError) {
+        // 热更清单不可达时仍独立检查 Mirror酱，不阻断正式包高速更新（与安卓端对齐）
+        if (mirrorChyan.snapshot().configured) {
+          const mirrorRes = await mirrorChyan.check();
+          if (mirrorRes?.hasUpdate) {
+            update.lastCheckedAt = new Date().toISOString();
+            update.nativeUpdate = mergeNative(update.nativeUpdate, mirrorRes);
+            update.error = null;
+            const staged = state.pendingUi?.version;
+            update.status = staged && current.activeKind !== 'pending' ? 'ready-to-restart' : 'available';
+            return;
           }
-          return value;
-        },
-        stallTimeoutMs: 0,
-        maxRangeResumes: 0,
-      });
+        }
+        throw manifestError;
+      }
       const { native, data, uiByNative } = manifest;
       const ui = (uiByNative && typeof uiByNative === 'object' && !Array.isArray(uiByNative) ? uiByNative[nativeVersion] : undefined) ?? manifest.ui;
       update.lastCheckedAt = new Date().toISOString();

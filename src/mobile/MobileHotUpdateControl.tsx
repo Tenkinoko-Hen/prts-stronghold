@@ -11,7 +11,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import type { HotUpdateState } from '../desktop/battleReports';
+import type { HotUpdatePatchInfo, HotUpdateState } from '../desktop/battleReports';
 import {
   formatHotPatchLabel,
   formatHotUpdateError,
@@ -45,6 +45,16 @@ interface UpdateBridge {
 
 declare global {
   interface Window { PRTSUpdate?: UpdateBridge }
+}
+
+function setOverlayFocusableSafe(overlay: boolean, focusable: boolean): void {
+  if (!overlay || typeof window === 'undefined') return;
+  const ov = (window as Window & { PRTSOverlay?: { setFocusable?: (flag: boolean) => void } }).PRTSOverlay;
+  try {
+    ov?.setFocusable?.(focusable);
+  } catch {
+    // ignore WebView bridge errors
+  }
 }
 
 export interface MobileHotUpdateSummary {
@@ -82,6 +92,7 @@ export function MobileHotUpdateControl({
   const [cdkInput, setCdkInput] = useState('');
   const dialog = useRef<HTMLDialogElement>(null);
   const timer = useRef<number | undefined>(undefined);
+  const lastPatchRef = useRef<HotUpdatePatchInfo | null>(null);
   const autoPromptedKeysRef = useRef<Set<string>>(new Set());
   const lastSignalRef = useRef(externalOpenSignal);
 
@@ -89,6 +100,9 @@ export function MobileHotUpdateControl({
     window.clearTimeout(timer.current);
     if (!bridge) return undefined;
     const next: HotUpdateState = JSON.parse(bridge.getState());
+    if (next.availableUi) {
+      lastPatchRef.current = next.availableUi;
+    }
     setState(next);
     if (
       next.status === 'checking'
@@ -101,8 +115,15 @@ export function MobileHotUpdateControl({
     return next;
   }, [bridge]);
 
+  const closeDialog = useCallback(() => {
+    setOverlayFocusableSafe(overlay, false);
+    if (dialog.current?.open) {
+      dialog.current.close();
+    }
+  }, [overlay]);
+
   const openDialog = useCallback(() => {
-    if (silent || !bridge || !dialog.current) return;
+    if (silent || !bridge || !dialog.current) return false;
     const next = sync();
     if (next?.status === 'idle') {
       bridge.check();
@@ -115,6 +136,7 @@ export function MobileHotUpdateControl({
         // ignore WebView showModal errors when dialog is not attached
       }
     }
+    return Boolean(dialog.current.open);
   }, [bridge, silent, sync]);
 
   useEffect(() => {
@@ -142,6 +164,7 @@ export function MobileHotUpdateControl({
     window.addEventListener('focus', onFocus);
     window.addEventListener('prts-overlay-expanded', onFocus);
     return () => {
+      setOverlayFocusableSafe(overlay, false);
       window.clearTimeout(initial);
       window.clearInterval(poll);
       document.removeEventListener('visibilitychange', onVisible);
@@ -149,7 +172,7 @@ export function MobileHotUpdateControl({
       window.removeEventListener('prts-overlay-expanded', onFocus);
       window.clearTimeout(timer.current);
     };
-  }, [bridge, silent, sync]);
+  }, [bridge, overlay, silent, sync]);
 
   useEffect(() => {
     if (silent || !state) return;
@@ -176,9 +199,10 @@ export function MobileHotUpdateControl({
 
   useEffect(() => {
     if (externalOpenSignal <= lastSignalRef.current) return;
+    if (silent || !bridge || !state || !dialog.current) return;
     lastSignalRef.current = externalOpenSignal;
     openDialog();
-  }, [externalOpenSignal, openDialog]);
+  }, [bridge, externalOpenSignal, openDialog, silent, state]);
 
   useEffect(() => {
     if (silent || !state || !onSummaryChange) return;
@@ -209,7 +233,11 @@ export function MobileHotUpdateControl({
   const busy = state.status === 'checking' || state.status === 'downloading' || mcChecking || mcDownloading;
   const ready = Boolean(state.stagedUiVersion && state.activeKind !== 'pending');
   const available = Boolean(state.availableUi || state.nativeUpdate || ready || mcReady || mcDownloading);
-  const changelog = parseHotUpdateChangelog(state.availableUi?.notes);
+  const patchMeta =
+    state.availableUi
+    ?? (state.stagedUiVersion && lastPatchRef.current?.version === state.stagedUiVersion ? lastPatchRef.current : null);
+  const changelog = parseHotUpdateChangelog(patchMeta?.notes);
+  const nativeChangelog = parseHotUpdateChangelog(state.nativeUpdate?.notes);
   const prevPatchLabel = state.previousUiVersion ? formatHotPatchLabel(state.previousUiVersion) : '';
   const targetPatchLabel = formatHotPatchLabel(state.stagedUiVersion ?? state.availableUi?.version);
   const mcExpiry = mc ? formatMirrorChyanExpiry(mc.cdkExpiredAt) : null;
@@ -256,10 +284,18 @@ export function MobileHotUpdateControl({
           <Download size={16} />{available && <i aria-hidden="true" />}
         </button>
       )}
-      <dialog className={`m-update-dialog${overlay ? ' is-overlay' : ''}`} ref={dialog} aria-label="版本与热更新">
+      <dialog
+        className={`m-update-dialog${overlay ? ' is-overlay' : ''}`}
+        ref={dialog}
+        aria-label="版本与热更新"
+        onClose={() => setOverlayFocusableSafe(overlay, false)}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) closeDialog();
+        }}
+      >
         <header>
           <h2>版本与热更新</h2>
-          <button type="button" aria-label="关闭" onClick={() => dialog.current?.close()}><X size={18} /></button>
+          <button type="button" aria-label="关闭" onClick={closeDialog}><X size={18} /></button>
         </header>
         <div className="m-update-verbar">
           <span>当前版本</span>
@@ -307,9 +343,32 @@ export function MobileHotUpdateControl({
           </button>
         )}
         {state.nativeUpdate && (
-          <button type="button" onClick={() => { bridge.openNativeUpdate(); sync(); }}>
-            {mc ? `浏览器下载新版 APK · v${state.nativeUpdate.version}` : `下载新版 APK · v${state.nativeUpdate.version}`}
-          </button>
+          <>
+            <div className="m-update-changelog-box is-native">
+              <div className="m-update-changelog-title">
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <ArrowUpCircle size={13} />
+                  客户端整包更新
+                </span>
+                <span>
+                  v{state.nativeUpdate.version}
+                  {state.nativeUpdate.size ? ` · ${formatMirrorChyanBytes(state.nativeUpdate.size)}` : ''}
+                </span>
+              </div>
+              {nativeChangelog.length > 0 ? (
+                <ul className="m-update-changelog-list">
+                  {nativeChangelog.map((item, idx) => <li key={idx}>{item}</li>)}
+                </ul>
+              ) : (
+                <p className="m-update-news" style={{ margin: 0, fontSize: 12.5 }}>
+                  包含底层内核或采集组件升级，请下载新版 APK 覆盖安装。
+                </p>
+              )}
+            </div>
+            <button type="button" onClick={() => { bridge.openNativeUpdate(); sync(); }}>
+              {mc ? `浏览器下载新版 APK · v${state.nativeUpdate.version}` : `下载新版 APK · v${state.nativeUpdate.version}`}
+            </button>
+          </>
         )}
         {mc && (state.nativeUpdate || mcDownloading || mcReady || mc.hasUpdate || mc.error) && (
           <div className="m-mc-native">
@@ -420,6 +479,9 @@ export function MobileHotUpdateControl({
                   className="m-mc-input"
                   value={cdkInput}
                   onChange={e => setCdkInput(e.target.value)}
+                  onPointerDown={() => setOverlayFocusableSafe(overlay, true)}
+                  onFocus={() => setOverlayFocusableSafe(overlay, true)}
+                  onBlur={() => setOverlayFocusableSafe(overlay, false)}
                   placeholder="输入 Mirror酱 CDK"
                   aria-label="Mirror酱 CDK"
                   autoComplete="off"

@@ -111,8 +111,21 @@ function createMirrorChyan({product, userDataDir, nativeVersion, getActiveUiDir,
   }
   async function checkInternal() {
     const c = config();
-    ticket = staged = null; state = blank();
-    if (!snapshot().configured) return;
+    const prevStaged = staged;
+    const prevState = { ...state };
+    const hasVerifiedStaged = Boolean(prevStaged && prevState.status === 'ready' && prevState.stagedFileName && fs.existsSync(prevStaged.dest));
+    if (!snapshot().configured) {
+      ticket = staged = null; state = blank();
+      return;
+    }
+    ticket = null;
+    if (!hasVerifiedStaged) {
+      staged = null;
+      state = blank();
+    } else {
+      state.error = null;
+      state.errorCode = null;
+    }
     state.status = 'checking'; publish();
     const u = url(c.apiBase || 'https://mirrorchyan.com',true);
     u.pathname = '/api/resources/'+encodeURIComponent(c.rid)+'/latest';
@@ -125,20 +138,50 @@ function createMirrorChyan({product, userDataDir, nativeVersion, getActiveUiDir,
     const latest = String(d.version_name).replace(/^[vV]/,'');
     const newer = compareSemver(latest,nativeVersion)>0;
     const expiry = Number(d.cdk_expired_time);
-    Object.assign(state,{latestVersion:latest,hasUpdate:newer,status:newer?'available':'up-to-date',
-      releaseNote:typeof d.release_note === 'string' ? redactSecrets(d.release_note,cdk) : null,
-      filesize:Number.isSafeInteger(d.filesize) && d.filesize>0 ? d.filesize:null,
-      cdkExpiredAt:expiry>0 && Number.isSafeInteger(expiry) ? expiry < 1e11 ? expiry*1000 : expiry : null});
+    const keepStaged = Boolean(hasVerifiedStaged && newer && prevState.latestVersion === latest);
+    if (!keepStaged) {
+      staged = null;
+    }
+    Object.assign(state, blank(), {
+      lastCheckedAt: state.lastCheckedAt,
+      latestVersion: latest,
+      hasUpdate: newer,
+      status: keepStaged ? 'ready' : (newer ? 'available' : 'up-to-date'),
+      releaseNote: typeof d.release_note === 'string' ? redactSecrets(d.release_note, cdk) : null,
+      filesize: Number.isSafeInteger(d.filesize) && d.filesize > 0 ? d.filesize : null,
+      cdkExpiredAt: expiry > 0 && Number.isSafeInteger(expiry) ? expiry < 1e11 ? expiry * 1000 : expiry : null,
+      ...(keepStaged ? {
+        downloadProgress: 100,
+        downloadedBytes: prevState.downloadedBytes,
+        totalBytes: prevState.totalBytes,
+        stagedFileName: prevState.stagedFileName,
+      } : {}),
+    });
     if (newer && d.url && /^[0-9a-f]{64}$/i.test(d.sha256)) {
       ticket = {url:url(d.url,true).href, hash:d.sha256.toLowerCase()}; state.canDownload = true;
     }
   }
-  async function run(fn) {
+  async function run(fn, { preserveReadyOnError = false } = {}) {
     if (busy) return snapshot();
     busy = true;
+    const prevStaged = staged;
+    const prevState = { ...state };
     try { await fn(); } catch (e) {
-      Object.assign(state,{status:'error',errorCode:Number.isInteger(e.code)?e.code:null,
-        error:Number.isInteger(e.code)?businessError(e.code).message:'更新操作失败，请检查网络、文件权限或安装包完整性'});
+      const code = Number.isInteger(e.code) ? e.code : null;
+      const errMsg = code !== null ? businessError(code).message : '更新操作失败，请检查网络、文件权限或安装包完整性';
+      const keepReady = Boolean(
+        preserveReadyOnError
+        && prevStaged
+        && prevState.status === 'ready'
+        && prevState.stagedFileName
+        && fs.existsSync(prevStaged.dest),
+      );
+      if (keepReady) {
+        staged = prevStaged;
+        Object.assign(state, prevState, { status: 'ready', errorCode: code, error: errMsg });
+      } else {
+        Object.assign(state, { status: 'error', errorCode: code, error: errMsg });
+      }
     } finally { busy=false; publish(); }
     return snapshot();
   }
@@ -202,7 +245,7 @@ function createMirrorChyan({product, userDataDir, nativeVersion, getActiveUiDir,
     if(h.digest('hex')!==s.hash) { staged=null; state.stagedFileName=null; throw new Error('安装包已变更'); }
     return s.dest;
   }
-  return {snapshot,check:()=>run(checkInternal),download:()=>run(download),
+  return {snapshot,check:()=>run(checkInternal,{preserveReadyOnError:true}),download:()=>run(download),
     setCdk:value=>run(async()=>{
       if(typeof value!=='string') throw new Error('CDK 无效');
       fs.mkdirSync(path.dirname(secrets),{recursive:true});

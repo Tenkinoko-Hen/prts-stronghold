@@ -109,3 +109,47 @@ test('failed integrity, missing hash, retry cap and business error block launch'
   assert.equal((await f.client.download()).status,'error');assert.equal(f.queue.length,0);
   f.api();await f.client.check();f.queue.push(Response.json({code:7003},{status:403}));assert.equal((await f.client.download()).errorCode,7003);
 });
+test('manifest outage still falls back to MirrorChyan native check and failed recheck preserves verified staged exe', async t => {
+  const {createHotUpdateManager} = require('../electron/hot-update.cjs');
+  const f = fixture(t);
+  const manager = createHotUpdateManager({
+    product: { id: 'test', mirrorchyan: { desktop: { rid: 'active', channel: 'stable' } } },
+    userDataDir: f.dir,
+    builtinDistDir: path.join(f.dir, 'builtin'),
+    nativeVersion: '2.0.0',
+    app: { getPath: () => f.dir, releaseSingleInstanceLock: () => {}, exit: () => {} },
+    shell: { openPath: async () => '' },
+    ossManifestBaseUrl: '',
+    manifestUrl: 'https://api.prts325.top/v1/manifest.json',
+    retryDelayMs: 0,
+    fetchImpl: async (address) => {
+      const u = new URL(address);
+      if (u.host === 'mirrorchyan.com') {
+        return Response.json({ code: 0, data: { ...data, url: null } });
+      }
+      throw new Error('net::ERR_CONNECTION_RESET');
+    },
+  });
+  t.after(() => manager.dispose());
+  const res = await manager.checkForUpdates();
+  assert.equal(res.status, 'available');
+  assert.equal(res.error, null);
+  assert.equal(res.nativeUpdate?.version, '2.1.0');
+  assert.equal(res.mirrorchyan?.hasUpdate, true);
+
+  // Offline / 7003 recheck must preserve an already-verified staged EXE
+  const f2 = fixture(t);
+  f2.api();
+  await f2.client.check();
+  f2.queue.push(new Response(exe));
+  const staged = await f2.client.download();
+  assert.equal(staged.status, 'ready');
+  assert.ok(staged.stagedFileName);
+  f2.queue.push(Response.json({ code: 7003 }, { status: 403 }));
+  const after7003 = await f2.client.check();
+  assert.equal(after7003.status, 'ready');
+  assert.equal(after7003.stagedFileName, staged.stagedFileName);
+  assert.equal(after7003.errorCode, 7003);
+  await f2.client.install();
+  assert.deepEqual(f2.opened, ['opened', 'unlock', 0]);
+});

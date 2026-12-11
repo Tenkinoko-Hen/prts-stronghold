@@ -10,6 +10,7 @@ import {
   ChevronRight,
   Compass,
   Crosshair,
+  Download,
   FileDown,
   Layers,
   LayoutDashboard,
@@ -93,7 +94,7 @@ import {
 } from './battleReports';
 import { isSoloMode, type DeckPoolOperator } from './combatTelemetry';
 import { computeOperatorOdds } from './deckPoolMath';
-import { HotUpdateControl } from './HotUpdateControl';
+import { HotUpdateControl, type HotUpdateSummary } from './HotUpdateControl';
 import { NpcapSetupBanner } from './NpcapSetupBanner';
 import { ShopTargetInlineBar } from './ShopTargetModal';
 import { extractCanonicalEquipNamesFromTexts, SHOP_TARGETS_STORAGE_KEY } from './shopTargetStore';
@@ -183,6 +184,8 @@ export interface MumuDrawerAppProps {
   onRefreshPlaza?(): void;
   onOpenTickets?(): void;
   onOpenLanSync?(): void;
+  hotUpdateSummary?: HotUpdateSummary | null;
+  onOpenHotUpdate?(): void;
   lanEnabled?: boolean;
   guideStage?: 'picker' | 'detail';
   shopOverlay?: ShopOverlayBarState;
@@ -229,6 +232,8 @@ export default function MumuDrawerApp({
   onRefreshPlaza,
   onOpenTickets,
   onOpenLanSync,
+  hotUpdateSummary,
+  onOpenHotUpdate,
   lanEnabled = false,
   guideStage = 'picker',
   shopOverlay,
@@ -780,7 +785,22 @@ export default function MumuDrawerApp({
         </div>
 
         <div className="mumu-top-actions">
-          <HotUpdateControl variant="compact" suppressCloseDialog />
+          {onOpenHotUpdate ? (
+            hotUpdateSummary?.hasUpdate && (
+              <button
+                type="button"
+                data-testid="hot-update-trigger"
+                className={`d-hotupdate-btn is-compact ${hotUpdateSummary.isReady ? 'is-ready' : 'is-available'}`}
+                title="发现可用更新，点击查看详情"
+                onClick={onOpenHotUpdate}
+              >
+                <Download size={11} />
+                <span>{hotUpdateSummary.isReady ? '重启更新' : '热更新'}</span>
+              </button>
+            )
+          ) : (
+            <HotUpdateControl variant="compact" suppressCloseDialog />
+          )}
           {showUnlockHud && (
             <button
               type="button"

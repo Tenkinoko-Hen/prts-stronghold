@@ -3,6 +3,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const MAX_STARTUP_LOG_BYTES = 32 * 1024;
+const NO_SANDBOX_RELAUNCH_FLAGS = [
+  '--prts-no-sandbox',
+  '--no-sandbox',
+  '--disable-gpu-sandbox',
+];
 const SAFE_GPU_RELAUNCH_FLAGS = [
   '--prts-safe-gpu',
   '--disable-gpu',
@@ -43,11 +48,26 @@ function writeStartupPrefs(userDataDir, prefs) {
     fs.mkdirSync(userDataDir, { recursive: true });
     const payload = {
       preferSafeGpu: Boolean(prefs?.preferSafeGpu),
+      ...(prefs && Object.prototype.hasOwnProperty.call(prefs, 'preferNoSandbox')
+        ? { preferNoSandbox: Boolean(prefs.preferNoSandbox) }
+        : {}),
       reason: typeof prefs?.reason === 'string' ? prefs.reason : '',
       updatedAt: typeof prefs?.updatedAt === 'string' && prefs.updatedAt ? prefs.updatedAt : new Date().toISOString(),
     };
     fs.writeFileSync(path.join(userDataDir, STARTUP_PREFS_FILENAME), JSON.stringify(payload, null, 2), 'utf8');
     return true;
+  } catch {
+    return false;
+  }
+}
+
+function isNoSandboxMode({ argv = process.argv, commandLine, startupPrefs } = {}) {
+  const args = Array.isArray(argv) ? argv : [];
+  if (args.includes('--prts-no-sandbox') || args.includes('--no-sandbox') || Boolean(startupPrefs?.preferNoSandbox)) {
+    return true;
+  }
+  try {
+    return Boolean(commandLine && typeof commandLine.hasSwitch === 'function' && commandLine.hasSwitch('no-sandbox'));
   } catch {
     return false;
   }
@@ -71,6 +91,7 @@ function isSafeGpuMode({ argv = process.argv, commandLine, startupPrefs } = {}) 
 function applyStartupGpuWorkarounds({ app, platform = process.platform, argv = process.argv, startupPrefs } = {}) {
   const commandLine = app?.commandLine;
   const safeGpuMode = isSafeGpuMode({ argv, commandLine, startupPrefs });
+  const noSandboxMode = safeGpuMode || isNoSandboxMode({ argv, commandLine, startupPrefs });
   if (platform === 'win32') {
     try {
       commandLine?.appendSwitch?.('disable-gpu-sandbox');
@@ -91,13 +112,34 @@ function applyStartupGpuWorkarounds({ app, platform = process.platform, argv = p
         // ignore switch registration failures
       }
     }
+  } else if (noSandboxMode) {
+    for (const flag of ['disable-gpu-sandbox', 'no-sandbox']) {
+      try {
+        commandLine?.appendSwitch?.(flag);
+      } catch {
+        // ignore switch registration failures
+      }
+    }
   }
   return safeGpuMode;
 }
 
-function buildSafeGpuRelaunchArgs(argv = process.argv) {
+function buildNoSandboxRelaunchArgs(argv = process.argv) {
+  const stripSet = new Set(['--prts-normal-gpu', '--prts-safe-gpu', '--disable-gpu']);
   const baseArgs = Array.isArray(argv)
-    ? argv.slice(1).filter((arg) => typeof arg === 'string' && arg !== '--prts-normal-gpu')
+    ? argv.slice(1).filter((arg) => typeof arg === 'string' && !stripSet.has(arg))
+    : [];
+  const merged = [...baseArgs];
+  for (const flag of NO_SANDBOX_RELAUNCH_FLAGS) {
+    if (!merged.includes(flag)) merged.push(flag);
+  }
+  return merged;
+}
+
+function buildSafeGpuRelaunchArgs(argv = process.argv) {
+  const stripSet = new Set(['--prts-normal-gpu', '--prts-no-sandbox']);
+  const baseArgs = Array.isArray(argv)
+    ? argv.slice(1).filter((arg) => typeof arg === 'string' && !stripSet.has(arg))
     : [];
   const merged = [...baseArgs];
   for (const flag of SAFE_GPU_RELAUNCH_FLAGS) {
@@ -108,13 +150,18 @@ function buildSafeGpuRelaunchArgs(argv = process.argv) {
 
 const SAFE_GPU_FLAG_SET = new Set(SAFE_GPU_RELAUNCH_FLAGS);
 
-function buildNormalGpuRelaunchArgs(argv = process.argv) {
+function buildNormalGpuRelaunchArgs(argv = process.argv, { keepNoSandbox = false } = {}) {
   const baseArgs = Array.isArray(argv)
-    ? argv.slice(1).filter((arg) => typeof arg === 'string' && !SAFE_GPU_FLAG_SET.has(arg))
+    ? argv.slice(1).filter((arg) => typeof arg === 'string' && !SAFE_GPU_FLAG_SET.has(arg) && arg !== '--prts-no-sandbox')
     : [];
   const merged = [...baseArgs];
   if (!merged.includes('--prts-normal-gpu')) {
     merged.push('--prts-normal-gpu');
+  }
+  if (keepNoSandbox) {
+    for (const flag of NO_SANDBOX_RELAUNCH_FLAGS) {
+      if (!merged.includes(flag)) merged.push(flag);
+    }
   }
   return merged;
 }
@@ -128,14 +175,31 @@ function shouldRelaunchForChildProcessGone(
   return !mainWindowShown || details?.reason !== 'clean-exit';
 }
 
-function shouldRelaunchForRenderProcessGone(
+function resolveRenderProcessGoneAction(
   details,
-  { mainWindowShown = false, safeGpuMode = false, hasRelaunched = false, isQuitting = false, rendererRecoverCount = 0 } = {},
+  {
+    mainWindowShown = false,
+    safeGpuMode = false,
+    noSandboxMode = false,
+    hasRelaunched = false,
+    isQuitting = false,
+    rendererRecoverCount = 0,
+  } = {},
 ) {
   if (isQuitting || safeGpuMode || hasRelaunched || !details || details.reason === 'clean-exit') {
-    return false;
+    return 'none';
   }
-  return !mainWindowShown || details.reason === 'launch-failed' || rendererRecoverCount >= 1;
+  if (details.reason === 'launch-failed' && !noSandboxMode) {
+    return 'relaunch-no-sandbox';
+  }
+  if (!mainWindowShown || details.reason === 'launch-failed' || rendererRecoverCount >= 1) {
+    return 'relaunch-safe-gpu';
+  }
+  return 'none';
+}
+
+function shouldRelaunchForRenderProcessGone(details, options = {}) {
+  return resolveRenderProcessGoneAction(details, options) !== 'none';
 }
 
 function truncateString(value, maxLen) {
@@ -265,7 +329,7 @@ function safeGetVersion(app) {
   return 'unknown';
 }
 
-function createStartupLogger({ app, product, safeGpuMode = false, maxBytes = MAX_STARTUP_LOG_BYTES } = {}) {
+function createStartupLogger({ app, product, safeGpuMode = false, noSandboxMode = false, maxBytes = MAX_STARTUP_LOG_BYTES } = {}) {
   const resolveLogPath = () => {
     try {
       const userData = app?.getPath?.('userData');
@@ -288,6 +352,7 @@ function createStartupLogger({ app, product, safeGpuMode = false, maxBytes = MAX
         electron: process.versions?.electron || 'unknown',
         chromium: process.versions?.chrome || 'unknown',
         safeGpu: Boolean(safeGpuMode),
+        noSandbox: Boolean(noSandboxMode),
         ...extra,
       };
       return appendStartupLog(logPath, entry, maxBytes);
@@ -299,14 +364,18 @@ function createStartupLogger({ app, product, safeGpuMode = false, maxBytes = MAX
 
 module.exports = {
   MAX_STARTUP_LOG_BYTES,
+  NO_SANDBOX_RELAUNCH_FLAGS,
   SAFE_GPU_RELAUNCH_FLAGS,
   readStartupPrefs,
   writeStartupPrefs,
+  isNoSandboxMode,
   isSafeGpuMode,
   applyStartupGpuWorkarounds,
+  buildNoSandboxRelaunchArgs,
   buildSafeGpuRelaunchArgs,
   buildNormalGpuRelaunchArgs,
   shouldRelaunchForChildProcessGone,
+  resolveRenderProcessGoneAction,
   shouldRelaunchForRenderProcessGone,
   formatErrorForLog,
   sanitizeLogDetails,

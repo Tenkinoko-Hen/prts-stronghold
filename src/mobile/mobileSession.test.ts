@@ -653,7 +653,62 @@ test('resolveCompScoreTier 与 buildAndroidShopTargetsPayload 校验', async () 
     round: 1,
     enabled: false,
   });
-  assert.deepEqual(emptyPayload, { coreNames: [], transitionNames: [], equipNames: [], enabled: false });
+  assert.deepEqual(emptyPayload, {
+    coreNames: [],
+    transitionNames: [],
+    holdNames: [],
+    equipNames: [],
+    covenantNames: [],
+    autoTriple: true,
+    stopOnGold: true,
+    enabled: false,
+  });
+
+  // 2b. 不跟打自由模式（comp=null）支持自定义干员(核心/追踪/留牌) + 装备 + 凑盟约 + 禁选过滤 + 规则开关
+  const freestylePayload = buildAndroidShopTargetsPayload({
+    comp: null,
+    round: 5,
+    enabled: true,
+    bannedCovenants: ['炎'],
+    bannedOperators: ['砾'],
+    prefs: { autoTriple: false, stopOnGold: false },
+    userState: {
+      customEntries: [
+        { id: 'char_1035_wisdel', kind: 'operator', name: '维什戴尔', tier: 6, mode: 'key' },
+        { id: 'char_237_gravel', kind: 'operator', name: '砾', tier: 1, mode: 'track' },
+        { id: 'char_1014_nearl2', kind: 'operator', name: '耀骑士临光', tier: 5, mode: 'hold' },
+        { id: 'trap_custom_1', kind: 'equip', name: '突击手徽章', tier: 2, mode: 'track' },
+      ],
+      mutedIds: [],
+      covenants: ['炎', '不屈'],
+      presets: [],
+      compOverrides: {},
+    },
+  });
+  assert.deepEqual(freestylePayload.coreNames, ['维什戴尔']);
+  assert.equal(freestylePayload.transitionNames.includes('砾'), false, 'banned custom operator must be excluded');
+  assert.deepEqual(freestylePayload.holdNames, ['耀骑士临光']);
+  assert.deepEqual(freestylePayload.equipNames, ['突击手徽章']);
+  assert.ok(freestylePayload.covenantNames.length > 0, 'unbanned custom covenant 不屈 expands into covenantNames');
+  assert.equal(freestylePayload.autoTriple, false);
+  assert.equal(freestylePayload.stopOnGold, false);
+
+  // 2c. Lite 纯净版强制忽略 comp，只响应玩家自由定目标
+  const litePayload = buildAndroidShopTargetsPayload({
+    comp: seq1Comp,
+    round: 8,
+    enabled: true,
+    productMode: 'telemetry',
+    userState: {
+      customEntries: [{ id: 'char_1035_wisdel', kind: 'operator', name: '维什戴尔', tier: 6, mode: 'key' }],
+      mutedIds: [],
+      covenants: [],
+      presets: [],
+      compOverrides: {},
+    },
+  });
+  assert.deepEqual(litePayload.coreNames, ['维什戴尔']);
+  assert.deepEqual(litePayload.equipNames, []);
 
   // 3. parseHudPrefsJson 新增 shopHighlight 与 cutoutMarginPct 字段解析
   const defaultHud = parseHudPrefsJson('{}');
@@ -751,4 +806,44 @@ test('悬浮抽屉移除扫盟约入口、禁选红标激活、分档评分胶�
   assert.match(runningHtml, /class="m-ov-picker-chip"[^>]*>禁选\(0\)/);
   assert.doesNotMatch(runningHtml, /m-ov-picker-chip is-ban-active/);
   assert.doesNotMatch(runningHtml, /m-ov-capture-banner/);
+  assert.match(runningHtml, /自定义描框库/);
+  assert.match(runningHtml, /打开商店描框目标库/);
+});
+
+test('MobileShopTargetSheet 完整版与 Lite 纯净版 SSR 渲染与零攻略泄漏校验', async () => {
+  const { MobileShopTargetSheet } = await import('./MobileShopTargetSheet');
+  const seq1Comp = { ...META_COMPS[0], seasonId: 'ACT3AUTOCHESS-V3_1_1' };
+
+  const fullHtml = renderToStaticMarkup(createElement(MobileShopTargetSheet, {
+    open: true,
+    onClose: () => {},
+    productMode: 'full',
+    overlay: true,
+    enabled: true,
+    onToggleEnabled: () => {},
+    comp: seq1Comp,
+    round: 6,
+    bannedCovenants: ['炎'],
+    bannedOperators: [],
+  }));
+  assert.match(fullHtml, /商店描框库/);
+  assert.match(fullHtml, /差1追金自动框/);
+  assert.match(fullHtml, /精锐后停框/);
+  assert.match(fullHtml, /干员 \(/);
+  assert.match(fullHtml, /装备 \(/);
+  assert.match(fullHtml, /凑盟约 \(/);
+  assert.match(fullHtml, new RegExp(seq1Comp.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+
+  const liteHtml = renderToStaticMarkup(createElement(MobileShopTargetSheet, {
+    open: true,
+    onClose: () => {},
+    productMode: 'telemetry',
+    overlay: true,
+    enabled: true,
+    onToggleEnabled: () => {},
+    comp: seq1Comp,
+    round: 6,
+  }));
+  assert.match(liteHtml, /自由选牌/);
+  assert.doesNotMatch(liteHtml, new RegExp(seq1Comp.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'Lite mode must never leak Full comp title');
 });

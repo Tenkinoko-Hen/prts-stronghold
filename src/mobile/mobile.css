@@ -3521,3 +3521,13 @@ html[data-theme="endfield"] .mobile-app.is-overlay.is-overlay-hud-v2 {
   flex-wrap: wrap;
   gap: 6px;
 }
+.m-ov-tool-btn.is-shop {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.m-ov-shop-lib-btn {
+  margin-left: 2px;
+  border-color: color-mix(in srgb, var(--ov-accent) 62%, transparent) !important;
+  color: var(--ov-accent) !important;
+}

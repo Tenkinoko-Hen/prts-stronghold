@@ -4,7 +4,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const electron = require('electron');
 const { BrowserWindow, screen } = electron && typeof electron === 'object' ? electron : {};
-const { isSafeGpuMode } = require('./startup-guard.cjs');
+const { isNoSandboxMode, isSafeGpuMode } = require('./startup-guard.cjs');
 
 const HUD_SHORTCUT = 'CommandOrControl+Shift+F10';
 const HUD_COLLAPSE_SHORTCUT_DEFAULTS = ['Alt+Z', 'F8'];
@@ -872,6 +872,7 @@ function installHudOverlay({ app, mainWindow, ipcMain, globalShortcut, product, 
       ? clampHudBoundsToWorkArea({ x: posSeed.x, y: posSeed.y, width, height }, workArea)
       : computeDockedHudBounds(state.dock, { width, height }, workArea);
     const safeGpu = resolveSafeGpu();
+    const noSandbox = safeGpu || isNoSandboxMode({ argv: process.argv, commandLine: app?.commandLine });
     if (state.safeGpu !== safeGpu) {
       state = { ...state, safeGpu };
     }
@@ -901,7 +902,7 @@ function installHudOverlay({ app, mainWindow, ipcMain, globalShortcut, product, 
         additionalArguments: [`--prts-mode=${product.mode}`],
         contextIsolation: true,
         nodeIntegration: false,
-        sandbox: !safeGpu,
+        sandbox: !safeGpu && !noSandbox,
       },
     });
     hudWindow = win;

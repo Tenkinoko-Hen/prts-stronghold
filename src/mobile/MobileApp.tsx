@@ -39,7 +39,17 @@ import {
 import { MOBILE_FAVORITES_KEY, MOBILE_SESSION_KEY, mobileReducer, restoreFavorites, restoreSession, toggleFavoriteId, type OperatorOwnership } from './mobileSession';
 import { useCovenantScanner } from './CovenantScanner';
 import type { CovenantScan } from './covenantScan';
-import { deriveCompShopTargets } from '../desktop/shopTargetStore';
+import {
+  readLocalShopOverlayPrefs,
+  readShopTargetUserState,
+  subscribeShopTargets,
+} from '../desktop/shopTargetStore';
+import {
+  buildAndroidShopTargetsPayload,
+  MobileShopTargetSheet,
+  type AndroidShopTargetsPayload,
+} from './MobileShopTargetSheet';
+export { buildAndroidShopTargetsPayload, type AndroidShopTargetsPayload };
 import { resolveOperatorAvatars } from '../data/prtsAvatars';
 import { mentionedOperators, roundOperators } from './guideContent';
 import {
@@ -339,69 +349,6 @@ export function resolveCompScoreTier(
   if (score >= 82) return 'tier-a';
   return 'tier-b';
 }
-
-export interface AndroidShopTargetsPayload {
-  coreNames: string[];
-  transitionNames: string[];
-  equipNames: string[];
-  enabled: boolean;
-}
-
-export function buildAndroidShopTargetsPayload(input: {
-  comp: MetaCompGuide | null | undefined;
-  round: number;
-  liveShopLevel?: number | null;
-  bannedCovenants?: readonly string[];
-  bannedOperators?: readonly string[];
-  enabled: boolean;
-}): AndroidShopTargetsPayload {
-  if (!input.comp) {
-    return { coreNames: [], transitionNames: [], equipNames: [], enabled: input.enabled };
-  }
-  const targets = deriveCompShopTargets({
-    comp: input.comp,
-    hasExplicitComp: true,
-    round: input.round,
-    liveShopLevel: input.liveShopLevel,
-    bannedCovenants: input.bannedCovenants,
-    bannedOperators: input.bannedOperators,
-    productMode: 'full',
-  });
-  const coreNames: string[] = [];
-  const coreSet = new Set<string>();
-  const transitionNames: string[] = [];
-  const transitionSet = new Set<string>();
-  const equipNames: string[] = [];
-  const equipSet = new Set<string>();
-
-  for (const entry of targets) {
-    const name = entry.name.trim();
-    if (!name) continue;
-    if (entry.kind === 'operator') {
-      if (entry.mode === 'key') {
-        if (!coreSet.has(name)) {
-          coreSet.add(name);
-          coreNames.push(name);
-        }
-      } else if (!transitionSet.has(name)) {
-        transitionSet.add(name);
-        transitionNames.push(name);
-      }
-    } else if (entry.kind === 'equip') {
-      if (!equipSet.has(name)) {
-        equipSet.add(name);
-        equipNames.push(name);
-      }
-    }
-  }
-
-  return {
-    coreNames,
-    transitionNames: transitionNames.filter(name => !coreSet.has(name)),
-    equipNames,
-    enabled: input.enabled,
-  };
-}
 const EMPTY_OWNED_MAP: Record<string, OperatorOwnership> = {};
 const opSearchIndexCache = new Map<string, string>();
 function canonicalOpName(rawName: string): string {
@@ -564,6 +511,13 @@ export default function MobileApp(props: MobileAppProps) {
   const [zoom, setZoom] = useState(100);
   const [help, setHelp] = useState(false);
   const [lanModal, setLanModal] = useState(false);
+  const [shopTargetSheetOpen, setShopTargetSheetOpen] = useState(false);
+  const [shopTargetState, setShopTargetState] = useState(() => readShopTargetUserState());
+  const [shopTargetPrefs, setShopTargetPrefs] = useState(() => readLocalShopOverlayPrefs());
+  useEffect(() => subscribeShopTargets(() => {
+    setShopTargetState(readShopTargetUserState());
+    setShopTargetPrefs(readLocalShopOverlayPrefs());
+  }), []);
   const [ovForceArmed, setOvForceArmed] = useState(false);
   useEffect(() => {
     if (!ovForceArmed) return;
@@ -1039,6 +993,9 @@ export default function MobileApp(props: MobileAppProps) {
       bannedCovenants: session.bans.bannedCovenants,
       bannedOperators: session.bans.bannedOperators,
       enabled: hudPrefs.shopHighlight,
+      userState: shopTargetState,
+      prefs: shopTargetPrefs,
+      productMode: 'full',
     }));
   }, [
     overlay,
@@ -1048,6 +1005,8 @@ export default function MobileApp(props: MobileAppProps) {
     session.bans.bannedCovenants,
     session.bans.bannedOperators,
     hudPrefs.shopHighlight,
+    shopTargetState,
+    shopTargetPrefs,
   ]);
   const lastSentShopTargetsRef = useRef<string>('');
   useEffect(() => {
@@ -1508,6 +1467,13 @@ export default function MobileApp(props: MobileAppProps) {
                 >
                   关
                 </button>
+                <button
+                  type="button"
+                  className="m-ov-shop-lib-btn"
+                  onClick={() => setShopTargetSheetOpen(true)}
+                >
+                  定目标
+                </button>
               </div>
               <div className="m-ov-comp-ctrl-group">
                 <span>屏距微调</span>
@@ -1630,6 +1596,16 @@ export default function MobileApp(props: MobileAppProps) {
           </button>
 
           <div className="m-ov-tools">
+            <button
+              type="button"
+              className={`m-ov-tool-btn is-shop${hudPrefs.shopHighlight ? ' is-active' : ''}`}
+              aria-label="打开商店描框目标库（自定义抓牌、装备与凑盟约）"
+              title="商店描框库（自由选牌 / 装备 / 凑盟约）"
+              onClick={() => setShopTargetSheetOpen(true)}
+            >
+              <Crosshair size={12} aria-hidden="true" />
+              <span>描框</span>
+            </button>
             {hasNativeHudV2 && (
               <>
                 {isLandscapeViewport && (
@@ -1868,6 +1844,13 @@ export default function MobileApp(props: MobileAppProps) {
                 <button type="button" className="m-ov-inline-cta" onClick={() => setOvPickerOpen(true)}>
                   打开换阵搜索
                 </button>
+                <button
+                  type="button"
+                  className="m-ov-picker-chip"
+                  onClick={() => setShopTargetSheetOpen(true)}
+                >
+                  <Crosshair size={11} aria-hidden="true" /> 自定义描框库
+                </button>
               </div>
               {banPreviewPool.length > 0 && (
                 <div className="m-ov-picker-list" style={{ maxHeight: 'none' }}>
@@ -1903,6 +1886,15 @@ export default function MobileApp(props: MobileAppProps) {
         </button>
       )}
       {(lanSync.supported || lanHost.supported) && <button className={`m-icon-button m-lan-trigger${(lanSync.lan?.status === 'connected' || lanHost.hostState?.enabled) ? ' is-connected' : ''}`} aria-label="无线副屏与投屏配对" title="无线副屏与投屏配对" onClick={() => setLanModal(true)}><Wifi size={16} /></button>}
+      <button
+        type="button"
+        className="m-icon-button"
+        aria-label="商店描框目标库"
+        title="商店描框目标库（自定义抓牌/装备/盟约预设）"
+        onClick={() => setShopTargetSheetOpen(true)}
+      >
+        <Crosshair size={16} />
+      </button>
       <button
         type="button"
         className={`m-workbar-ticket-btn${adminOpenTickets > 0 ? ' has-alert' : ''}`}
@@ -2860,6 +2852,19 @@ export default function MobileApp(props: MobileAppProps) {
       onRequireAuth={hint => setAuthModalState({ open: true, hint })}
       onOpenImage={openImage}
       onAdminOpenCountChange={setAdminOpenTickets}
+    />
+    <MobileShopTargetSheet
+      open={shopTargetSheetOpen}
+      onClose={() => setShopTargetSheetOpen(false)}
+      productMode="full"
+      overlay={overlay}
+      enabled={hudPrefs.shopHighlight}
+      onToggleEnabled={handleSetShopHighlightEnabled}
+      comp={comp}
+      round={round}
+      liveShopLevel={liveShopLevel}
+      bannedCovenants={session.bans.bannedCovenants}
+      bannedOperators={session.bans.bannedOperators}
     />
   </div>;
 }

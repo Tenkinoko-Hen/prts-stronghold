@@ -7,14 +7,18 @@ const test = require('node:test');
 
 const {
   MAX_STARTUP_LOG_BYTES,
+  NO_SANDBOX_RELAUNCH_FLAGS,
   SAFE_GPU_RELAUNCH_FLAGS,
   readStartupPrefs,
   writeStartupPrefs,
+  isNoSandboxMode,
   isSafeGpuMode,
   applyStartupGpuWorkarounds,
+  buildNoSandboxRelaunchArgs,
   buildSafeGpuRelaunchArgs,
   buildNormalGpuRelaunchArgs,
   shouldRelaunchForChildProcessGone,
+  resolveRenderProcessGoneAction,
   shouldRelaunchForRenderProcessGone,
   appendStartupLog,
   createStartupLogger,
@@ -241,15 +245,21 @@ test('electron/*.cjs modules pass Node syntax check and main.cjs includes all st
   assert.ok(mainSource.includes('applyStartupGpuWorkarounds'));
   assert.ok(mainSource.includes('readStartupPrefs'));
   assert.ok(mainSource.includes('writeStartupPrefs'));
-  assert.ok(mainSource.includes('shouldRelaunchForRenderProcessGone'));
+  assert.ok(mainSource.includes('resolveRenderProcessGoneAction'));
   assert.ok(mainSource.includes("once('did-finish-load'"));
   assert.ok(mainSource.includes("logStartup('safe-gpu-pref-saved')"));
+  assert.ok(mainSource.includes("logStartup('no-sandbox-pref-saved')"));
+  assert.ok(mainSource.includes("logStartup('renderer-no-sandbox-relaunch'"));
   assert.ok(mainSource.includes("logStartup('renderer-safe-relaunch'"));
   assert.ok(mainSource.indexOf('desktop.useIsolatedUserData') < mainSource.indexOf('applyStartupGpuWorkarounds('));
   assert.ok(!/\bapp\.relaunch\(\s*\)/.test(mainSource), 'must not call bare app.relaunch() without args');
   assert.ok(!mainSource.includes('显存或系统资源压力'), 'must not show misleading VRAM pressure dialog text');
   assert.ok(mainSource.includes('终端渲染进程意外中断（《明日方舟》运行不受影响）。'));
-  assert.ok(mainSource.includes('sandbox: !safeGpuMode'));
+  assert.ok(mainSource.includes('sandbox: !safeGpuMode && !noSandboxMode'));
+  const hudSource = fs.readFileSync(path.join(electronDir, 'hud-overlay.cjs'), 'utf8');
+  const gameOverlaySource = fs.readFileSync(path.join(electronDir, 'game-overlay.cjs'), 'utf8');
+  assert.ok(hudSource.includes('isNoSandboxMode') && hudSource.includes('sandbox: !safeGpu && !noSandbox'));
+  assert.ok(gameOverlaySource.includes('isNoSandboxMode') && gameOverlaySource.includes('sandbox: !safeGpu && !isNoSandboxMode('));
   assert.ok(mainSource.includes("app.on('child-process-gone'"));
   assert.ok(mainSource.includes("mainWindow.webContents.on('did-fail-load'"));
   assert.ok(mainSource.includes('ready-to-show-timeout'));
@@ -431,6 +441,120 @@ test('shouldRelaunchForRenderProcessGone prevents popup loops and allows single 
     ),
     false,
   );
+});
+
+test('two-tier recovery separates exitCode 18 noSandbox (GPU kept ON) from safeGpu fallback', () => {
+  // Tier 1: launch-failed (e.g. Windows SBOX exitCode 18 under admin elevation) -> no-sandbox only, GPU stays ON
+  assert.equal(
+    resolveRenderProcessGoneAction(
+      { reason: 'launch-failed', exitCode: 18 },
+      { mainWindowShown: false, safeGpuMode: false, noSandboxMode: false, hasRelaunched: false, isQuitting: false, rendererRecoverCount: 0 },
+    ),
+    'relaunch-no-sandbox',
+  );
+  // Tier 2 escalation: still launch-failed after already running with noSandboxMode -> escalate to safeGpu
+  assert.equal(
+    resolveRenderProcessGoneAction(
+      { reason: 'launch-failed', exitCode: 18 },
+      { mainWindowShown: false, safeGpuMode: false, noSandboxMode: true, hasRelaunched: false, isQuitting: false, rendererRecoverCount: 0 },
+    ),
+    'relaunch-safe-gpu',
+  );
+  // Non-launch-failed pre-show crash -> safeGpu directly
+  assert.equal(
+    resolveRenderProcessGoneAction(
+      { reason: 'crashed', exitCode: -1073741819 },
+      { mainWindowShown: false, safeGpuMode: false, noSandboxMode: false, hasRelaunched: false, isQuitting: false, rendererRecoverCount: 0 },
+    ),
+    'relaunch-safe-gpu',
+  );
+  // Already in safeGpu -> no further relaunch
+  assert.equal(
+    resolveRenderProcessGoneAction(
+      { reason: 'launch-failed', exitCode: 18 },
+      { mainWindowShown: false, safeGpuMode: true, noSandboxMode: true, hasRelaunched: false, isQuitting: false, rendererRecoverCount: 0 },
+    ),
+    'none',
+  );
+
+  // noSandboxMode appends no-sandbox without disabling GPU hardware acceleration
+  assert.equal(isNoSandboxMode({ argv: ['app.exe'] }), false);
+  assert.equal(isNoSandboxMode({ argv: ['app.exe', '--prts-no-sandbox'] }), true);
+  assert.equal(isNoSandboxMode({ argv: ['app.exe'], startupPrefs: { preferNoSandbox: true } }), true);
+  assert.equal(isNoSandboxMode({ argv: ['app.exe'], commandLine: { hasSwitch: (s) => s === 'no-sandbox' } }), true);
+
+  const switchesNoSandbox = [];
+  let hwDisabledNoSandbox = false;
+  const noSandboxResult = applyStartupGpuWorkarounds({
+    platform: 'win32',
+    argv: ['app.exe', '--prts-no-sandbox'],
+    startupPrefs: { preferSafeGpu: false, preferNoSandbox: true },
+    app: {
+      disableHardwareAcceleration: () => { hwDisabledNoSandbox = true; },
+      commandLine: {
+        hasSwitch: () => false,
+        appendSwitch: (s) => switchesNoSandbox.push(s),
+      },
+    },
+  });
+  assert.equal(noSandboxResult, false);
+  assert.equal(hwDisabledNoSandbox, false);
+  assert.ok(switchesNoSandbox.includes('no-sandbox'));
+  assert.ok(switchesNoSandbox.includes('disable-gpu-sandbox'));
+  assert.ok(!switchesNoSandbox.includes('disable-gpu'));
+
+  // Relaunch arg builders cleanly switch between tiers without contradictions
+  const tier1Args = buildNoSandboxRelaunchArgs(['C:\\app.exe', '--foo', '--prts-normal-gpu', '--prts-safe-gpu', '--disable-gpu']);
+  assert.deepEqual(tier1Args, ['--foo', '--prts-no-sandbox', '--no-sandbox', '--disable-gpu-sandbox']);
+  for (const flag of NO_SANDBOX_RELAUNCH_FLAGS) {
+    assert.ok(tier1Args.includes(flag));
+  }
+  const tier2Args = buildSafeGpuRelaunchArgs(['C:\\app.exe', ...tier1Args]);
+  assert.ok(!tier2Args.includes('--prts-no-sandbox'));
+  assert.ok(tier2Args.includes('--prts-safe-gpu'));
+  assert.ok(tier2Args.includes('--disable-gpu'));
+
+  // Manual recovery preserves noSandbox when requested while clearing safeGpu flags
+  const normalKeepNoSandbox = buildNormalGpuRelaunchArgs(
+    ['C:\\app.exe', '--foo', '--prts-safe-gpu', '--disable-gpu', '--no-sandbox'],
+    { keepNoSandbox: true },
+  );
+  assert.ok(normalKeepNoSandbox.includes('--prts-normal-gpu'));
+  assert.ok(normalKeepNoSandbox.includes('--prts-no-sandbox'));
+  assert.ok(normalKeepNoSandbox.includes('--no-sandbox'));
+  assert.ok(!normalKeepNoSandbox.includes('--prts-safe-gpu'));
+  assert.ok(!normalKeepNoSandbox.includes('--disable-gpu'));
+
+  // startup-prefs & logger persist and record preferNoSandbox independently
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prts-nosandbox-prefs-'));
+  try {
+    assert.equal(
+      writeStartupPrefs(tmpDir, {
+        preferSafeGpu: false,
+        preferNoSandbox: true,
+        reason: 'auto-no-sandbox',
+        updatedAt: '2026-12-12T00:00:00.000Z',
+      }),
+      true,
+    );
+    const saved = readStartupPrefs(tmpDir);
+    assert.equal(saved.preferSafeGpu, false);
+    assert.equal(saved.preferNoSandbox, true);
+    assert.equal(saved.reason, 'auto-no-sandbox');
+
+    const logStartup = createStartupLogger({
+      app: { getPath: () => tmpDir, getVersion: () => '3.2.5' },
+      product: { id: 'stronghold' },
+      safeGpuMode: false,
+      noSandboxMode: true,
+    });
+    assert.equal(logStartup('startup'), true);
+    const [entry] = fs.readFileSync(path.join(tmpDir, 'startup.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(entry.safeGpu, false);
+    assert.equal(entry.noSandbox, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test('createStartupLogger preserves mainWindowShown and rendererRecoverCount fields', () => {

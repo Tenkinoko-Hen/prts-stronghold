@@ -17,12 +17,14 @@ const { computeMumuDrawerBounds, computeMumuHudBounds } = require('./mumu-layout
 const { loadRuntimeProduct, brandingAssetPath } = require('./product-runtime.cjs');
 const {
   applyStartupGpuWorkarounds,
+  buildNoSandboxRelaunchArgs,
   buildNormalGpuRelaunchArgs,
   buildSafeGpuRelaunchArgs,
   createStartupLogger,
+  isNoSandboxMode,
   readStartupPrefs,
+  resolveRenderProcessGoneAction,
   shouldRelaunchForChildProcessGone,
-  shouldRelaunchForRenderProcessGone,
   writeStartupPrefs,
 } = require('./startup-guard.cjs');
 
@@ -63,8 +65,13 @@ const safeGpuMode = applyStartupGpuWorkarounds({
   argv: process.argv,
   startupPrefs,
 });
+const noSandboxMode = safeGpuMode || isNoSandboxMode({
+  argv: process.argv,
+  commandLine: app?.commandLine,
+  startupPrefs,
+});
 
-const logStartup = createStartupLogger({ app, product, safeGpuMode });
+const logStartup = createStartupLogger({ app, product, safeGpuMode, noSandboxMode });
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
@@ -129,13 +136,19 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     isQuitting = true;
     try { app.releaseSingleInstanceLock(); } catch {}
     app.relaunch({
-      args: safeGpuMode ? buildSafeGpuRelaunchArgs(process.argv) : process.argv.slice(1),
+      args: safeGpuMode
+        ? buildSafeGpuRelaunchArgs(process.argv)
+        : noSandboxMode
+          ? buildNoSandboxRelaunchArgs(process.argv)
+          : process.argv.slice(1),
     });
     app.exit(0);
   };
   const relaunchNormalGpu = () => {
+    const keepNoSandbox = Boolean(startupPrefs.preferNoSandbox);
     if (writeStartupPrefs(userDataDir, {
       preferSafeGpu: false,
+      ...(keepNoSandbox ? { preferNoSandbox: true } : {}),
       reason: 'manual-normal-gpu',
       updatedAt: new Date().toISOString(),
     })) {
@@ -145,7 +158,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     isQuitting = true;
     try { app.releaseSingleInstanceLock(); } catch {}
     app.relaunch({
-      args: buildNormalGpuRelaunchArgs(process.argv),
+      args: buildNormalGpuRelaunchArgs(process.argv, { keepNoSandbox }),
     });
     app.exit(0);
   };
@@ -373,7 +386,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
       ],
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: !safeGpuMode,
+      sandbox: !safeGpuMode && !noSandboxMode,
       backgroundThrottling: false,
     },
   });
@@ -1148,15 +1161,33 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     ) {
       if (writeStartupPrefs(userDataDir, {
         preferSafeGpu: true,
+        ...(startupPrefs.preferNoSandbox ? { preferNoSandbox: true } : {}),
         reason: 'auto-recovery',
         updatedAt: new Date().toISOString(),
       })) {
         startupPrefs.preferSafeGpu = true;
         logStartup('safe-gpu-pref-saved');
       }
+    } else if (
+      !safeGpuMode
+      && noSandboxMode
+      && process.argv.includes('--prts-no-sandbox')
+      && (!startupPrefs.preferNoSandbox || startupPrefs.preferSafeGpu)
+    ) {
+      if (writeStartupPrefs(userDataDir, {
+        preferSafeGpu: false,
+        preferNoSandbox: true,
+        reason: 'auto-no-sandbox',
+        updatedAt: new Date().toISOString(),
+      })) {
+        startupPrefs.preferSafeGpu = false;
+        startupPrefs.preferNoSandbox = true;
+        logStartup('no-sandbox-pref-saved');
+      }
     } else if (process.argv.includes('--prts-normal-gpu') && startupPrefs.preferSafeGpu) {
       if (writeStartupPrefs(userDataDir, {
         preferSafeGpu: false,
+        ...(startupPrefs.preferNoSandbox ? { preferNoSandbox: true } : {}),
         reason: 'manual-normal-gpu',
         updatedAt: new Date().toISOString(),
       })) {
@@ -1177,13 +1208,29 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     const now = Date.now();
     if (now - lastRendererCrashAt > 60_000) rendererRecoverCount = 0;
     lastRendererCrashAt = now;
-    if (shouldRelaunchForRenderProcessGone(details, {
+    const recoveryAction = resolveRenderProcessGoneAction(details, {
       mainWindowShown,
       safeGpuMode,
+      noSandboxMode,
       hasRelaunched: hasRelaunchedForGpu,
       isQuitting,
       rendererRecoverCount,
-    })) {
+    });
+    if (recoveryAction === 'relaunch-no-sandbox') {
+      hasRelaunchedForGpu = true;
+      isQuitting = true;
+      logStartup('renderer-no-sandbox-relaunch', {
+        reason: details?.reason,
+        exitCode: details?.exitCode,
+        mainWindowShown,
+        rendererRecoverCount,
+      });
+      try { app.releaseSingleInstanceLock(); } catch {}
+      app.relaunch({ args: buildNoSandboxRelaunchArgs(process.argv) });
+      app.exit(0);
+      return;
+    }
+    if (recoveryAction === 'relaunch-safe-gpu') {
       hasRelaunchedForGpu = true;
       isQuitting = true;
       logStartup('renderer-safe-relaunch', {

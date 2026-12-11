@@ -5,6 +5,7 @@ import {
   BookOpen,
   ChevronLeft,
   ChevronRight,
+  Crosshair,
   Download,
   ListTree,
   MessageSquarePlus,
@@ -63,6 +64,12 @@ import './mobileClosureTheme.css';
 import './mobileTerminalThemes.css';
 import '../desktop/careerArchive.css';
 import { MobileHotUpdateControl, type MobileHotUpdateSummary } from './MobileHotUpdateControl';
+import {
+  readLocalShopOverlayPrefs,
+  readShopTargetUserState,
+  subscribeShopTargets,
+} from '../desktop/shopTargetStore';
+import { buildAndroidShopTargetsPayload, MobileShopTargetSheet } from './MobileShopTargetSheet';
 import { isOverlayRuntime } from './RoundSync';
 
 const MatchReport = lazy(() => import('./MatchReport'));
@@ -188,6 +195,8 @@ export default function TelemetryMobileApp() {
     setRibbonDock?(dock: 'center' | 'right' | 'left'): void;
     setLeftCompanionStyle?(style: 'minimal' | 'frosted'): void;
     setCutoutMarginPct?(pct: number): void;
+    setShopTargets?(json: string): void;
+    setShopHighlightEnabled?(enabled: boolean): void;
     toggleLegacyBall?(): boolean;
   };
   const getLiteOverlayBridge = () =>
@@ -205,6 +214,7 @@ export default function TelemetryMobileApp() {
     leftStyle: 'minimal' | 'frosted';
     cutoutMarginPct: number;
     legacyBall: boolean;
+    shopHighlight: boolean;
   }>(() => {
     try {
       const raw = getLiteOverlayBridge()?.getHudPrefsJson?.();
@@ -214,17 +224,53 @@ export default function TelemetryMobileApp() {
           leftStyle: 'minimal' | 'frosted';
           cutoutMarginPct: number;
           legacyBall: boolean;
+          shopHighlight: boolean;
         }>;
         return {
           dock: parsed.dock === 'left' || parsed.dock === 'right' ? parsed.dock : 'center',
           leftStyle: parsed.leftStyle === 'frosted' ? 'frosted' : 'minimal',
           cutoutMarginPct: typeof parsed.cutoutMarginPct === 'number' ? parsed.cutoutMarginPct : -1,
           legacyBall: Boolean(parsed.legacyBall),
+          shopHighlight: typeof parsed.shopHighlight === 'boolean' ? parsed.shopHighlight : true,
         };
       }
     } catch { /* ignore */ }
-    return { dock: 'center', leftStyle: 'minimal', cutoutMarginPct: -1, legacyBall: false };
+    return { dock: 'center', leftStyle: 'minimal', cutoutMarginPct: -1, legacyBall: false, shopHighlight: true };
   });
+  const [shopTargetSheetOpen, setShopTargetSheetOpen] = useState(false);
+  const [shopTargetState, setShopTargetState] = useState(() => readShopTargetUserState());
+  const [shopTargetPrefs, setShopTargetPrefs] = useState(() => readLocalShopOverlayPrefs());
+  useEffect(() => subscribeShopTargets(() => {
+    setShopTargetState(readShopTargetUserState());
+    setShopTargetPrefs(readLocalShopOverlayPrefs());
+  }), []);
+  const handleSetLiteShopHighlight = useCallback((next: boolean) => {
+    getLiteOverlayBridge()?.setShopHighlightEnabled?.(next);
+    setLiteHudPrefs(prev => ({ ...prev, shopHighlight: next }));
+  }, []);
+  useEffect(() => {
+    if (!overlay) return;
+    const onHudPrefsChanged = (event: Event) => {
+      const detail = (event as CustomEvent)?.detail;
+      if (!detail || typeof detail !== 'object') return;
+      const obj = detail as Partial<{
+        dock: string;
+        leftStyle: string;
+        cutoutMarginPct: number;
+        legacyBall: boolean;
+        shopHighlight: boolean;
+      }>;
+      setLiteHudPrefs(prev => ({
+        dock: obj.dock === 'left' || obj.dock === 'right' || obj.dock === 'center' ? obj.dock : prev.dock,
+        leftStyle: obj.leftStyle === 'frosted' || obj.leftStyle === 'minimal' ? obj.leftStyle : prev.leftStyle,
+        cutoutMarginPct: typeof obj.cutoutMarginPct === 'number' ? obj.cutoutMarginPct : prev.cutoutMarginPct,
+        legacyBall: typeof obj.legacyBall === 'boolean' ? obj.legacyBall : prev.legacyBall,
+        shopHighlight: typeof obj.shopHighlight === 'boolean' ? obj.shopHighlight : prev.shopHighlight,
+      }));
+    };
+    window.addEventListener('prts-hud-prefs-changed', onHudPrefsChanged);
+    return () => window.removeEventListener('prts-hud-prefs-changed', onHudPrefsChanged);
+  }, [overlay]);
   const lanHost = useMobileLanHost();
   const [fontScale, setFontScale] = useState<FontScaleId>(() => readFontScale());
   useEffect(() => subscribeFontScale(setFontScale), []);
@@ -351,6 +397,46 @@ export default function TelemetryMobileApp() {
   }, [plazaSession?.token, plazaSession?.user?.isAdmin]);
 
   const curRound = Math.max(1, Math.min(15, capture?.round || 1));
+  const liteSelfShopLevel = useMemo(() => {
+    if (!capture) return null;
+    const selfSeatObj = capture.seats?.find(s => s.isSelf || s.seat === capture.selfSeat);
+    const fromSeat = selfSeatObj?.shopLevel ?? 0;
+    const fromMap = capture.selfSeat != null ? (capture.shopLevels?.[String(capture.selfSeat)] ?? 0) : 0;
+    const best = Math.max(fromSeat, fromMap);
+    return best > 0 ? best : null;
+  }, [capture]);
+  const liteShopTargetsJson = useMemo(() => {
+    if (!overlay) return '';
+    return JSON.stringify(buildAndroidShopTargetsPayload({
+      comp: null,
+      round: curRound,
+      liveShopLevel: liteSelfShopLevel,
+      bannedCovenants: capture?.bannedCovenants,
+      bannedOperators: capture?.bannedOperators,
+      enabled: liteHudPrefs.shopHighlight,
+      userState: shopTargetState,
+      prefs: shopTargetPrefs,
+      productMode: 'telemetry',
+    }));
+  }, [
+    overlay,
+    curRound,
+    liteSelfShopLevel,
+    capture?.bannedCovenants,
+    capture?.bannedOperators,
+    liteHudPrefs.shopHighlight,
+    shopTargetState,
+    shopTargetPrefs,
+  ]);
+  const lastLiteShopTargetsRef = useRef<string>('');
+  useEffect(() => {
+    if (!overlay || !liteShopTargetsJson) return;
+    const bridge = getLiteOverlayBridge();
+    if (!bridge?.setShopTargets) return;
+    if (liteShopTargetsJson === lastLiteShopTargetsRef.current) return;
+    lastLiteShopTargetsRef.current = liteShopTargetsJson;
+    bridge.setShopTargets(liteShopTargetsJson);
+  }, [overlay, liteShopTargetsJson]);
   const rounds = useMemo(() => (Array.isArray(capture?.rounds) ? capture.rounds : []), [capture?.rounds]);
   const allWaves: MobileCaptureWave[] = useMemo(() => (Array.isArray(capture?.allWaves) ? capture.allWaves : []), [capture?.allWaves]);
   const nextTwoWaves: MobileCaptureWave[] = useMemo(
@@ -446,6 +532,16 @@ export default function TelemetryMobileApp() {
           <span className="mlite-brand-name">{PRODUCT_BRAND.shortName}</span>
         </div>
         <div className="mlite-topbar-actions">
+          <button
+            type="button"
+            className={`mlite-top-btn${liteHudPrefs.shopHighlight ? ' is-connected' : ''}`}
+            aria-label="商店描框库（自选抓牌目标）"
+            title="商店描框库（自选抓牌/装备/盟约）"
+            onClick={() => setShopTargetSheetOpen(true)}
+          >
+            <Crosshair size={12} />
+            <span>描框</span>
+          </button>
           {(lanSync.supported || lanHost.supported) && (
             <button
               type="button"
@@ -990,6 +1086,11 @@ export default function TelemetryMobileApp() {
               )}
               <TelemetryPrivacyToggle variant="mobile" />
               <div className="m-sysmenu-list">
+                <button type="button" className="m-sysmenu-item" onClick={() => { setSysMenuOpen(false); setShopTargetSheetOpen(true); }}>
+                  <Crosshair size={14} />
+                  <span className="m-sysmenu-item-text">商店描框目标库</span>
+                  <span className="m-sysmenu-badge">{liteHudPrefs.shopHighlight ? '已开' : '已关'}</span>
+                </button>
                 <button type="button" className="m-sysmenu-item" onClick={() => { setSysMenuOpen(false); setTicketModalOpen(true); }}>
                   <MessageSquarePlus size={14} />
                   <span className="m-sysmenu-item-text">工单与意见反馈</span>
@@ -1076,6 +1177,18 @@ export default function TelemetryMobileApp() {
         onRequireAuth={hint => setAuthModalState({ open: true, hint })}
         onOpenImage={(url, title) => setLightboxImage({ url, title })}
         onAdminOpenCountChange={setAdminOpenTickets}
+      />
+      <MobileShopTargetSheet
+        open={shopTargetSheetOpen}
+        onClose={() => setShopTargetSheetOpen(false)}
+        productMode="telemetry"
+        overlay={overlay}
+        enabled={liteHudPrefs.shopHighlight}
+        onToggleEnabled={handleSetLiteShopHighlight}
+        round={curRound}
+        liveShopLevel={liteSelfShopLevel}
+        bannedCovenants={capture?.bannedCovenants}
+        bannedOperators={capture?.bannedOperators}
       />
     </div>
   );

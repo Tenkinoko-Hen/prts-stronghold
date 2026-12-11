@@ -78,11 +78,76 @@ public final class OverlayRoundContinuityTest {
                     && "目标装备".equals(matches.get(3)) && "过渡推荐".equals(matches.get(2)), "highlight priority/purchase/golden");
             } else check(matches.isEmpty(), "hide shop outside preparation");
         }
+
+        // 扩展 6 档描框 + 凑盟约 + 留牌观察 + autoTriple/stopOnGold 开关校验
+        List<BattleCaptureState.ShopGoodSnapshot> extGoods = Arrays.asList(
+            new BattleCaptureState.ShopGoodSnapshot(0, 1, 0, false, "", "", "追金干员", false),
+            new BattleCaptureState.ShopGoodSnapshot(1, 1, 1, false, "", "", "盟约干员", false),
+            new BattleCaptureState.ShopGoodSnapshot(2, 1, 2, false, "", "", "留牌干员", false),
+            new BattleCaptureState.ShopGoodSnapshot(3, 1, 3, false, "", "", "已金干员", false)
+        );
+        BattleCaptureState.TelemetrySnapshot extSnap = new BattleCaptureState.TelemetrySnapshot(true, 5, "prep", 1,
+            20, 0, 0, null, null, null, false, null, null, null, null, "", extGoods,
+            Collections.singletonMap("追金干员", 2), Collections.singleton("已金干员"), 2L);
+        java.util.Map<Integer, String> extOn = OverlayService.computeShopHighlights(
+            extSnap,
+            Collections.singleton("已金干员"),
+            Collections.emptySet(),
+            Collections.singleton("留牌干员"),
+            Collections.emptySet(),
+            Collections.singleton("盟约干员"),
+            true,
+            true
+        );
+        check("差1追金".equals(extOn.get(5)), "autoTriple=true highlights triple pair");
+        check("凑盟约".equals(extOn.get(4)), "covenantNames highlights covenant tier");
+        check("留牌观察".equals(extOn.get(3)), "holdNames highlights hold tier");
+        check(!extOn.containsKey(2), "stopOnGold=true skips golden operator");
+
+        java.util.Map<Integer, String> extCustom = OverlayService.computeShopHighlights(
+            extSnap,
+            Collections.singleton("已金干员"),
+            Collections.emptySet(),
+            Collections.singleton("留牌干员"),
+            Collections.emptySet(),
+            Collections.singleton("盟约干员"),
+            false,
+            false
+        );
+        check(!extCustom.containsKey(5), "autoTriple=false suppresses triple highlight when not in target list");
+        check("核心必抓".equals(extCustom.get(2)), "stopOnGold=false keeps highlighting golden target");
+    }
+
+    private static void testRibbonWidthBudget() {
+        // 1. 宽屏充裕空间：标题与拿牌芯片全显，总宽不超过上限且完整保留所有固定动作钮（含最右端「收球」）
+        OverlayService.RibbonFlexibleAllocation wide = OverlayService.computeRibbonFlexibleAllocation(
+            820, 380, true, 140, 112, 42, 6, true, 64, 5);
+        check(wide.showChips && wide.titleMaxWidth == 112 && wide.totalWidth == 380 + 112 + 6 + 64 + 5,
+            "Wide landscape keeps chips + full capped title + all fixed buttons");
+
+        // 2. 中等横屏（类似模拟器/小平板 500dp）：芯片+全标题会超宽，优先降级芯片保留标题，总宽严格 <= maxRibbonWidth，绝不挤压「收球」
+        OverlayService.RibbonFlexibleAllocation medium = OverlayService.computeRibbonFlexibleAllocation(
+            490, 380, true, 140, 112, 42, 6, true, 72, 5);
+        check(!medium.showChips && medium.titleMaxWidth == 104 && medium.totalWidth <= 490,
+            "Medium landscape drops chips cleanly to protect fixed buttons including 收缩收球");
+
+        // 3. 紧凑横屏：连最小标题都放不下时隐藏标题，仍保证 fixedWidth（含「收球」）完整无裁剪
+        OverlayService.RibbonFlexibleAllocation tight = OverlayService.computeRibbonFlexibleAllocation(
+            410, 380, true, 140, 112, 42, 6, true, 72, 5);
+        check(!tight.showChips && tight.titleMaxWidth == 0 && tight.totalWidth == 380,
+            "Tight landscape hides flexible title instead of crushing rightmost button");
+
+        // 4. 极窄异常视口（maxRibbonWidth < fixedWidth）：仍保持 fixedWidth 不为负且不显示弹性区
+        OverlayService.RibbonFlexibleAllocation extreme = OverlayService.computeRibbonFlexibleAllocation(
+            260, 300, true, 100, 82, 42, 6, false, 0, 5);
+        check(!extreme.showChips && extreme.titleMaxWidth == 0 && extreme.totalWidth == 300,
+            "Extreme narrow viewport preserves fixedWidth without negative budget");
     }
 
     public static void main(String[] args) {
         testOverlayGeometry();
         testShopHighlights();
+        testRibbonWidthBudget();
         check(OverlayService.staleStripRound(4, 9, false, true, false), "remount during live follow");
         check(!OverlayService.staleStripRound(4, 9, true, true, false), "manual rewind during VPN capture");
         check(!OverlayService.staleStripRound(1, 9, true, true, true), "manual rewind immediately after expand");

@@ -5,7 +5,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const electron = require('electron');
 const { BrowserWindow, screen } = electron && typeof electron === 'object' ? electron : {};
-const { isSafeGpuMode } = require('./startup-guard.cjs');
+const { isNoSandboxMode, isSafeGpuMode } = require('./startup-guard.cjs');
 
 const DEFAULT_GAME_OVERLAY_SHORTCUT = 'Alt+S';
 const DEFAULT_CALIBRATION_MS = 8000;
@@ -2944,7 +2944,7 @@ function installGameOverlay({
         zoomFactor: 1.0,
         contextIsolation: true,
         nodeIntegration: false,
-        sandbox: !safeGpu,
+        sandbox: !safeGpu && !isNoSandboxMode({ argv: process.argv, commandLine: app?.commandLine }),
         backgroundThrottling: false,
       },
     });

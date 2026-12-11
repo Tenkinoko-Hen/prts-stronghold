@@ -358,8 +358,11 @@ public class OverlayService extends Service {
 
     private static final Object HUD_PREFS_LOCK = new Object();
     private static volatile boolean shopHighlight = true;
+    private static volatile boolean shopAutoTriple = true;
+    private static volatile boolean shopStopOnGold = true;
     private static volatile int cutoutMarginPct = -1;
-    private static Set<String> coreNames = Collections.emptySet(), transitionNames = Collections.emptySet(), equipNames = Collections.emptySet();
+    private static Set<String> coreNames = Collections.emptySet(), transitionNames = Collections.emptySet(),
+        holdNames = Collections.emptySet(), equipNames = Collections.emptySet(), covenantNames = Collections.emptySet();
     private ShopHighlightOverlayView shopOverlayView;
     private static boolean hudPrefsLoaded = false;
     private static String hudDock = "center";
@@ -1708,7 +1711,8 @@ public class OverlayService extends Service {
         ribbonMinimizeBtn.setSingleLine(true);
         ribbonMinimizeBtn.setGravity(Gravity.CENTER);
         ribbonMinimizeBtn.setIncludeFontPadding(false);
-        ribbonMinimizeBtn.setMinWidth(dp(40));
+        ribbonMinimizeBtn.setMinWidth(dp(44));
+        ribbonMinimizeBtn.setMinimumWidth(dp(44));
         ribbonMinimizeBtn.setPadding(dp(8), 0, dp(8), 0);
         bindRibbonButton(ribbonMinimizeBtn, this::minimizeToBall);
         LinearLayout.LayoutParams minLp = new LinearLayout.LayoutParams(-2, itemH);
@@ -1735,7 +1739,9 @@ public class OverlayService extends Service {
         if (ribbonParams == null) return;
         String dock = currentDock();
         boolean landscape = isLandscapeScreen();
-        ribbonParams.width = WindowManager.LayoutParams.WRAP_CONTENT;
+        if (ribbonParams.width <= 0) {
+            ribbonParams.width = WindowManager.LayoutParams.WRAP_CONTENT;
+        }
         ribbonParams.height = WindowManager.LayoutParams.WRAP_CONTENT;
         // 不设 FLAG_LAYOUT_IN_SCREEN / setFitInsetsTypes(0)：由系统自动避让状态栏与灵动岛；
         // 横屏额外下移至 y=10dp + 34dp 高（落区 10..44dp），避开贴边防误触同时不挡方舟盟约图标
@@ -1848,8 +1854,8 @@ public class OverlayService extends Service {
             leftMenuView.addView(row, rLp);
         }
 
-        // Full 版在下拉菜单底部直出「商店描框」一键开关（零顶栏占宽，备战阶段随时秒开/秒关）
-        if (!isLiteTelemetryMode()) {
+        // 在下拉菜单底部直出「商店描框」一键开关（Full/Lite 均支持自选目标与差1追金，零顶栏占宽）
+        {
             View divider = new View(this);
             divider.setBackgroundColor(pal.line);
             LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(-1, Math.max(1, dp(1)));
@@ -2116,7 +2122,134 @@ public class OverlayService extends Service {
             unlockChip.setTextColor(pal.accent);
             unlockChip.setBackground(background(pal.solidBg, 4, pal.accent));
         }
+        applyRibbonWidthBudget(landscape, hideTitleOnUltraNarrow, showChips);
+        ribbonView.requestLayout();
         updateRibbonLayoutIfChanged();
+    }
+
+    /** 顶栏弹性区（阵容标题 + 拿牌芯片）的纯预算结果，保证固定动作钮（含最右端「收球」）永远完整不被挤压。 */
+    static final class RibbonFlexibleAllocation {
+        final boolean showChips;
+        final int titleMaxWidth;
+        final int totalWidth;
+        RibbonFlexibleAllocation(boolean showChips, int titleMaxWidth, int totalWidth) {
+            this.showChips = showChips;
+            this.titleMaxWidth = titleMaxWidth;
+            this.totalWidth = totalWidth;
+        }
+    }
+
+    static RibbonFlexibleAllocation computeRibbonFlexibleAllocation(
+            int maxRibbonWidth,
+            int fixedWidth,
+            boolean wantTitle,
+            int desiredTitleWidth,
+            int desiredTitleMax,
+            int minTitleWidth,
+            int titleMargin,
+            boolean wantChips,
+            int chipsWidth,
+            int chipsMargin) {
+        int cap = Math.max(fixedWidth, maxRibbonWidth);
+        int avail = Math.max(0, cap - fixedWidth);
+        boolean showChips = false;
+        int titleMax = 0;
+
+        int chipsTotal = (wantChips && chipsWidth > 0) ? (chipsWidth + chipsMargin) : 0;
+        if (chipsTotal > 0) {
+            if (wantTitle && desiredTitleWidth > 0) {
+                int remForTitle = avail - chipsTotal - titleMargin;
+                if (remForTitle >= minTitleWidth) {
+                    showChips = true;
+                    titleMax = Math.min(desiredTitleMax, remForTitle);
+                }
+            } else if (avail >= chipsTotal) {
+                showChips = true;
+            }
+        }
+        if (!showChips && wantTitle && desiredTitleWidth > 0) {
+            int remForTitle = avail - titleMargin;
+            if (remForTitle >= minTitleWidth) {
+                titleMax = Math.min(desiredTitleMax, remForTitle);
+            }
+        }
+        int usedChips = showChips ? chipsTotal : 0;
+        int usedTitle = (titleMax > 0 && wantTitle && desiredTitleWidth > 0)
+            ? (Math.min(desiredTitleWidth, titleMax) + titleMargin)
+            : 0;
+        int total = Math.min(cap, fixedWidth + usedTitle + usedChips);
+        return new RibbonFlexibleAllocation(showChips, titleMax, total);
+    }
+
+    private static int measureRibbonChildWidth(View view, boolean includeMargins) {
+        if (view == null || view.getVisibility() == View.GONE) return 0;
+        int spec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+        view.measure(spec, spec);
+        int w = Math.max(view.getMeasuredWidth(), view.getMinimumWidth());
+        if (includeMargins && view.getLayoutParams() instanceof android.view.ViewGroup.MarginLayoutParams) {
+            android.view.ViewGroup.MarginLayoutParams mlp = (android.view.ViewGroup.MarginLayoutParams) view.getLayoutParams();
+            w += mlp.leftMargin + mlp.rightMargin;
+        }
+        return Math.max(0, w);
+    }
+
+    private void applyRibbonWidthBudget(boolean landscape, boolean hideTitleOnUltraNarrow, boolean chipsAvailable) {
+        if (ribbonView == null || ribbonParams == null) return;
+        int maxRibbonW = Math.max(dp(240), usableWidth - dp(16));
+        int fixedW = ribbonView.getPaddingLeft() + ribbonView.getPaddingRight()
+            + measureRibbonChildWidth(ribbonBrandView, true)
+            + measureRibbonChildWidth(ribbonRoundBox, true)
+            + measureRibbonChildWidth(ribbonLeftModeBtn, true)
+            + measureRibbonChildWidth(ribbonQuickHideLeftBtn, true)
+            + measureRibbonChildWidth(ribbonExpandBtn, true)
+            + measureRibbonChildWidth(ribbonMinimizeBtn, true);
+
+        boolean wantTitle = !hideTitleOnUltraNarrow;
+        int desiredTitleMax = !landscape ? dp(82) : (usableWidth >= dp(720) ? dp(112) : dp(72));
+        int desiredTitleW = 0;
+        if (wantTitle && ribbonCompTitle != null) {
+            ribbonCompTitle.setVisibility(View.VISIBLE);
+            ribbonCompTitle.setMaxWidth(Integer.MAX_VALUE);
+            desiredTitleW = measureRibbonChildWidth(ribbonCompTitle, false);
+        }
+
+        boolean wantChips = chipsAvailable && ribbonOpChips != null && ribbonOpChips.getChildCount() > 0;
+        int chipsRawW = 0;
+        if (wantChips) {
+            ribbonOpChips.setVisibility(View.VISIBLE);
+            chipsRawW = measureRibbonChildWidth(ribbonOpChips, false);
+        }
+
+        RibbonFlexibleAllocation alloc = computeRibbonFlexibleAllocation(
+            maxRibbonW,
+            fixedW,
+            wantTitle,
+            desiredTitleW,
+            desiredTitleMax,
+            dp(42),
+            dp(6),
+            wantChips,
+            chipsRawW,
+            dp(5)
+        );
+
+        if (ribbonOpChips != null) {
+            ribbonOpChips.setVisibility(alloc.showChips ? View.VISIBLE : View.GONE);
+        }
+        if (ribbonCompTitle != null) {
+            if (alloc.titleMaxWidth > 0 && wantTitle) {
+                ribbonCompTitle.setVisibility(View.VISIBLE);
+                ribbonCompTitle.setMaxWidth(alloc.titleMaxWidth);
+            } else {
+                ribbonCompTitle.setVisibility(View.GONE);
+            }
+        }
+
+        // 用无约束重测后的精确像素宽写入 WindowManager.LayoutParams.width（告别 WRAP_CONTENT 缓存旧宽挤压末尾「收球」）
+        int unspec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+        ribbonView.measure(unspec, unspec);
+        int measuredW = Math.max(alloc.totalWidth, ribbonView.getMeasuredWidth() + dp(2));
+        ribbonParams.width = Math.min(maxRibbonW, Math.max(fixedW, measuredW));
     }
 
     // ===== Layer 2: 左侧 4 队友阶段自适应纯穿透原生伴生条 =====
@@ -2596,11 +2729,21 @@ public class OverlayService extends Service {
             JSONObject obj = new JSONObject(json);
             Set<String> core = readTargetNames(obj, "coreNames");
             Set<String> transition = readTargetNames(obj, "transitionNames");
+            Set<String> hold = readTargetNames(obj, "holdNames");
             Set<String> equips = readTargetNames(obj, "equipNames");
+            Set<String> covenants = readTargetNames(obj, "covenantNames");
+            boolean hasAutoTriple = obj.has("autoTriple");
+            boolean nextAutoTriple = obj.optBoolean("autoTriple", shopAutoTriple);
+            boolean hasStopOnGold = obj.has("stopOnGold");
+            boolean nextStopOnGold = obj.optBoolean("stopOnGold", shopStopOnGold);
             mainHandler().post(() -> {
                 coreNames = core;
                 transitionNames = transition;
+                holdNames = hold;
                 equipNames = equips;
+                covenantNames = covenants;
+                if (hasAutoTriple) shopAutoTriple = nextAutoTriple;
+                if (hasStopOnGold) shopStopOnGold = nextStopOnGold;
                 if (obj.has("enabled")) shopHighlight = obj.optBoolean("enabled", shopHighlight);
                 if (active != null) active.refreshShopOverlay();
             });
@@ -2609,17 +2752,25 @@ public class OverlayService extends Service {
 
     static Map<Integer, String> computeShopHighlights(BattleCaptureState.TelemetrySnapshot snap,
             Set<String> core, Set<String> transition, Set<String> equips) {
+        return computeShopHighlights(snap, core, transition, Collections.emptySet(), equips, Collections.emptySet(), true, true);
+    }
+
+    static Map<Integer, String> computeShopHighlights(BattleCaptureState.TelemetrySnapshot snap,
+            Set<String> core, Set<String> transition, Set<String> hold,
+            Set<String> equips, Set<String> covenants, boolean autoTriple, boolean stopOnGold) {
         Map<Integer, String> matches = new HashMap<>();
         if (snap == null || !snap.vpnRunning || snap.currentRound <= 0
                 || !("prep".equals(snap.phase) || "special_prep".equals(snap.phase))) return matches;
         for (BattleCaptureState.ShopGoodSnapshot good : snap.selfShopGoods) {
             String name = StrongholdEnemyCatalog.normalizeOperatorName(good.name);
-            if (good.purchased || name.isEmpty() || snap.selfGoldenNames.contains(name)) continue;
+            if (good.purchased || name.isEmpty() || (stopOnGold && snap.selfGoldenNames.contains(name))) continue;
             String label;
-            if (!good.isEquip && snap.selfOwnedCounts.getOrDefault(name, 0) >= 2) label = "差1追金";
+            if (!good.isEquip && autoTriple && snap.selfOwnedCounts.getOrDefault(name, 0) >= 2) label = "差1追金";
             else if (!good.isEquip && core.contains(name)) label = "核心必抓";
             else if (good.isEquip && equips.contains(name)) label = "目标装备";
             else if (!good.isEquip && transition.contains(name)) label = "过渡推荐";
+            else if (!good.isEquip && covenants.contains(name)) label = "凑盟约";
+            else if (!good.isEquip && hold.contains(name)) label = "留牌观察";
             else continue;
             matches.put(AndroidOverlayGeometry.resolveVisualShopSlot(good.slot), label);
         }
@@ -2631,11 +2782,12 @@ public class OverlayService extends Service {
     }
 
     private void refreshShopOverlay() {
-        if (!shouldShowFloatingChrome() || !isLandscapeScreen() || isLiteTelemetryMode() || !shopHighlight || expanded) {
+        if (!shouldShowFloatingChrome() || !isLandscapeScreen() || !shopHighlight || expanded) {
             detachShopOverlay();
             return;
         }
-        Map<Integer, String> matches = computeShopHighlights(liveTelemetry, coreNames, transitionNames, equipNames);
+        Map<Integer, String> matches = computeShopHighlights(
+            liveTelemetry, coreNames, transitionNames, holdNames, equipNames, covenantNames, shopAutoTriple, shopStopOnGold);
         if (matches.isEmpty()) {
             detachShopOverlay();
             return;
@@ -2671,8 +2823,13 @@ public class OverlayService extends Service {
                 AndroidOverlayGeometry.RectInt rect = AndroidOverlayGeometry.computeShopSlotRect(layout, entry.getKey());
                 float x = rect.x - bounds.x, y = rect.y - bounds.y, right = x + rect.width, bottom = y + rect.height;
                 String label = entry.getValue();
-                int color = "差1追金".equals(label) ? 0xffffcd50 : "核心必抓".equals(label) ? palette.accent
-                    : "目标装备".equals(label) ? palette.sec : palette.textSec;
+                int color = "差1追金".equals(label) ? 0xffffcd50
+                    : "核心必抓".equals(label) ? palette.accent
+                    : "目标装备".equals(label) ? palette.sec
+                    : "过渡推荐".equals(label) ? 0xff34d399
+                    : "凑盟约".equals(label) ? 0xffc4b5fd
+                    : "留牌观察".equals(label) ? 0xff7dd3fc
+                    : palette.textSec;
                 paint.setColor(color);
                 paint.setStyle(android.graphics.Paint.Style.STROKE);
                 paint.setStrokeWidth(stroke);

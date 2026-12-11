@@ -47,6 +47,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -65,6 +66,121 @@ import java.util.Set;
  *    FLAG_WATCH_OUTSIDE_TOUCH 立即收起，严禁全屏透明包装层（Android 12+ 零断触）。
  */
 public class OverlayService extends Service {
+    interface WindowHost<V, P> {
+        boolean isAttached(V view);
+        void add(V view, P params);
+        void update(V view, P params);
+        void remove(V view, boolean immediate);
+    }
+
+    /**
+     * 同步登记已加入 WindowManagerGlobal 的悬浮窗视图：
+     * Android 中 WindowManager.addView() 返回后，View.isAttachedToWindow() 要等到下一帧 VSYNC 才会变 true；
+     * 若同帧再次触发挂载（例如横竖屏切换）或立刻销毁，仅依赖 isAttachedToWindow() 会导致重复 addView 抛
+     * IllegalStateException 触发服务自杀，且 removeView 被跳过从而在屏幕上永久残留不可点击的僵尸悬浮层。
+     */
+    static final class WindowAttachmentRegistry<V, P> {
+        private final IdentityHashMap<V, Boolean> tracked = new IdentityHashMap<>();
+
+        boolean isAdded(WindowHost<V, P> host, V view) {
+            if (view == null) return false;
+            return tracked.containsKey(view) || (host != null && host.isAttached(view));
+        }
+
+        boolean addOrUpdate(WindowHost<V, P> host, V view, P params) {
+            if (host == null || view == null || params == null) return false;
+            if (isAdded(host, view)) {
+                try {
+                    host.update(view, params);
+                    tracked.put(view, Boolean.TRUE);
+                    return false;
+                } catch (IllegalArgumentException notAdded) {
+                    tracked.remove(view);
+                }
+            }
+            try {
+                host.add(view, params);
+                tracked.put(view, Boolean.TRUE);
+                return true;
+            } catch (IllegalStateException alreadyAdded) {
+                tracked.put(view, Boolean.TRUE);
+                try { host.update(view, params); } catch (RuntimeException ignored) {}
+                return false;
+            }
+        }
+
+        void updateIfAdded(WindowHost<V, P> host, V view, P params) {
+            if (host == null || view == null || params == null || !isAdded(host, view)) return;
+            try {
+                host.update(view, params);
+            } catch (IllegalArgumentException notAdded) {
+                tracked.remove(view);
+            }
+        }
+
+        boolean remove(WindowHost<V, P> host, V view, boolean immediate) {
+            if (host == null || view == null) return false;
+            boolean wasTracked = tracked.remove(view) != null;
+            if (!wasTracked && !host.isAttached(view)) return false;
+            try {
+                host.remove(view, immediate);
+                return true;
+            } catch (IllegalArgumentException ignored) {
+                return false;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+
+        void sweepAll(WindowHost<V, P> host, boolean immediate) {
+            if (tracked.isEmpty()) return;
+            List<V> snapshot = new ArrayList<>(tracked.keySet());
+            tracked.clear();
+            if (host == null) return;
+            for (V view : snapshot) {
+                try { host.remove(view, immediate); } catch (Throwable ignored) {}
+            }
+        }
+
+        int size() { return tracked.size(); }
+    }
+
+    private static final WindowAttachmentRegistry<View, WindowManager.LayoutParams> OVERLAY_WINDOWS =
+        new WindowAttachmentRegistry<>();
+
+    private final WindowHost<View, WindowManager.LayoutParams> windowHost = new WindowHost<View, WindowManager.LayoutParams>() {
+        @Override public boolean isAttached(View view) {
+            return view != null && view.isAttachedToWindow();
+        }
+        @Override public void add(View view, WindowManager.LayoutParams params) {
+            if (manager != null) manager.addView(view, params);
+        }
+        @Override public void update(View view, WindowManager.LayoutParams params) {
+            if (manager != null) manager.updateViewLayout(view, params);
+        }
+        @Override public void remove(View view, boolean immediate) {
+            if (manager == null) return;
+            if (immediate) manager.removeViewImmediate(view);
+            else manager.removeView(view);
+        }
+    };
+
+    private boolean isOverlayWindowAdded(View view) {
+        return OVERLAY_WINDOWS.isAdded(windowHost, view);
+    }
+
+    private boolean addOrUpdateOverlayWindow(View view, WindowManager.LayoutParams lp) {
+        return OVERLAY_WINDOWS.addOrUpdate(windowHost, view, lp);
+    }
+
+    private void updateOverlayWindowIfAdded(View view, WindowManager.LayoutParams lp) {
+        OVERLAY_WINDOWS.updateIfAdded(windowHost, view, lp);
+    }
+
+    private void removeOverlayWindow(View view, boolean immediate) {
+        OVERLAY_WINDOWS.remove(windowHost, view, immediate);
+    }
+
     private static volatile OverlayService active;
     static final long TELEMETRY_THROTTLE_MS = 100L;
 
@@ -376,8 +492,8 @@ public class OverlayService extends Service {
                     v.setAlpha(1f);
                     long now = SystemClock.elapsedRealtime();
                     long elapsed = Math.max(0L, now - downElapsedMs);
-                    boolean attached = !disposed && v.isAttachedToWindow()
-                        && ribbonView != null && ribbonView.isAttachedToWindow();
+                    boolean attached = !disposed && active == OverlayService.this
+                        && ribbonView != null && isOverlayWindowAdded(ribbonView);
                     if (attached
                             && shouldTriggerRibbonTap(actionMasked, moved, elapsed, fired)
                             && (now - lastRibbonTapElapsedMs) >= 220L) {
@@ -474,9 +590,7 @@ public class OverlayService extends Service {
     }
 
     private void safeRemoveView(View view) {
-        if (view != null && view.isAttachedToWindow()) {
-            try { manager.removeViewImmediate(view); } catch (Throwable ignored) {}
-        }
+        removeOverlayWindow(view, true);
     }
 
     private void syncChromeVisibility() {
@@ -1309,6 +1423,7 @@ public class OverlayService extends Service {
             lastSyncedCaptureVersion = liveTelemetry.stateVersion;
         }
         if (!hudInitialized) {
+            OVERLAY_WINDOWS.sweepAll(windowHost, true);
             hudInitialized = true;
             measureScreen();
             ribbonMinimizedToBall = false;
@@ -1643,14 +1758,19 @@ public class OverlayService extends Service {
         }
     }
 
-    private void updateRibbonLayoutIfChanged() {
-        if (ribbonView == null || ribbonParams == null || !ribbonView.isAttachedToWindow()) return;
-        String key = ribbonParams.width + "|" + ribbonParams.height + "|" + ribbonParams.x + "|" + ribbonParams.y
+    private String computeRibbonLayoutKey() {
+        if (ribbonParams == null) return "";
+        return ribbonParams.width + "|" + ribbonParams.height + "|" + ribbonParams.x + "|" + ribbonParams.y
             + "|" + ribbonParams.gravity + "|" + ribbonParams.flags + "|" + Float.floatToIntBits(ribbonParams.alpha);
+    }
+
+    private void updateRibbonLayoutIfChanged() {
+        if (ribbonView == null || ribbonParams == null || !isOverlayWindowAdded(ribbonView)) return;
+        String key = computeRibbonLayoutKey();
         if (key.equals(lastRibbonLayoutKey)) return;
         lastRibbonLayoutKey = key;
         try {
-            manager.updateViewLayout(ribbonView, ribbonParams);
+            updateOverlayWindowIfAdded(ribbonView, ribbonParams);
         } catch (RuntimeException ignored) {}
     }
 
@@ -1668,7 +1788,7 @@ public class OverlayService extends Service {
     }
 
     private void showLeftModeMenu() {
-        if (ribbonView == null || !ribbonView.isAttachedToWindow() || ribbonLeftModeBtn == null) return;
+        if (ribbonView == null || !isOverlayWindowAdded(ribbonView) || ribbonLeftModeBtn == null) return;
         if (expanded) collapseDrawer();
         dismissLeftModeMenu();
 
@@ -1755,7 +1875,7 @@ public class OverlayService extends Service {
         }
 
         try {
-            manager.addView(leftMenuView, leftMenuParams);
+            addOrUpdateOverlayWindow(leftMenuView, leftMenuParams);
             leftMenuOpen = true;
             refreshRibbonContent();
         } catch (RuntimeException ignored) {
@@ -1768,9 +1888,7 @@ public class OverlayService extends Service {
         boolean wasOpen = leftMenuOpen;
         leftMenuOpen = false;
         if (leftMenuView != null) {
-            if (leftMenuView.isAttachedToWindow()) {
-                try { manager.removeView(leftMenuView); } catch (RuntimeException ignored) {}
-            }
+            removeOverlayWindow(leftMenuView, false);
             leftMenuView = null;
         }
         if (wasOpen) {
@@ -1986,9 +2104,7 @@ public class OverlayService extends Service {
     }
 
     private void detachLeftCompanion() {
-        if (leftCompanionView != null && leftCompanionView.isAttachedToWindow()) {
-            try { manager.removeView(leftCompanionView); } catch (RuntimeException ignored) {}
-        }
+        removeOverlayWindow(leftCompanionView, false);
     }
 
     private void refreshLeftCompanion() {
@@ -2368,11 +2484,7 @@ public class OverlayService extends Service {
         }
 
         try {
-            if (!leftCompanionView.isAttachedToWindow()) {
-                manager.addView(leftCompanionView, leftCompanionParams);
-            } else {
-                manager.updateViewLayout(leftCompanionView, leftCompanionParams);
-            }
+            addOrUpdateOverlayWindow(leftCompanionView, leftCompanionParams);
         } catch (RuntimeException ignored) {}
     }
 
@@ -2473,9 +2585,7 @@ public class OverlayService extends Service {
     }
 
     private void detachShopOverlay() {
-        try {
-            if (shopOverlayView != null && shopOverlayView.isAttachedToWindow()) manager.removeViewImmediate(shopOverlayView);
-        } catch (RuntimeException ignored) {}
+        removeOverlayWindow(shopOverlayView, true);
     }
 
     private void refreshShopOverlay() {
@@ -2500,8 +2610,7 @@ public class OverlayService extends Service {
         lp.x = bounds.x;
         lp.y = bounds.y;
         try {
-            if (shopOverlayView.isAttachedToWindow()) manager.updateViewLayout(shopOverlayView, lp);
-            else manager.addView(shopOverlayView, lp);
+            addOrUpdateOverlayWindow(shopOverlayView, lp);
             shopOverlayView.invalidate();
         } catch (RuntimeException ignored) {}
     }
@@ -2603,8 +2712,8 @@ public class OverlayService extends Service {
         if (edgeHandleBar != null) {
             edgeHandleBar.setBackground(background(withAlpha(pal.accent, 0xa8), 99, withAlpha(0xff000000, 0x55)));
         }
-        if (edgeHandle.isAttachedToWindow()) {
-            try { manager.updateViewLayout(edgeHandle, edgeHandleParams); } catch (RuntimeException ignored) {}
+        if (isOverlayWindowAdded(edgeHandle)) {
+            try { updateOverlayWindowIfAdded(edgeHandle, edgeHandleParams); } catch (RuntimeException ignored) {}
         }
     }
 
@@ -2650,7 +2759,7 @@ public class OverlayService extends Service {
                         ballParams.x = startX + Math.round(dx);
                         ballParams.y = startY + Math.round(dy);
                         clamp(ballParams);
-                        try { manager.updateViewLayout(ball, ballParams); } catch (RuntimeException error) { fail(); }
+                        try { updateOverlayWindowIfAdded(ball, ballParams); } catch (RuntimeException error) { fail(); }
                     }
                     return true;
                 }
@@ -2658,7 +2767,7 @@ public class OverlayService extends Service {
                     if (dragging) {
                         ballParams.x = ballParams.x + ballParams.width / 2 < usableWidth / 2 ? 0 : usableWidth - ballParams.width;
                         clamp(ballParams);
-                        try { manager.updateViewLayout(ball, ballParams); } catch (RuntimeException error) { fail(); }
+                        try { updateOverlayWindowIfAdded(ball, ballParams); } catch (RuntimeException error) { fail(); }
                         return true;
                     }
                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
@@ -2699,11 +2808,7 @@ public class OverlayService extends Service {
         dismissLeftModeMenu();
         setPanelFocusable(false);
         if (stripLocked) setStripLocked(false);
-        try {
-            if (panel != null && panel.isAttachedToWindow()) {
-                manager.removeView(panel);
-            }
-        } catch (RuntimeException ignored) {}
+        removeOverlayWindow(panel, false);
         expanded = false;
         if (isLandscapeScreen()) {
             ribbonMinimizedToBall = true;
@@ -2741,27 +2846,27 @@ public class OverlayService extends Service {
             if (ballMode) {
                 dismissLeftModeMenu();
                 lastRibbonLayoutKey = "";
-                if (ribbonView != null && ribbonView.isAttachedToWindow()) manager.removeView(ribbonView);
-                if (edgeHandle != null && edgeHandle.isAttachedToWindow()) manager.removeView(edgeHandle);
+                removeOverlayWindow(ribbonView, false);
+                removeOverlayWindow(edgeHandle, false);
                 if (ball != null) {
                     clamp(ballParams);
                     setBallScanning(false);
-                    if (!ball.isAttachedToWindow()) manager.addView(ball, ballParams);
-                    else manager.updateViewLayout(ball, ballParams);
+                    addOrUpdateOverlayWindow(ball, ballParams);
                 }
                 stripMode = false;
             } else {
-                if (ball != null && ball.isAttachedToWindow()) manager.removeView(ball);
+                removeOverlayWindow(ball, false);
                 if (ribbonView != null) {
                     applyRibbonDockLayoutParams();
                     refreshRibbonContent();
-                    if (!ribbonView.isAttachedToWindow()) manager.addView(ribbonView, ribbonParams);
+                    addOrUpdateOverlayWindow(ribbonView, ribbonParams);
+                    lastRibbonLayoutKey = computeRibbonLayoutKey();
                 }
                 if (landscape && edgeHandle != null) {
                     updateEdgeHandleGeometryAndTheme();
-                    if (!edgeHandle.isAttachedToWindow()) manager.addView(edgeHandle, edgeHandleParams);
-                } else if (edgeHandle != null && edgeHandle.isAttachedToWindow()) {
-                    manager.removeView(edgeHandle);
+                    addOrUpdateOverlayWindow(edgeHandle, edgeHandleParams);
+                } else {
+                    removeOverlayWindow(edgeHandle, false);
                 }
                 stripMode = true;
             }
@@ -2920,8 +3025,8 @@ public class OverlayService extends Service {
         if (alphaButton != null) alphaButton.setText(alphaLabel());
         if (panelParams != null) {
             panelParams.alpha = ALPHA_LEVELS[currentAlphaIndex()];
-            if (panel != null && panel.isAttachedToWindow()) {
-                try { manager.updateViewLayout(panel, panelParams); } catch (RuntimeException ignored) {}
+            if (panel != null && isOverlayWindowAdded(panel)) {
+                try { updateOverlayWindowIfAdded(panel, panelParams); } catch (RuntimeException ignored) {}
             }
         }
     }
@@ -2929,8 +3034,8 @@ public class OverlayService extends Service {
     private void applyPanelSizeLayout() {
         if (panelParams == null) return;
         sizePanel();
-        if (panel != null && panel.isAttachedToWindow()) {
-            try { manager.updateViewLayout(panel, panelParams); } catch (RuntimeException ignored) {}
+        if (panel != null && isOverlayWindowAdded(panel)) {
+            try { updateOverlayWindowIfAdded(panel, panelParams); } catch (RuntimeException ignored) {}
         }
     }
 
@@ -2950,9 +3055,9 @@ public class OverlayService extends Service {
                 if (web != null) web.clearFocus();
             } catch (RuntimeException ignored) {}
         }
-        if (panel.isAttachedToWindow()) {
+        if (isOverlayWindowAdded(panel)) {
             try {
-                manager.updateViewLayout(panel, panelParams);
+                updateOverlayWindowIfAdded(panel, panelParams);
                 if (focusable) panel.post(() -> {
                     if (!panelFocusable || web == null || !web.isAttachedToWindow()) return;
                     web.requestFocus();
@@ -3103,9 +3208,9 @@ public class OverlayService extends Service {
                 unlockParams.gravity = Gravity.TOP | Gravity.RIGHT;
                 unlockParams.x = Math.max(dp(6), cutoutInsetRight + dp(4));
                 unlockParams.y = dp(30);
-                if (!unlockChip.isAttachedToWindow()) manager.addView(unlockChip, unlockParams);
-            } else if (unlockChip != null && unlockChip.isAttachedToWindow()) {
-                manager.removeView(unlockChip);
+                addOrUpdateOverlayWindow(unlockChip, unlockParams);
+            } else {
+                removeOverlayWindow(unlockChip, false);
             }
             updateForegroundNotification();
         } catch (RuntimeException error) { fail(); }
@@ -3131,15 +3236,15 @@ public class OverlayService extends Service {
             | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
             | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
         try {
-            if (edgeHandle != null && edgeHandle.isAttachedToWindow()) manager.removeView(edgeHandle);
-            if (ball != null && ball.isAttachedToWindow()) manager.removeView(ball);
-            if (ribbonView != null && !ribbonView.isAttachedToWindow()) {
+            removeOverlayWindow(edgeHandle, false);
+            removeOverlayWindow(ball, false);
+            if (ribbonView != null) {
                 applyRibbonDockLayoutParams();
-                manager.addView(ribbonView, ribbonParams);
+                addOrUpdateOverlayWindow(ribbonView, ribbonParams);
+                lastRibbonLayoutKey = computeRibbonLayoutKey();
             }
             panel.setVisibility(View.VISIBLE);
-            if (!panel.isAttachedToWindow()) manager.addView(panel, panelParams);
-            else manager.updateViewLayout(panel, panelParams);
+            addOrUpdateOverlayWindow(panel, panelParams);
             expanded = true;
             detachShopOverlay();
             refreshRibbonContent();
@@ -3161,9 +3266,7 @@ public class OverlayService extends Service {
         dismissLeftModeMenu();
         setPanelFocusable(false);
         try {
-            if (panel != null && panel.isAttachedToWindow()) {
-                manager.removeView(panel);
-            }
+            removeOverlayWindow(panel, false);
             expanded = false;
             if (!hiddenForCapture) {
                 attachCollapsedHudViews();
@@ -3188,7 +3291,7 @@ public class OverlayService extends Service {
                     if (dragging) {
                         lp.x = startX + Math.round(dx); lp.y = startY + Math.round(dy); clamp(lp);
                         try {
-                            manager.updateViewLayout(window, lp);
+                            updateOverlayWindowIfAdded(window, lp);
                             if (onMoved != null) onMoved.run();
                         } catch (RuntimeException error) { fail(); }
                     }
@@ -3199,7 +3302,7 @@ public class OverlayService extends Service {
                     else if (snap) {
                         lp.x = lp.x + lp.width / 2 < usableWidth / 2 ? 0 : usableWidth - lp.width;
                         clamp(lp);
-                        try { manager.updateViewLayout(window, lp); } catch (RuntimeException error) { fail(); }
+                        try { updateOverlayWindowIfAdded(window, lp); } catch (RuntimeException error) { fail(); }
                     }
                     return true;
                 }
@@ -3223,8 +3326,8 @@ public class OverlayService extends Service {
         boolean nowLandscape = isLandscapeScreen();
         if (wasLandscape != nowLandscape) {
             if (!nowLandscape) {
-                if (expanded && panel != null && panel.isAttachedToWindow()) {
-                    try { manager.removeView(panel); } catch (RuntimeException ignored) {}
+                if (expanded && panel != null) {
+                    removeOverlayWindow(panel, false);
                 }
                 expanded = false;
                 setPanelFocusable(false);
@@ -3233,8 +3336,10 @@ public class OverlayService extends Service {
                 portraitBallCollapsed = false;
             }
         }
-        syncChromeVisibility();
-        if (!shouldShowFloatingChrome()) return;
+        if (!shouldShowFloatingChrome()) {
+            syncChromeVisibility();
+            return;
+        }
         dismissLeftModeMenu();
         if (ballParams != null) {
             ballParams.x = Math.max(0, usableWidth - dp(54));
@@ -3245,10 +3350,12 @@ public class OverlayService extends Service {
         applyRibbonDockLayoutParams();
         updateEdgeHandleGeometryAndTheme();
         try {
-            if (expanded && panel != null && panel.isAttachedToWindow()) manager.updateViewLayout(panel, panelParams);
+            if (expanded && panel != null && isOverlayWindowAdded(panel)) {
+                addOrUpdateOverlayWindow(panel, panelParams);
+            }
             if (!expanded) {
                 attachCollapsedHudViews();
-            } else if (ribbonView != null && ribbonView.isAttachedToWindow()) {
+            } else if (ribbonView != null && isOverlayWindowAdded(ribbonView)) {
                 refreshRibbonContent();
                 updateRibbonLayoutIfChanged();
                 refreshLeftCompanion();
@@ -3284,6 +3391,7 @@ public class OverlayService extends Service {
         for (View view : new View[]{leftMenuView, leftCompanionView, edgeHandle, unlockChip, ribbonView, panel, ball}) {
             safeRemoveView(view);
         }
+        OVERLAY_WINDOWS.sweepAll(windowHost, true);
         if (web != null) {
             try { if (panel != null) panel.removeView(web); } catch (Throwable ignored) {}
             try { web.destroy(); } catch (Throwable ignored) {}

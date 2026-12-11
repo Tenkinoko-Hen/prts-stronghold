@@ -405,6 +405,57 @@ public final class OverlayRoundContinuityTest {
         check(!OverlayService.shouldTriggerRibbonTap(android.view.MotionEvent.ACTION_CANCEL, false, 900L, false),
             "Long >650ms ACTION_CANCEL does not trigger tap");
 
+        // ===== WindowAttachmentRegistry：同帧重复 addView 防自杀 + 未完成 VSYNC 挂载即销毁防僵尸残影 =====
+        final java.util.Set<Object> wmGlobal = Collections.newSetFromMap(new java.util.IdentityHashMap<Object, Boolean>());
+        final int[] hostOps = new int[3]; // 0=add, 1=update, 2=remove
+        OverlayService.WindowHost<Object, String> asyncAttachHost = new OverlayService.WindowHost<Object, String>() {
+            // 模拟 Android 真实行为：addView 后在 VSYNC 前 View.isAttachedToWindow() 仍返回 false
+            @Override public boolean isAttached(Object view) { return false; }
+            @Override public void add(Object view, String params) {
+                if (!wmGlobal.add(view)) {
+                    throw new IllegalStateException("View has already been added to the window manager");
+                }
+                hostOps[0]++;
+            }
+            @Override public void update(Object view, String params) {
+                if (!wmGlobal.contains(view)) {
+                    throw new IllegalArgumentException("View not attached to window manager");
+                }
+                hostOps[1]++;
+            }
+            @Override public void remove(Object view, boolean immediate) {
+                if (!wmGlobal.remove(view)) {
+                    throw new IllegalArgumentException("View not attached to window manager");
+                }
+                hostOps[2]++;
+            }
+        };
+
+        OverlayService.WindowAttachmentRegistry<Object, String> reg = new OverlayService.WindowAttachmentRegistry<>();
+        Object fakeRibbon = new Object();
+        Object fakeEdge = new Object();
+
+        // 1. 横竖屏切换同帧连续两次 addOrUpdate：第 1 次 addView，第 2 次自动走 updateViewLayout，绝不抛 IllegalStateException
+        check(reg.addOrUpdate(asyncAttachHost, fakeRibbon, "p1"), "First addOrUpdate adds view to WM");
+        check(!reg.addOrUpdate(asyncAttachHost, fakeRibbon, "p2"), "Same-frame second addOrUpdate updates instead of double-addView");
+        check(hostOps[0] == 1 && hostOps[1] == 1 && wmGlobal.contains(fakeRibbon),
+            "Double same-frame addOrUpdate performs 1 add + 1 update with zero IllegalStateException");
+
+        // 2. addView 后在 VSYNC 前（isAttachedToWindow 仍为 false）立即销毁：仍能精准 removeViewImmediate，绝不泄漏僵尸顶栏
+        check(reg.remove(asyncAttachHost, fakeRibbon, true), "Same-frame remove before VSYNC removes tracked view");
+        check(hostOps[2] == 1 && wmGlobal.isEmpty() && reg.size() == 0,
+            "Same-frame remove leaves zero zombie windows in WindowManagerGlobal");
+
+        // 3. 极端竞态：若底层 WM 已存在该视图但登记表丢失，addOrUpdate 捕获 IllegalStateException 并补登转 update
+        wmGlobal.add(fakeEdge);
+        check(!reg.addOrUpdate(asyncAttachHost, fakeEdge, "e1"), "Recovers from already-added IllegalStateException via update");
+        check(reg.isAdded(asyncAttachHost, fakeEdge) && hostOps[1] == 2, "Recovered view is tracked and updated");
+
+        // 4. sweepAll 彻底清场所有残留窗口（防旧 Service 实例异常退出后叠出双层顶栏）
+        reg.addOrUpdate(asyncAttachHost, fakeRibbon, "p3");
+        reg.sweepAll(asyncAttachHost, true);
+        check(wmGlobal.isEmpty() && reg.size() == 0, "sweepAll clears every tracked overlay window");
+
         System.out.println("OverlayRoundContinuity: " + checks + " checks passed");
     }
 }

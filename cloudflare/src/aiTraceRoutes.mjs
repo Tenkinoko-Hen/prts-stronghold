@@ -13,6 +13,8 @@ const DEFAULT_MAX_DAILY_BATCHES_PER_IP = 24;
 
 const MAX_FRAME_COUNT = 800;
 const MIN_FRAME_COUNT = 3;
+const INT32_MIN = -2_147_483_648;
+const INT32_MAX = 2_147_483_647;
 const MAX_RELATIVE_TIME_MS = 86_400_000; // 24h cap rejects accidental wall-clock Unix timestamps
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f-\x9f]/;
 const TRACE_ID_RE = /^[0-9a-f]{32}$/i;
@@ -151,50 +153,51 @@ function assertNoForbiddenPiiKeys(value, depth = 0) {
     return;
   }
   for (const key of Object.keys(value)) {
-    if (FORBIDDEN_PII_KEYS.has(key.toLowerCase())) {
-      failSchema(`forbidden_key:${key}`);
+    const lower = key.toLowerCase();
+    if (FORBIDDEN_PII_KEYS.has(lower)) {
+      failSchema(`forbidden_key:${lower}`);
     }
     assertNoForbiddenPiiKeys(value[key], depth + 1);
   }
 }
 
-function assertAllowedKeys(obj, allowed) {
-  if (!isPlainObject(obj)) failSchema('expected_object');
+function assertAllowedKeys(obj, allowed, scope = 'object') {
+  if (!isPlainObject(obj)) failSchema(`${scope}_expected_object`);
   for (const key of Object.keys(obj)) {
-    if (!allowed.has(key)) failSchema(`unexpected_key:${key}`);
+    if (!allowed.has(key)) failSchema(`${scope}_unexpected_key`);
   }
 }
 
-function readCleanString(value, minLen, maxLen) {
-  if (typeof value !== 'string' || CONTROL_CHAR_RE.test(value)) failSchema('invalid_string');
+function readCleanString(value, minLen, maxLen, field = 'string') {
+  if (typeof value !== 'string' || CONTROL_CHAR_RE.test(value)) failSchema(`${field}_invalid_string`);
   const trimmed = value.trim();
-  if (trimmed.length < minLen || trimmed.length > maxLen) failSchema('string_length');
+  if (trimmed.length < minLen || trimmed.length > maxLen) failSchema(`${field}_length`);
   return trimmed;
 }
 
-function readIntInRange(value, min, max) {
-  if (!Number.isInteger(value) || value < min || value > max) failSchema('int_out_of_range');
+function readIntInRange(value, min, max, field = 'int') {
+  if (!Number.isInteger(value) || value < min || value > max) failSchema(`${field}_out_of_range`);
   return value;
 }
 
-function readFiniteNumber(value, min = -1e9, max = 1e9) {
+function readFiniteNumber(value, min = -1e9, max = 1e9, field = 'number') {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
-    failSchema('number_out_of_range');
+    failSchema(`${field}_out_of_range`);
   }
   return value;
 }
 
-function readScalarId(value) {
-  if (Number.isInteger(value) && value >= -1 && value <= 2_147_483_647) return value;
+function readScalarId(value, field = 'scalar_id') {
+  if (Number.isInteger(value) && value >= INT32_MIN && value <= INT32_MAX) return value;
   if (typeof value === 'string' && !CONTROL_CHAR_RE.test(value)) {
     const trimmed = value.trim();
     if (trimmed.length >= 1 && trimmed.length <= 48) return trimmed;
   }
-  failSchema('invalid_scalar_id');
+  failSchema(`${field}_invalid`);
 }
 
 function normalizeCatalogVersion(raw) {
-  const clean = readCleanString(raw, 2, 48).toLowerCase();
+  const clean = readCleanString(raw, 2, 48, 'catalog_version').toLowerCase();
   if (clean === 'act3autochess-v3_1_1' || clean === 'seq1') return 'seq1';
   if (clean === 'act3autochess-v3_1' || clean === 'seq0') return 'seq0';
   if (!CATALOG_SLUG_RE.test(clean)) failSchema('invalid_catalog_version');
@@ -202,70 +205,73 @@ function normalizeCatalogVersion(raw) {
 }
 
 function validatePrepTraceFrame(raw) {
-  assertAllowedKeys(raw, FRAME_KEYS);
+  assertAllowedKeys(raw, FRAME_KEYS, 'frame');
   const frame = {
-    s: readIntInRange(raw.s, 1, MAX_FRAME_COUNT),
-    r: readIntInRange(raw.r, 0, 15),
-    t: readIntInRange(raw.t, 0, MAX_RELATIVE_TIME_MS),
-    lv: readIntInRange(raw.lv, 0, 10),
-    c: readIntInRange(raw.c, -1, 99999),
-    fr: readIntInRange(raw.fr, 0, 999),
-    rq: readIntInRange(raw.rq, 0, 99999),
-    gt: readIntInRange(raw.gt, -1, 9999),
-    sr: readIntInRange(raw.sr, -1, 9999),
+    s: readIntInRange(raw.s, 1, MAX_FRAME_COUNT, 'frame_s'),
+    r: readIntInRange(raw.r, 0, 15, 'frame_r'),
+    t: readIntInRange(raw.t, 0, MAX_RELATIVE_TIME_MS, 'frame_t'),
+    lv: readIntInRange(raw.lv, 0, 10, 'frame_lv'),
+    c: readIntInRange(raw.c, -1, 999_999, 'frame_c'),
+    fr: readIntInRange(raw.fr, 0, 9999, 'frame_fr'),
+    rq: readIntInRange(raw.rq, 0, 999_999, 'frame_rq'),
+    gt: readIntInRange(raw.gt, -1, 99_999, 'frame_gt'),
+    sr: readIntInRange(raw.sr, -1, 99_999, 'frame_sr'),
   };
 
   if (raw.sk !== undefined) {
-    if (!Array.isArray(raw.sk) || raw.sk.length !== 5) failSchema('invalid_sk');
-    frame.sk = raw.sk.map(v => readIntInRange(v, -1, 9999));
+    if (!Array.isArray(raw.sk) || raw.sk.length !== 5) failSchema('frame_sk_len');
+    frame.sk = raw.sk.map(v => readIntInRange(v, INT32_MIN, INT32_MAX, 'frame_sk_item'));
   }
 
   if (raw.sh !== undefined) {
-    if (!Array.isArray(raw.sh) || raw.sh.length > 24) failSchema('invalid_sh');
+    if (!Array.isArray(raw.sh) || raw.sh.length > 32) failSchema('frame_sh_len');
     frame.sh = raw.sh.map(item => {
-      if (!Array.isArray(item) || item.length !== 4) failSchema('invalid_sh_item');
+      if (!Array.isArray(item) || item.length !== 4) failSchema('frame_sh_item_len');
       return [
-        readIntInRange(item[0], -1, 64),
-        readIntInRange(item[1], -1, 999),
-        readScalarId(item[2]),
-        readIntInRange(item[3], 0, 1),
+        readIntInRange(item[0], -1, 255, 'frame_sh_slot'),
+        readIntInRange(item[1], -1, 999, 'frame_sh_cost'),
+        readScalarId(item[2], 'frame_sh_id'),
+        readIntInRange(item[3], 0, 1, 'frame_sh_flag'),
       ];
     });
   }
 
   if (raw.p !== undefined) {
-    if (!Array.isArray(raw.p) || raw.p.length > 48) failSchema('invalid_p');
+    if (!Array.isArray(raw.p) || raw.p.length > 96) failSchema('frame_p_len');
     frame.p = raw.p.map(item => {
-      if (!Array.isArray(item) || item.length !== 6) failSchema('invalid_p_item');
+      if (!Array.isArray(item) || item.length !== 6) failSchema('frame_p_item_len');
       const equipIds = item[5];
-      if (!Array.isArray(equipIds) || equipIds.length > 16) failSchema('invalid_p_equips');
+      if (!Array.isArray(equipIds) || equipIds.length > 24) failSchema('frame_p_equips_len');
       return [
-        readScalarId(item[0]),
-        readScalarId(item[1]),
-        readIntInRange(item[2], -1, 2_147_483_647),
-        readIntInRange(item[3], -1000, 99999),
-        readIntInRange(item[4], -1000, 99999),
-        equipIds.map(readScalarId),
+        readScalarId(item[0], 'frame_p_inst'),
+        readScalarId(item[1], 'frame_p_chess'),
+        readIntInRange(item[2], INT32_MIN, INT32_MAX, 'frame_p_pos'),
+        readIntInRange(item[3], -1000, 99_999, 'frame_p_stat0'),
+        readIntInRange(item[4], -1000, 99_999, 'frame_p_stat1'),
+        equipIds.map(v => readScalarId(v, 'frame_p_equip_id')),
       ];
     });
   }
 
   if (raw.eq !== undefined) {
-    if (!Array.isArray(raw.eq) || raw.eq.length > 48) failSchema('invalid_eq');
+    if (!Array.isArray(raw.eq) || raw.eq.length > 128) failSchema('frame_eq_len');
     frame.eq = raw.eq.map(item => {
-      if (!Array.isArray(item) || item.length !== 2) failSchema('invalid_eq_item');
-      return [readScalarId(item[0]), readScalarId(item[1])];
+      if (!Array.isArray(item) || item.length !== 2) failSchema('frame_eq_item_len');
+      return [
+        readScalarId(item[0], 'frame_eq_inst'),
+        readScalarId(item[1], 'frame_eq_id'),
+      ];
     });
   }
 
   if (raw.bd !== undefined) {
-    if (!Array.isArray(raw.bd) || raw.bd.length > 32) failSchema('invalid_bd');
+    if (!Array.isArray(raw.bd) || raw.bd.length > 48) failSchema('frame_bd_len');
     frame.bd = raw.bd.map(item => {
-      if (!Array.isArray(item) || item.length !== 3) failSchema('invalid_bd_item');
+      if (!Array.isArray(item) || item.length !== 3) failSchema('frame_bd_item_len');
       return [
-        readScalarId(item[0]),
-        readIntInRange(item[1], 0, 9999),
-        readIntInRange(item[2], 0, 9999),
+        readScalarId(item[0], 'frame_bd_id'),
+        readIntInRange(item[1], 0, 65_535, 'frame_bd_stacks'),
+        readIntInRange(item[2], 0, 65_535, 'frame_bd_count'),
       ];
     });
   }
@@ -273,33 +279,33 @@ function validatePrepTraceFrame(raw) {
   return frame;
 }
 
-function validateSeatNumberMap(raw) {
-  if (!isPlainObject(raw)) failSchema('invalid_seat_map');
+function validateSeatNumberMap(raw, field = 'round_seat_map') {
+  if (!isPlainObject(raw)) failSchema(`${field}_expected_object`);
   const out = {};
   for (const key of Object.keys(raw)) {
-    if (!SEAT_KEYS.has(key)) failSchema(`invalid_seat_key:${key}`);
-    out[key] = readFiniteNumber(raw[key], -1e9, 1e12);
+    if (!SEAT_KEYS.has(key)) failSchema(`${field}_invalid_seat_key`);
+    out[key] = readFiniteNumber(raw[key], -1e9, 1e12, `${field}_val`);
   }
   return out;
 }
 
 function validateSeatBoardsMap(raw) {
-  if (!isPlainObject(raw)) failSchema('invalid_boards_map');
+  if (!isPlainObject(raw)) failSchema('round_boards_expected_object');
   const out = {};
   for (const key of Object.keys(raw)) {
-    if (!SEAT_KEYS.has(key)) failSchema(`invalid_board_seat_key:${key}`);
+    if (!SEAT_KEYS.has(key)) failSchema('round_boards_invalid_seat_key');
     const list = raw[key];
-    if (!Array.isArray(list) || list.length > 40) failSchema('invalid_boards_list');
+    if (!Array.isArray(list) || list.length > 64) failSchema('round_boards_len');
     out[key] = list.map(entry => {
-      if (!Array.isArray(entry) || entry.length !== 5) failSchema('invalid_board_entry');
+      if (!Array.isArray(entry) || entry.length !== 5) failSchema('round_boards_entry_len');
       const eqs = entry[4];
-      if (!Array.isArray(eqs) || eqs.length > 16) failSchema('invalid_board_equips');
+      if (!Array.isArray(eqs) || eqs.length > 24) failSchema('round_board_equips_len');
       return [
-        readScalarId(entry[0]),
-        readIntInRange(entry[1], -1, 2_147_483_647),
-        readIntInRange(entry[2], -1000, 99999),
-        readIntInRange(entry[3], -1000, 99999),
-        eqs.map(readScalarId),
+        readScalarId(entry[0], 'round_board_chess'),
+        readIntInRange(entry[1], INT32_MIN, INT32_MAX, 'round_board_pos'),
+        readIntInRange(entry[2], -1000, 99_999, 'round_board_stat0'),
+        readIntInRange(entry[3], -1000, 99_999, 'round_board_stat1'),
+        eqs.map(v => readScalarId(v, 'round_board_equip_id')),
       ];
     });
   }
@@ -307,18 +313,18 @@ function validateSeatBoardsMap(raw) {
 }
 
 function validateSeatBondsMap(raw) {
-  if (!isPlainObject(raw)) failSchema('invalid_bonds_map');
+  if (!isPlainObject(raw)) failSchema('round_bonds_expected_object');
   const out = {};
   for (const key of Object.keys(raw)) {
-    if (!SEAT_KEYS.has(key)) failSchema(`invalid_bond_seat_key:${key}`);
+    if (!SEAT_KEYS.has(key)) failSchema('round_bonds_invalid_seat_key');
     const list = raw[key];
-    if (!Array.isArray(list) || list.length > 32) failSchema('invalid_bonds_list');
+    if (!Array.isArray(list) || list.length > 48) failSchema('round_bonds_len');
     out[key] = list.map(entry => {
-      if (!Array.isArray(entry) || entry.length !== 3) failSchema('invalid_bond_entry');
+      if (!Array.isArray(entry) || entry.length !== 3) failSchema('round_bonds_entry_len');
       return [
-        readScalarId(entry[0]),
-        readIntInRange(entry[1], 0, 9999),
-        readIntInRange(entry[2], 0, 9999),
+        readScalarId(entry[0], 'round_bond_id'),
+        readIntInRange(entry[1], 0, 65_535, 'round_bond_stacks'),
+        readIntInRange(entry[2], 0, 65_535, 'round_bond_count'),
       ];
     });
   }
@@ -326,11 +332,11 @@ function validateSeatBondsMap(raw) {
 }
 
 function validateRoundRecord(raw) {
-  assertAllowedKeys(raw, ROUND_KEYS);
-  const out = { r: readIntInRange(raw.r, 1, 15) };
-  if (raw.hp !== undefined) out.hp = validateSeatNumberMap(raw.hp);
-  if (raw.leaks !== undefined) out.leaks = validateSeatNumberMap(raw.leaks);
-  if (raw.bossDmg !== undefined) out.bossDmg = validateSeatNumberMap(raw.bossDmg);
+  assertAllowedKeys(raw, ROUND_KEYS, 'round');
+  const out = { r: readIntInRange(raw.r, 1, 15, 'round_r') };
+  if (raw.hp !== undefined) out.hp = validateSeatNumberMap(raw.hp, 'round_hp');
+  if (raw.leaks !== undefined) out.leaks = validateSeatNumberMap(raw.leaks, 'round_leaks');
+  if (raw.bossDmg !== undefined) out.bossDmg = validateSeatNumberMap(raw.bossDmg, 'round_boss_dmg');
   if (raw.boards !== undefined) out.boards = validateSeatBoardsMap(raw.boards);
   if (raw.bonds !== undefined) out.bonds = validateSeatBondsMap(raw.bonds);
   return out;
@@ -338,7 +344,7 @@ function validateRoundRecord(raw) {
 
 export function validateTraceRecordV1(raw) {
   assertNoForbiddenPiiKeys(raw);
-  assertAllowedKeys(raw, TOP_KEYS);
+  assertAllowedKeys(raw, TOP_KEYS, 'top');
 
   if (raw.v !== 1) failSchema('invalid_version');
   if (typeof raw.traceId !== 'string' || !TRACE_ID_RE.test(raw.traceId)) failSchema('invalid_trace_id');
@@ -348,16 +354,16 @@ export function validateTraceRecordV1(raw) {
     failSchema('invalid_mode_id');
   }
 
-  const stageId = readCleanString(raw.stageId ?? '', 0, 64);
-  const bossId = readCleanString(raw.bossId ?? '', 0, 64);
-  const hiddenBossId = readCleanString(raw.hiddenBossId ?? '', 0, 64);
-  const strategistId = readCleanString(raw.strategistId ?? '', 0, 64);
+  const stageId = readCleanString(raw.stageId ?? '', 0, 128, 'stage_id');
+  const bossId = readCleanString(raw.bossId ?? '', 0, 128, 'boss_id');
+  const hiddenBossId = readCleanString(raw.hiddenBossId ?? '', 0, 128, 'hidden_boss_id');
+  const strategistId = readCleanString(raw.strategistId ?? '', 0, 128, 'strategist_id');
 
-  if (!Array.isArray(raw.bannedBonds) || raw.bannedBonds.length > 32) failSchema('invalid_banned_bonds');
-  const bannedBonds = raw.bannedBonds.map(item => readCleanString(item, 1, 48));
+  if (!Array.isArray(raw.bannedBonds) || raw.bannedBonds.length > 48) failSchema('banned_bonds_len');
+  const bannedBonds = raw.bannedBonds.map(item => readCleanString(item, 1, 64, 'banned_bond_item'));
 
-  const selfSeat = readIntInRange(raw.selfSeat, 1, 4);
-  const maxRound = readIntInRange(raw.maxRound, 6, 15);
+  const selfSeat = readIntInRange(raw.selfSeat, 1, 4, 'self_seat');
+  const maxRound = readIntInRange(raw.maxRound, 6, 15, 'max_round');
   if (typeof raw.clearedR14 !== 'boolean' || typeof raw.clearedR15 !== 'boolean') {
     failSchema('invalid_cleared_flags');
   }
@@ -585,6 +591,13 @@ export async function handleSubmitAiTraces(request, env) {
     }
   } catch (err) {
     if (err instanceof TraceHttpError) {
+      console.warn('[ai-traces] reject', {
+        status: err.status,
+        code: err.code,
+        detail: err.message,
+        cl: request.headers.get('Content-Length') || '',
+        ce: request.headers.get('Content-Encoding') || '',
+      });
       return jsonReply({ ok: false, error: err.code }, err.status);
     }
     throw err;

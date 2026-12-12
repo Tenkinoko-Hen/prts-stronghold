@@ -3565,13 +3565,13 @@ test('ai-traces submit accepts plain & gzip NDJSON (up to 800 frames), isolates 
     }),
     makeValidTraceRecord({
       prepTrace: [
-        { ...makePrepFrame(1, 1), bd: [[6, 10000, 0]] },
+        { ...makePrepFrame(1, 1), bd: [[6, 65536, 0]] },
         makePrepFrame(2, 2),
         makePrepFrame(3, 3),
       ],
     }),
     makeValidTraceRecord({
-      rounds: [{ r: 15, bonds: { '2': [['精准', 10000, 0]] } }],
+      rounds: [{ r: 15, bonds: { '2': [['精准', 65536, 0]] } }],
     }),
   ];
   for (const bad of invalidRecords) {
@@ -3751,4 +3751,157 @@ test('ai-traces list and object endpoints enforce super-admin auth (ADMIN_TOKEN 
   assert.equal((await send('/api/v1/ai-traces/object?key=v1/seq1/2026-12-11/00-missing.ndjson.gz', {
     headers: { Authorization: `Bearer ${token}` },
   })).status, 404);
+});
+
+test('ai-traces accepts relaxed v3.2.5 protocol caps (eq>48, slot=100, int32 pos/sk/id, bd=65535) and emits zero-PII field-level 400 logs', async (t) => {
+  const { bucket, store } = createMockAiTracesBucket();
+  const { send } = sqlitePlazaFixture({ AI_TRACES: bucket });
+
+  // 1. Valid record exercising all relaxed v3.2.5 protocol caps
+  const highCapFrame = {
+    s: 3,
+    r: 15,
+    t: 650000,
+    lv: 10,
+    c: 999999,
+    fr: 9999,
+    rq: 999999,
+    gt: 99999,
+    sr: 99999,
+    sk: [-2147483648, -100, 0, 123456, 2147483647],
+    sh: Array.from({ length: 32 }, (_, idx) => [idx === 0 ? 100 : (idx === 1 ? 255 : idx), 6, -5000 - idx, idx % 2]),
+    p: Array.from({ length: 64 }, (_, idx) => [
+      -1000 - idx,
+      2000 + idx,
+      idx === 0 ? -2147483648 : (idx === 1 ? 2147483647 : -65537),
+      2,
+      1,
+      Array.from({ length: 24 }, (_, eqIdx) => 300 + eqIdx),
+    ]),
+    eq: Array.from({ length: 64 }, (_, idx) => [1000 + idx, -200 - idx]),
+    bd: Array.from({ length: 48 }, (_, idx) => [idx + 1, idx === 0 ? 65535 : 100, idx === 0 ? 65535 : 5]),
+  };
+  const relaxedRecord = makeValidTraceRecord({
+    traceId: 'dddddddddddddddddddddddddddddddd',
+    stageId: 's'.repeat(120),
+    bossId: 'b'.repeat(120),
+    hiddenBossId: 'h'.repeat(120),
+    strategistId: 't'.repeat(120),
+    bannedBonds: Array.from({ length: 48 }, (_, i) => `bond_${String(i).padStart(2, '0')}_${'x'.repeat(50)}`),
+    prepTrace: [makePrepFrame(1, 1), makePrepFrame(2, 8), highCapFrame],
+    rounds: [
+      {
+        r: 15,
+        hp: { '1': 30, '2': 28 },
+        boards: {
+          '2': Array.from({ length: 64 }, (_, idx) => [
+            -9000 - idx,
+            idx === 0 ? -2147483648 : 2147483647,
+            2,
+            1,
+            Array.from({ length: 24 }, (_, e) => 500 + e),
+          ]),
+        },
+        bonds: {
+          '2': Array.from({ length: 48 }, (_, idx) => [idx + 1, 65535, 65535]),
+        },
+      },
+    ],
+  });
+
+  const okRes = await send('/api/v1/ai-traces/submit', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-ndjson' },
+    body: `${JSON.stringify(relaxedRecord)}\n`,
+  });
+  assert.equal(okRes.status, 200);
+  const okJson = await okRes.json();
+  assert.equal(okJson.accepted, 1);
+  const stored = JSON.parse(zlib.gunzipSync(Buffer.from(store.get(okJson.batchKey).body)).toString('utf8').trim());
+  assert.equal(stored.prepTrace[2].eq.length, 64);
+  assert.equal(stored.prepTrace[2].sh[0][0], 100);
+  assert.equal(stored.prepTrace[2].p[0][2], -2147483648);
+  assert.deepEqual(stored.prepTrace[2].bd[0], [1, 65535, 65535]);
+
+  // 2. Field-level 400 diagnostic logs via console.warn must report exact static field tags and leak ZERO PII
+  const warns = [];
+  t.mock.method(console, 'warn', (...args) => {
+    warns.push(args);
+  });
+
+  const rejectCases = [
+    {
+      label: 'eq > 128',
+      expectedDetail: 'frame_eq_len',
+      record: makeValidTraceRecord({
+        prepTrace: [
+          makePrepFrame(1, 1),
+          makePrepFrame(2, 2),
+          { ...makePrepFrame(3, 3), eq: Array.from({ length: 129 }, (_, i) => [i, i]) },
+        ],
+      }),
+    },
+    {
+      label: 'sh slot > 255',
+      expectedDetail: 'frame_sh_slot_out_of_range',
+      record: makeValidTraceRecord({
+        prepTrace: [
+          makePrepFrame(1, 1),
+          makePrepFrame(2, 2),
+          { ...makePrepFrame(3, 3), sh: [[256, 3, 1042, 0]] },
+        ],
+      }),
+    },
+    {
+      label: 'frame p position out of int32',
+      expectedDetail: 'frame_p_pos_out_of_range',
+      record: makeValidTraceRecord({
+        prepTrace: [
+          makePrepFrame(1, 1),
+          makePrepFrame(2, 2),
+          { ...makePrepFrame(3, 3), p: [[1, 2, 2147483648, 1, 0, []]] },
+        ],
+      }),
+    },
+    {
+      label: 'PII-looking unknown seat key must NOT appear in reject log',
+      expectedDetail: 'round_hp_invalid_seat_key',
+      forbiddenLeak: 'SECRET_DOCTOR_NICKNAME_999',
+      record: makeValidTraceRecord({
+        rounds: [{ r: 10, hp: { SECRET_DOCTOR_NICKNAME_999: 30 } }],
+      }),
+    },
+    {
+      label: 'PII value in forbidden key must NOT appear in reject log',
+      expectedDetail: 'forbidden_key:nickname',
+      forbiddenLeak: 'PRIVATE_PLAYER_VALUE_888',
+      record: { ...makeValidTraceRecord(), nickname: 'PRIVATE_PLAYER_VALUE_888' },
+    },
+  ];
+
+  for (const tc of rejectCases) {
+    warns.length = 0;
+    const bodyText = `${JSON.stringify(tc.record)}\n`;
+    const res = await send('/api/v1/ai-traces/submit', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-ndjson',
+        'Content-Length': String(Buffer.byteLength(bodyText, 'utf8')),
+      },
+      body: bodyText,
+    });
+    assert.equal(res.status, 400, tc.label);
+    assert.deepEqual(await res.json(), { ok: false, error: 'invalid_schema' });
+    assert.equal(warns.length, 1, `expected 1 warn for ${tc.label}`);
+    assert.equal(warns[0][0], '[ai-traces] reject');
+    const meta = warns[0][1];
+    assert.equal(meta.status, 400);
+    assert.equal(meta.code, 'invalid_schema');
+    assert.equal(meta.detail, tc.expectedDetail, tc.label);
+    assert.equal(meta.cl, String(Buffer.byteLength(bodyText, 'utf8')));
+    assert.equal(meta.ce, '');
+    if (tc.forbiddenLeak) {
+      assert.ok(!JSON.stringify(warns).includes(tc.forbiddenLeak), `log leaked PII for ${tc.label}`);
+    }
+  }
 });

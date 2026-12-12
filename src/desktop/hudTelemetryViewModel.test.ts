@@ -3518,4 +3518,40 @@ test('computeCompanionSlotGeometry centers 16:10 vertically, insets 21:9 ultrawi
   assert.match(calHtml, /data-testid="overlay-cal-comp-0"/);
   assert.match(calHtml, /data-testid="overlay-cal-comp-3"/);
   assert.match(calHtml, /左框 X-24 Y\+6 96%/);
+
+  // 5. Negative offsetX relaxation for 1080p maximized windowed v3.2.5 trim + anti-flicker lockVisible mode
+  const gNeg = computeCompanionSlotGeometry(0, 1794, 1009, 100, 4, { offsetX: -46, offsetY: 0, scale: 95 });
+  assert.ok(gNeg.avatar.x < 0, `expected negative avatar.x when compensating +63px window trim, got ${gNeg.avatar.x}`);
+  assert.ok(gNeg.strip.x > 0, `strip must remain inside visible viewport, got ${gNeg.strip.x}`);
+
+  const lockedComp = {
+    visible: true,
+    view: 'bonds' as const,
+    mode: 'auto' as const,
+    style: 'minimal' as const,
+    themeId: 'closure' as const,
+    sortMode: 'seat' as const,
+    round: 6,
+    lockVisible: true,
+    rows: [
+      {
+        seat: 1, label: '我方', isSelf: true, hp: 20, ko: false, shopLevel: 4,
+        bonds: [{ name: '炎', shortName: '炎', count: 3, slug: 'yan', clash: false }],
+        leaked: 0, assisted: 1, covered: 0, escaped: 0,
+        damage: 0, damageText: '0', sharePct: 0, dps: null, color: '#FFD83D',
+      },
+    ],
+  };
+  const lockHtml = renderToStaticMarkup(createElement(GameOverlayApp, {
+    initialCompanions: lockedComp,
+    initialCompanionUiVisible: false,
+    initialViewport: { width: 1920, height: 1080 },
+  }));
+  assert.match(lockHtml, /data-testid="overlay-left-companions"/, 'lockVisible=true ignores transient companionUiVisible=false');
+  const lockEndHtml = renderToStaticMarkup(createElement(GameOverlayApp, {
+    initialCompanions: { ...lockedComp, visible: false, view: 'off' as const, rows: [] },
+    initialCompanionUiVisible: false,
+    initialViewport: { width: 1920, height: 1080 },
+  }));
+  assert.doesNotMatch(lockEndHtml, /data-testid="overlay-left-companions"/, 'lockVisible=true still hides cleanly at match end');
 });

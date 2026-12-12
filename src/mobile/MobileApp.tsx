@@ -1513,6 +1513,9 @@ export default function MobileApp(props: MobileAppProps) {
                   +
                 </button>
               </div>
+              <div className="m-ov-cutout-hint">
+                去掉游戏占位栏或全面屏延伸导致左框/描框右偏时，点「0%无占位」或 +/- 同步校准
+              </div>
             </div>
           </div>
         )}
@@ -2718,6 +2721,44 @@ export default function MobileApp(props: MobileAppProps) {
                     </button>
                   </div>
                   <div className="m-ov-comp-ctrl-group">
+                    <span>屏距微调</span>
+                    <button
+                      type="button"
+                      aria-pressed={hudPrefs.cutoutMarginPct < 0}
+                      title="自动适配挖孔/超宽屏"
+                      onClick={() => handleSetCutoutMarginPct(-1)}
+                    >
+                      自动
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={hudPrefs.cutoutMarginPct === 0}
+                      title="去掉游戏占位栏/全面屏延伸到挖孔区时点此归零，同时校准左框与商店描框"
+                      onClick={() => handleSetCutoutMarginPct(0)}
+                    >
+                      0%无占位
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="减小屏距"
+                      disabled={hudPrefs.cutoutMarginPct === 0}
+                      onClick={() => handleSetCutoutMarginPct(hudPrefs.cutoutMarginPct < 0 ? 0 : Math.max(0, hudPrefs.cutoutMarginPct - 1))}
+                    >
+                      -
+                    </button>
+                    <span className="m-ov-cutout-val">
+                      {hudPrefs.cutoutMarginPct < 0 ? '自动' : `${hudPrefs.cutoutMarginPct}%`}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="增大屏距"
+                      disabled={hudPrefs.cutoutMarginPct >= 12}
+                      onClick={() => handleSetCutoutMarginPct(hudPrefs.cutoutMarginPct < 0 ? 1 : Math.min(12, hudPrefs.cutoutMarginPct + 1))}
+                    >
+                      +
+                    </button>
+                  </div>
+                  <div className="m-ov-comp-ctrl-group">
                     <span>折叠形态</span>
                     <button type="button" aria-pressed={!hudPrefs.legacyBall} onClick={() => { if (hudPrefs.legacyBall) handleToggleLegacyBall(); }}>
                       顶栏丝带
@@ -2874,6 +2915,8 @@ export default function MobileApp(props: MobileAppProps) {
       liveShopLevel={liveShopLevel}
       bannedCovenants={session.bans.bannedCovenants}
       bannedOperators={session.bans.bannedOperators}
+      cutoutMarginPct={hudPrefs.cutoutMarginPct}
+      onSetCutoutMarginPct={hasNativeHudV2 ? handleSetCutoutMarginPct : undefined}
     />
   </div>;
 }

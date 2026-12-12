@@ -716,3 +716,54 @@ html[data-theme="closure"] .m-shop-sheet {
   font-size: 11.5px;
   color: var(--ms-muted);
 }
+
+.m-shop-cutout-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--ms-line);
+  background: color-mix(in srgb, var(--ms-canvas) 65%, var(--ms-elev));
+  flex: none;
+}
+
+.m-shop-cutout-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--ms-muted);
+  margin-right: 2px;
+}
+
+.m-shop-cutout-btn {
+  appearance: none;
+  cursor: pointer;
+  padding: 2px 7px;
+  border-radius: 2px;
+  border: 1px solid var(--ms-line);
+  background: var(--ms-canvas);
+  color: var(--ms-ink);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.m-shop-cutout-btn.is-active {
+  border-color: var(--ms-accent);
+  background: color-mix(in srgb, var(--ms-accent) 18%, var(--ms-canvas));
+  color: var(--ms-accent);
+}
+
+.m-shop-cutout-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.m-shop-cutout-val {
+  min-width: 28px;
+  text-align: center;
+  font-family: var(--font-mono, monospace);
+  font-size: 10.5px;
+  font-weight: 800;
+  color: var(--ms-accent);
+}

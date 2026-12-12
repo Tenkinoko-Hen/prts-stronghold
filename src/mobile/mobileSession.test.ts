@@ -825,10 +825,14 @@ test('MobileShopTargetSheet 完整版与 Lite 纯净版 SSR 渲染与零攻略�
     round: 6,
     bannedCovenants: ['炎'],
     bannedOperators: [],
+    cutoutMarginPct: 0,
+    onSetCutoutMarginPct: () => {},
   }));
   assert.match(fullHtml, /商店描框库/);
   assert.match(fullHtml, /差1追金自动框/);
   assert.match(fullHtml, /精锐后停框/);
+  assert.match(fullHtml, /data-testid="mobile-shop-cutout-row"/);
+  assert.match(fullHtml, /0%无占位/);
   assert.match(fullHtml, /干员 \(/);
   assert.match(fullHtml, /装备 \(/);
   assert.match(fullHtml, /凑盟约 \(/);

@@ -452,6 +452,7 @@ export default function TelemetryApp({
         offsetY: shopOverlay.prefs.companionOffsetY,
         scale: shopOverlay.prefs.companionScale,
       },
+      lockVisible: shopOverlay.prefs.companionLockVisible,
     });
     const sig = JSON.stringify(payload);
     if (sig === lastCompanionSigRef.current) return;
@@ -467,6 +468,7 @@ export default function TelemetryApp({
     shopOverlay.prefs.companionOffsetX,
     shopOverlay.prefs.companionOffsetY,
     shopOverlay.prefs.companionScale,
+    shopOverlay.prefs.companionLockVisible,
   ]);
   const handleOpenShopTargets = useCallback(() => {
     shopOverlay.openModal('pick');

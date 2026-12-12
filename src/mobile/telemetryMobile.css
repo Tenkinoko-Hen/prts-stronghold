@@ -1897,3 +1897,7 @@ html[data-theme] .mlite-seat-card.is-prep-solo,
   color: var(--ov-text, var(--rp-text, #f1f5f9));
   font-variant-numeric: tabular-nums;
 }
+
+.mlite-ov-cutout-bar {
+  padding: 6px 8px;
+}

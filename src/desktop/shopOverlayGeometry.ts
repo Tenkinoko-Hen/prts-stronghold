@@ -38,6 +38,38 @@ export const DEFAULT_COMPANION_CALIBRATION: Readonly<CompanionCalibration> = Obj
   scale: 100,
 });
 
+export interface CompanionCalibrationPreset {
+  id: 'default' | 'win2k_max' | 'win1080_max';
+  label: string;
+  shortLabel: string;
+  description: string;
+  calibration: Readonly<CompanionCalibration>;
+}
+
+export const COMPANION_CALIBRATION_PRESETS: readonly CompanionCalibrationPreset[] = Object.freeze([
+  {
+    id: 'default',
+    label: '标准全屏',
+    shortLabel: '标准',
+    description: '16:9 / 16:10 / 21:9 全屏或无边框默认对齐',
+    calibration: DEFAULT_COMPANION_CALIBRATION,
+  },
+  {
+    id: 'win2k_max',
+    label: '2K 窗口最大化',
+    shortLabel: '2K窗口',
+    description: '2560×1404 带标题栏最大化窗口左框右偏纠偏',
+    calibration: Object.freeze({ offsetX: -25, offsetY: 0, scale: 95 }),
+  },
+  {
+    id: 'win1080_max',
+    label: '1080p 窗口最大化',
+    shortLabel: '1080窗口',
+    description: '1920×1009 带标题栏最大化窗口左框右偏纠偏',
+    calibration: Object.freeze({ offsetX: -46, offsetY: 0, scale: 95 }),
+  },
+]);
+
 export function clampCompanionOffset(value = 0): number {
   if (!Number.isFinite(value)) return 0;
   return Math.max(-80, Math.min(80, Math.round(value)));
@@ -226,7 +258,7 @@ export function computeCompanionSlotGeometry(
   const avatarYRef100 = 205.5 + (safeSlot + centerOffsetSlots) * 126.8;
 
   const rawAvatarX = insetX + 32.5 * scale + cal.offsetX * baseScale;
-  const clampedAvatarX = Math.max(0, rawAvatarX);
+  const clampedAvatarX = Math.max(-80 * baseScale, rawAvatarX);
   const avatarX = Math.round(clampedAvatarX * 10) / 10;
   const avatarY = Math.round((safeH * 0.5 + (avatarYRef100 - 540) * scale + cal.offsetY * baseScale) * 10) / 10;
   const avatarSize = Math.round(109.2 * scale * 10) / 10;

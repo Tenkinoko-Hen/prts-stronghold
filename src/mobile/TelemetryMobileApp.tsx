@@ -248,6 +248,11 @@ export default function TelemetryMobileApp() {
     getLiteOverlayBridge()?.setShopHighlightEnabled?.(next);
     setLiteHudPrefs(prev => ({ ...prev, shopHighlight: next }));
   }, []);
+  const handleSetLiteCutoutMarginPct = useCallback((pct: number) => {
+    const clamped = pct < 0 ? -1 : Math.max(0, Math.min(12, Math.round(pct)));
+    getLiteOverlayBridge()?.setCutoutMarginPct?.(clamped);
+    setLiteHudPrefs(prev => ({ ...prev, cutoutMarginPct: clamped }));
+  }, []);
   useEffect(() => {
     if (!overlay) return;
     const onHudPrefsChanged = (event: Event) => {
@@ -614,6 +619,48 @@ export default function TelemetryMobileApp() {
               onRestart={restart}
               variant="telemetry"
             />
+            {overlay && typeof getLiteOverlayBridge()?.setCutoutMarginPct === 'function' && (
+              <div className="mlite-panel mlite-ov-cutout-bar" data-testid="lite-overlay-cutout-bar" aria-label="去占位栏与屏距同步校准">
+                <div className="m-ov-comp-ctrl-group">
+                  <span>屏距微调</span>
+                  <button
+                    type="button"
+                    aria-pressed={liteHudPrefs.cutoutMarginPct < 0}
+                    title="自动适配挖孔/超宽屏"
+                    onClick={() => handleSetLiteCutoutMarginPct(-1)}
+                  >
+                    自动
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={liteHudPrefs.cutoutMarginPct === 0}
+                    title="去掉游戏占位栏/全面屏延伸到挖孔区时点此归零，同时校准左框与商店描框"
+                    onClick={() => handleSetLiteCutoutMarginPct(0)}
+                  >
+                    0%无占位
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="减小屏距"
+                    disabled={liteHudPrefs.cutoutMarginPct === 0}
+                    onClick={() => handleSetLiteCutoutMarginPct(liteHudPrefs.cutoutMarginPct < 0 ? 0 : Math.max(0, liteHudPrefs.cutoutMarginPct - 1))}
+                  >
+                    -
+                  </button>
+                  <span className="m-ov-cutout-val">
+                    {liteHudPrefs.cutoutMarginPct < 0 ? '自动' : `${liteHudPrefs.cutoutMarginPct}%`}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="增大屏距"
+                    disabled={liteHudPrefs.cutoutMarginPct >= 12}
+                    onClick={() => handleSetLiteCutoutMarginPct(liteHudPrefs.cutoutMarginPct < 0 ? 1 : Math.min(12, liteHudPrefs.cutoutMarginPct + 1))}
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* 1. Scope Switch + High-Contrast Color Stat Pills */}
             <div className="mlite-scope-bar">
@@ -1201,6 +1248,8 @@ export default function TelemetryMobileApp() {
         liveShopLevel={liteSelfShopLevel}
         bannedCovenants={capture?.bannedCovenants}
         bannedOperators={capture?.bannedOperators}
+        cutoutMarginPct={liteHudPrefs.cutoutMarginPct}
+        onSetCutoutMarginPct={overlay && typeof getLiteOverlayBridge()?.setCutoutMarginPct === 'function' ? handleSetLiteCutoutMarginPct : undefined}
       />
     </div>
   );

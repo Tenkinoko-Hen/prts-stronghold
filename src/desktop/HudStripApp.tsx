@@ -93,6 +93,11 @@ import {
 } from './battleReports';
 import { readDesktopTheme, subscribeDesktopTheme, type DesktopThemeId } from './desktopTheme';
 import {
+  COMPANION_CALIBRATION_PRESETS,
+  clampCompanionOffset,
+  clampCompanionScalePercent,
+} from './shopOverlayGeometry';
+import {
   cleanEquipName,
   collectBoardTrackableOperators,
   cycleShopTargetMode,
@@ -108,7 +113,9 @@ import {
   SHOP_TARGETS_STORAGE_KEY,
   toggleShopTargetEntry,
   trackBoardNonGoldenOperators,
+  writeLocalShopOverlayPrefs,
   type GameOverlayBridgeState,
+  type ShopOverlayPrefs,
   type ShopTargetEntry,
   type ShopTargetTier,
 } from './shopTargetStore';
@@ -685,6 +692,7 @@ export default function HudStripApp({
   const [showAllWaves, setShowAllWaves] = useState<boolean>(() => savedHudV2?.showAllWaves ?? false);
   const [paceTipExpanded, setPaceTipExpanded] = useState(false);
   const [expandedBondSeat, setExpandedBondSeat] = useState<number | null>(null);
+  const [companionCalOpen, setCompanionCalOpen] = useState(false);
   const [storageTick, setStorageTick] = useState(0);
   const [localCollapsed, setLocalCollapsed] = useState<boolean>(() =>
     previewState ? Boolean(previewState.collapsed) : readSavedHudCollapsed(),
@@ -2315,6 +2323,7 @@ export default function HudStripApp({
     };
   }, [
     bondStackCurves.length,
+    companionCalOpen,
     deckPoolAlerts.length,
     dock,
     hasNativeContentHeight,
@@ -2355,12 +2364,26 @@ export default function HudStripApp({
         offsetY: localOverlayPrefs.companionOffsetY,
         scale: localOverlayPrefs.companionScale,
       },
+      lockVisible: localOverlayPrefs.companionLockVisible,
     });
     const sig = JSON.stringify(companionPayload);
     if (sig === lastRibbonCompanionSigRef.current) return;
     lastRibbonCompanionSigRef.current = sig;
     void gameOverlayApi.syncCompanions(companionPayload)?.catch(() => {});
   }, [gameOverlayApi, isRibbonV2, leftEnabled, parsed, previewState, storageTick, themeId]);
+
+  const liveCompanionOverlayPrefs = useMemo<ShopOverlayPrefs>(
+    () => readLocalShopOverlayPrefs(),
+    [storageTick],
+  );
+  const patchHudCompanionPrefs = useCallback((patch: Partial<ShopOverlayPrefs>) => {
+    writeLocalShopOverlayPrefs(patch);
+    setStorageTick(t => t + 1);
+  }, []);
+  const hasCustomCompanionCal = liveCompanionOverlayPrefs.companionOffsetX !== 0
+    || liveCompanionOverlayPrefs.companionOffsetY !== 0
+    || liveCompanionOverlayPrefs.companionScale !== 100
+    || liveCompanionOverlayPrefs.companionLockVisible;
 
   const handleSelectDock = (nextDock: HudDockPosition) => {
     setLocalDock(nextDock);
@@ -3868,6 +3891,18 @@ export default function HudStripApp({
                 </div>
 
                 <div className="d-hud-v2-tools">
+                  {!isOverlaySafeGpu && (
+                    <button
+                      type="button"
+                      className={`d-hud-v2-tool-btn${companionCalOpen || hasCustomCompanionCal ? ' is-active' : ''}`}
+                      data-testid="hud-v2-cal-btn"
+                      aria-expanded={companionCalOpen}
+                      title="局内实时微调左框位置/缩放与防切屏闪烁"
+                      onClick={() => setCompanionCalOpen(v => !v)}
+                    >
+                      校准
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="d-hud-v2-tool-btn"
@@ -3893,6 +3928,158 @@ export default function HudStripApp({
                   )}
                 </div>
               </div>
+
+              {companionCalOpen && !isOverlaySafeGpu && (
+                <div className="d-hud-v2-cal-bar" data-testid="hud-v2-companion-cal-bar" role="region" aria-label="局内左框实时微调">
+                  <div className="d-hud-v2-cal-row">
+                    <span className="d-hud-v2-cal-tag">左框校准</span>
+                    <div className="d-hud-v2-cal-presets">
+                      {COMPANION_CALIBRATION_PRESETS.map((preset) => {
+                        const isActive = liveCompanionOverlayPrefs.companionOffsetX === preset.calibration.offsetX
+                          && liveCompanionOverlayPrefs.companionOffsetY === preset.calibration.offsetY
+                          && liveCompanionOverlayPrefs.companionScale === preset.calibration.scale;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            className={`d-hud-v2-cal-btn${isActive ? ' is-active' : ''}`}
+                            aria-pressed={isActive}
+                            title={preset.description}
+                            data-testid={`hud-v2-cal-preset-${preset.id}`}
+                            onClick={() => patchHudCompanionPrefs({
+                              companionOffsetX: preset.calibration.offsetX,
+                              companionOffsetY: preset.calibration.offsetY,
+                              companionScale: preset.calibration.scale,
+                            })}
+                          >
+                            {preset.shortLabel}
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        className={`d-hud-v2-cal-btn${liveCompanionOverlayPrefs.companionLockVisible ? ' is-active' : ''}`}
+                        aria-pressed={liveCompanionOverlayPrefs.companionLockVisible}
+                        data-testid="hud-v2-cal-lock-btn"
+                        title="开启后对局内忽略切屏/暗场瞬时隐藏信号，根治切屏闪烁（局末仍自动隐藏）"
+                        onClick={() => patchHudCompanionPrefs({
+                          companionLockVisible: !liveCompanionOverlayPrefs.companionLockVisible,
+                        })}
+                      >
+                        {liveCompanionOverlayPrefs.companionLockVisible ? '防闪已开' : '防闪常驻'}
+                      </button>
+                      {gameOverlayApi?.triggerCalibration && (
+                        <button
+                          type="button"
+                          className="d-hud-v2-cal-btn is-accent"
+                          data-testid="hud-v2-cal-preview-btn"
+                          title="在游戏画面亮出 8 秒左框与商店校准线框，便于边调边对齐"
+                          onClick={() => void gameOverlayApi.triggerCalibration(8000)?.catch(() => {})}
+                        >
+                          校准框8s
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="d-hud-v2-cal-row">
+                    <div className="d-hud-v2-cal-step-group">
+                      <span className="d-hud-v2-cal-label">X</span>
+                      <button
+                        type="button"
+                        className="d-hud-v2-cal-step"
+                        aria-label="左框左移2"
+                        onClick={() => patchHudCompanionPrefs({
+                          companionOffsetX: clampCompanionOffset(liveCompanionOverlayPrefs.companionOffsetX - 2),
+                        })}
+                      >
+                        -2
+                      </button>
+                      <span className="d-hud-v2-cal-val" data-testid="hud-v2-cal-x">
+                        {liveCompanionOverlayPrefs.companionOffsetX > 0
+                          ? `+${liveCompanionOverlayPrefs.companionOffsetX}`
+                          : liveCompanionOverlayPrefs.companionOffsetX}
+                      </span>
+                      <button
+                        type="button"
+                        className="d-hud-v2-cal-step"
+                        aria-label="左框右移2"
+                        onClick={() => patchHudCompanionPrefs({
+                          companionOffsetX: clampCompanionOffset(liveCompanionOverlayPrefs.companionOffsetX + 2),
+                        })}
+                      >
+                        +2
+                      </button>
+                    </div>
+                    <div className="d-hud-v2-cal-step-group">
+                      <span className="d-hud-v2-cal-label">Y</span>
+                      <button
+                        type="button"
+                        className="d-hud-v2-cal-step"
+                        aria-label="左框上移2"
+                        onClick={() => patchHudCompanionPrefs({
+                          companionOffsetY: clampCompanionOffset(liveCompanionOverlayPrefs.companionOffsetY - 2),
+                        })}
+                      >
+                        -2
+                      </button>
+                      <span className="d-hud-v2-cal-val" data-testid="hud-v2-cal-y">
+                        {liveCompanionOverlayPrefs.companionOffsetY > 0
+                          ? `+${liveCompanionOverlayPrefs.companionOffsetY}`
+                          : liveCompanionOverlayPrefs.companionOffsetY}
+                      </span>
+                      <button
+                        type="button"
+                        className="d-hud-v2-cal-step"
+                        aria-label="左框下移2"
+                        onClick={() => patchHudCompanionPrefs({
+                          companionOffsetY: clampCompanionOffset(liveCompanionOverlayPrefs.companionOffsetY + 2),
+                        })}
+                      >
+                        +2
+                      </button>
+                    </div>
+                    <div className="d-hud-v2-cal-step-group">
+                      <span className="d-hud-v2-cal-label">缩放</span>
+                      <button
+                        type="button"
+                        className="d-hud-v2-cal-step"
+                        aria-label="左框缩小1%"
+                        onClick={() => patchHudCompanionPrefs({
+                          companionScale: clampCompanionScalePercent(liveCompanionOverlayPrefs.companionScale - 1),
+                        })}
+                      >
+                        -
+                      </button>
+                      <span className="d-hud-v2-cal-val" data-testid="hud-v2-cal-scale">
+                        {liveCompanionOverlayPrefs.companionScale}%
+                      </span>
+                      <button
+                        type="button"
+                        className="d-hud-v2-cal-step"
+                        aria-label="左框放大1%"
+                        onClick={() => patchHudCompanionPrefs({
+                          companionScale: clampCompanionScalePercent(liveCompanionOverlayPrefs.companionScale + 1),
+                        })}
+                      >
+                        +
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      className="d-hud-v2-cal-btn"
+                      disabled={!hasCustomCompanionCal}
+                      onClick={() => patchHudCompanionPrefs({
+                        companionOffsetX: 0,
+                        companionOffsetY: 0,
+                        companionScale: 100,
+                        companionLockVisible: false,
+                      })}
+                    >
+                      重置
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Full-Width PRTS Tactical Tab Body */}
               <div

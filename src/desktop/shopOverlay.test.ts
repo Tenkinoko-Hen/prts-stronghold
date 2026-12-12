@@ -2661,9 +2661,18 @@ test('ShopTargetModal calibration view renders left companion fine-tune controls
   assert.match(calHtml, /data-testid="companion-offset-x-val">-24</);
   assert.match(calHtml, /data-testid="companion-offset-y-val">\+8</);
   assert.match(calHtml, /data-testid="companion-scale-val">96%</);
+  assert.match(calHtml, /data-testid="companion-cal-preset-default"/);
+  assert.match(calHtml, /data-testid="companion-cal-preset-win2k_max"/);
+  assert.match(calHtml, /data-testid="companion-cal-preset-win1080_max"/);
+  assert.match(calHtml, /data-testid="companion-lock-visible-toggle"/);
 
   withMockBrowser(() => {
-    writeLocalShopOverlayPrefs({ companionOffsetX: -32, companionOffsetY: 4, companionScale: 97 });
+    writeLocalShopOverlayPrefs({
+      companionOffsetX: -32,
+      companionOffsetY: 4,
+      companionScale: 97,
+      companionLockVisible: true,
+    });
     const legacyNativeState = {
       enabled: true,
       uiScale: 100,
@@ -2678,5 +2687,6 @@ test('ShopTargetModal calibration view renders left companion fine-tune controls
     assert.equal(merged.companionOffsetX, -32);
     assert.equal(merged.companionOffsetY, 4);
     assert.equal(merged.companionScale, 97);
+    assert.equal(merged.companionLockVisible, true);
   });
 });

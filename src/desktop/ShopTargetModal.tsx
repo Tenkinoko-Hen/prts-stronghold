@@ -33,6 +33,7 @@ import type { GuideFeaturedLoadoutItem } from './compGuideTacticalBrief';
 import { normalizeOperatorName } from './covenantBonds';
 import { EquipIcon } from './EquipIcon';
 import {
+  COMPANION_CALIBRATION_PRESETS,
   clampCompanionOffset,
   clampCompanionScalePercent,
   clampUiScalePercent,
@@ -1461,16 +1462,48 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                     clampCompanionOffset(effectivePrefs.companionOffsetX) === 0
                     && clampCompanionOffset(effectivePrefs.companionOffsetY) === 0
                     && clampCompanionScalePercent(effectivePrefs.companionScale) === 100
+                    && !effectivePrefs.companionLockVisible
                   }
-                  onClick={() => applyPrefPatch({ companionOffsetX: 0, companionOffsetY: 0, companionScale: 100 })}
+                  onClick={() => applyPrefPatch({
+                    companionOffsetX: 0,
+                    companionOffsetY: 0,
+                    companionScale: 100,
+                    companionLockVisible: false,
+                  })}
                 >
                   <RotateCcw size={12} />
                   <span>恢复默认</span>
                 </button>
               </header>
               <p className="st-cal-desc">
-                已自动适配 16:9 / 16:10 / 21:9 屏幕；若窗口最大化或游戏内异形屏边距导致左框偏移，可按基准像素微调并配合上方「显示校准框 (8秒)」实时对齐。
+                已自动适配 16:9 / 16:10 / 21:9 屏幕；若带标题栏窗口最大化导致左框右偏，点下方一键纠偏预设或配合「显示校准框 (8秒)」按像素微调（局内悬浮窗顶部「校准」钮也可实时调）。
               </p>
+
+              <div className="st-cal-preset-row" role="group" aria-label="常见窗口左框一键纠偏">
+                <span className="st-cal-preset-label">快捷纠偏</span>
+                {COMPANION_CALIBRATION_PRESETS.map((preset) => {
+                  const isActive = clampCompanionOffset(effectivePrefs.companionOffsetX) === preset.calibration.offsetX
+                    && clampCompanionOffset(effectivePrefs.companionOffsetY) === preset.calibration.offsetY
+                    && clampCompanionScalePercent(effectivePrefs.companionScale) === preset.calibration.scale;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      className={`st-cal-preset-btn${isActive ? ' is-active' : ''}`}
+                      aria-pressed={isActive}
+                      title={preset.description}
+                      data-testid={`companion-cal-preset-${preset.id}`}
+                      onClick={() => applyPrefPatch({
+                        companionOffsetX: preset.calibration.offsetX,
+                        companionOffsetY: preset.calibration.offsetY,
+                        companionScale: preset.calibration.scale,
+                      })}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
 
               <div className="st-slider-row">
                 <span className="st-slider-label">左右偏移 X</span>
@@ -1565,6 +1598,15 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                   {clampCompanionScalePercent(effectivePrefs.companionScale)}%
                 </span>
               </div>
+
+              <label className="st-check-item st-cal-antiflicker" data-testid="companion-lock-visible-toggle">
+                <input
+                  type="checkbox"
+                  checked={Boolean(effectivePrefs.companionLockVisible)}
+                  onChange={e => applyPrefPatch({ companionLockVisible: e.target.checked })}
+                />
+                <span>切屏防闪烁常驻（对局内忽略切屏/暗场瞬时隐藏信号，仅在局末或手动关左标时隐藏）</span>
+              </label>
             </section>
 
             <section className="st-cal-card">

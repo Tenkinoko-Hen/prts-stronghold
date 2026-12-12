@@ -20,10 +20,13 @@ import {
 } from './shopOverlayGeometry';
 import {
   getGameOverlayBridge,
+  readLocalShopOverlayPrefs,
+  subscribeShopTargets,
   type GameOverlayBridgeState,
   type GameOverlayPayloadPush,
   type GameOverlayRenderPayload,
   type ShopOverlayCardMarker,
+  type ShopOverlayPrefs,
 } from './shopTargetStore';
 import './shopOverlay.css';
 
@@ -147,8 +150,8 @@ function isDirectRenderPayload(value: unknown): value is GameOverlayRenderPayloa
   );
 }
 
-export const COMPANION_HIDE_GRACE_MS = 260;
-export const SHOP_HIDE_GRACE_MS = 180;
+export const COMPANION_HIDE_GRACE_MS = 420;
+export const SHOP_HIDE_GRACE_MS = 220;
 const MIN_VALID_VIEWPORT_W = 160;
 const MIN_VALID_VIEWPORT_H = 90;
 
@@ -200,6 +203,17 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
   );
   const companionHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const shopHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasExplicitProps = Boolean(isDemo || initialCompanions !== undefined || initialPayload !== undefined);
+  const [liveLocalPrefs, setLiveLocalPrefs] = useState<ShopOverlayPrefs | null>(() =>
+    hasExplicitProps ? null : readLocalShopOverlayPrefs(),
+  );
+  useEffect(() => {
+    if (hasExplicitProps) return;
+    setLiveLocalPrefs(readLocalShopOverlayPrefs());
+    return subscribeShopTargets(() => {
+      setLiveLocalPrefs(readLocalShopOverlayPrefs());
+    });
+  }, [hasExplicitProps]);
   const desktopTheme = useDesktopTheme();
   const displayTheme = initialTheme ?? queryDemo.initialTheme ?? syncedThemeId ?? desktopTheme;
   const overlayTheme: OverlayThemeKey = normalizeOverlayTheme(displayTheme);
@@ -421,8 +435,20 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
 
   const effectiveUiScale = clampUiScalePercent(uiScale);
   const companionCalibration: CompanionCalibration = useMemo(
-    () => normalizeCompanionCalibration(companions?.calibration ?? payload?.companionCalibration),
+    () => normalizeCompanionCalibration(
+      !hasExplicitProps && liveLocalPrefs
+        ? {
+            offsetX: liveLocalPrefs.companionOffsetX,
+            offsetY: liveLocalPrefs.companionOffsetY,
+            scale: liveLocalPrefs.companionScale,
+          }
+        : (companions?.calibration ?? payload?.companionCalibration),
+    ),
     [
+      hasExplicitProps,
+      liveLocalPrefs?.companionOffsetX,
+      liveLocalPrefs?.companionOffsetY,
+      liveLocalPrefs?.companionScale,
       companions?.calibration?.offsetX,
       companions?.calibration?.offsetY,
       companions?.calibration?.scale,
@@ -431,13 +457,18 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
       payload?.companionCalibration?.scale,
     ],
   );
+  const companionLockVisible = Boolean(
+    !hasExplicitProps && liveLocalPrefs
+      ? liveLocalPrefs.companionLockVisible
+      : companions?.lockVisible,
+  );
   const overlayScale = Math.min(viewport.width / 1920, viewport.height / 1080) * (effectiveUiScale / 100);
   const goScale = Math.min(viewport.width / 1920, viewport.height / 1080) * (effectiveUiScale / 90);
   const totalSlots = payload?.totalSlots ?? 5;
   const showShopCards = Boolean(calibrationPreview || (shopEnabled && shopUiVisible));
   const activeMarkers = showShopCards && payload?.active ? payload.shopMarkers : [];
   const showCompanions = Boolean(
-    (calibrationPreview || companionUiVisible)
+    (calibrationPreview || companionUiVisible || companionLockVisible)
     && companions
     && companions.visible
     && companions.view !== 'off'

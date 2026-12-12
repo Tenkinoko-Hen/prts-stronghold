@@ -1041,6 +1041,7 @@ export interface HudCompanionOverlayPayload {
   } | null;
   rows: HudCompanionSeatRow[];
   calibration?: CompanionCalibration;
+  lockVisible?: boolean;
 }
 
 const CORE_COVENANT_SET: ReadonlySet<string> = new Set<string>([
@@ -1224,6 +1225,7 @@ export function buildHudCompanionOverlayData({
   themeId = 'closure',
   sortMode = 'seat',
   calibration,
+  lockVisible,
 }: {
   parsed: BattleReport | null | undefined;
   mode?: HudLeftCompanionMode;
@@ -1231,6 +1233,7 @@ export function buildHudCompanionOverlayData({
   themeId?: DesktopThemeId;
   sortMode?: HudCompanionSortMode;
   calibration?: CompanionCalibration;
+  lockVisible?: boolean;
 }): HudCompanionOverlayPayload {
   const roundNo = parsed?.current || parsed?.rounds.at(-1)?.number || 1;
   const activeSeats = parsed ? resolvePopulatedMultiSeats(parsed) : [];
@@ -1267,6 +1270,7 @@ export function buildHudCompanionOverlayData({
       round: roundNo,
       rows: [],
       ...(calibration ? { calibration } : {}),
+      ...(typeof lockVisible === 'boolean' ? { lockVisible } : {}),
     };
   }
 
@@ -1513,6 +1517,7 @@ export function buildHudCompanionOverlayData({
       : {}),
     rows: sortCompanionSeatsToMatchNativeHud(rawRows, sortMode),
     ...(calibration ? { calibration } : {}),
+    ...(typeof lockVisible === 'boolean' ? { lockVisible } : {}),
   };
 }
 

@@ -3484,6 +3484,12 @@ html[data-theme="endfield"] .mobile-app.is-overlay.is-overlay-hud-v2 {
   color: var(--ov-text);
   font-variant-numeric: tabular-nums;
 }
+.m-ov-cutout-hint {
+  flex: 1 0 100%;
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--ov-muted);
+}
 .m-ov-sysmenu-hud-grid {
   display: flex;
   flex-direction: column;

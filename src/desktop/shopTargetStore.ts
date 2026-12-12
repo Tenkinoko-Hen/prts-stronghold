@@ -78,6 +78,7 @@ export interface ShopOverlayPrefs {
   companionOffsetX: number;
   companionOffsetY: number;
   companionScale: number;
+  companionLockVisible: boolean;
   autoTriple: boolean;
   stopOnGold: boolean;
   showSubtag: boolean;
@@ -191,6 +192,7 @@ export const DEFAULT_SHOP_OVERLAY_PREFS: Readonly<ShopOverlayPrefs> = Object.fre
   companionOffsetX: 0,
   companionOffsetY: 0,
   companionScale: 100,
+  companionLockVisible: false,
   autoTriple: true,
   stopOnGold: true,
   showSubtag: true,
@@ -431,6 +433,9 @@ export function normalizeShopOverlayPrefs(
     companionScale: clampCompanionScalePercent(
       typeof src.companionScale === 'number' ? src.companionScale : fallback.companionScale,
     ),
+    companionLockVisible: typeof src.companionLockVisible === 'boolean'
+      ? src.companionLockVisible
+      : fallback.companionLockVisible,
     autoTriple: typeof src.autoTriple === 'boolean' ? src.autoTriple : fallback.autoTriple,
     stopOnGold: typeof src.stopOnGold === 'boolean' ? src.stopOnGold : fallback.stopOnGold,
     showSubtag: typeof src.showSubtag === 'boolean' ? src.showSubtag : fallback.showSubtag,

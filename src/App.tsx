@@ -1326,6 +1326,7 @@ export default function App() {
         offsetY: shopOverlay.prefs.companionOffsetY,
         scale: shopOverlay.prefs.companionScale,
       },
+      lockVisible: shopOverlay.prefs.companionLockVisible,
     });
     const sig = JSON.stringify(payload);
     if (sig === lastCompanionSigRef.current) return;
@@ -1341,6 +1342,7 @@ export default function App() {
     shopOverlay.prefs.companionOffsetX,
     shopOverlay.prefs.companionOffsetY,
     shopOverlay.prefs.companionScale,
+    shopOverlay.prefs.companionLockVisible,
   ]);
 
   const battleReportsShared = useMemo(() => ({

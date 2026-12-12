@@ -279,6 +279,8 @@ export interface MobileShopTargetSheetProps {
   liveShopLevel?: number | null;
   bannedCovenants?: readonly string[];
   bannedOperators?: readonly string[];
+  cutoutMarginPct?: number;
+  onSetCutoutMarginPct?: (pct: number) => void;
 }
 
 export const MobileShopTargetSheet: React.FC<MobileShopTargetSheetProps> = (props) => {
@@ -298,6 +300,8 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
   liveShopLevel = null,
   bannedCovenants = [],
   bannedOperators = [],
+  cutoutMarginPct = -1,
+  onSetCutoutMarginPct,
 }) => {
   const isFull = productMode === 'full';
   const activeComp = isFull ? comp : null;
@@ -543,6 +547,52 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
           </button>
           <span className="m-shop-count-tag">共 {totalActiveCount} 项</span>
         </div>
+
+        {overlay && onSetCutoutMarginPct && (
+          <div className="m-shop-cutout-row" data-testid="mobile-shop-cutout-row" aria-label="游戏去占位栏与屏距同步校准">
+            <span className="m-shop-cutout-label" title="去掉游戏占位栏或全面屏延伸导致左框和描框整体偏右时，点「0%无占位」或 +/- 同步对齐">
+              屏距校准
+            </span>
+            <button
+              type="button"
+              className={`m-shop-cutout-btn${cutoutMarginPct < 0 ? ' is-active' : ''}`}
+              aria-pressed={cutoutMarginPct < 0}
+              onClick={() => onSetCutoutMarginPct(-1)}
+            >
+              自动
+            </button>
+            <button
+              type="button"
+              className={`m-shop-cutout-btn${cutoutMarginPct === 0 ? ' is-active' : ''}`}
+              aria-pressed={cutoutMarginPct === 0}
+              title="去掉游戏占位栏/全面屏延伸到挖孔区时点此归零，同时校准左框与商店描框"
+              onClick={() => onSetCutoutMarginPct(0)}
+            >
+              0%无占位
+            </button>
+            <button
+              type="button"
+              className="m-shop-cutout-btn"
+              aria-label="减小屏距"
+              disabled={cutoutMarginPct === 0}
+              onClick={() => onSetCutoutMarginPct(cutoutMarginPct < 0 ? 0 : Math.max(0, cutoutMarginPct - 1))}
+            >
+              -
+            </button>
+            <span className="m-shop-cutout-val">
+              {cutoutMarginPct < 0 ? '自动' : `${cutoutMarginPct}%`}
+            </span>
+            <button
+              type="button"
+              className="m-shop-cutout-btn"
+              aria-label="增大屏距"
+              disabled={cutoutMarginPct >= 12}
+              onClick={() => onSetCutoutMarginPct(cutoutMarginPct < 0 ? 1 : Math.min(12, cutoutMarginPct + 1))}
+            >
+              +
+            </button>
+          </div>
+        )}
 
         <div className="m-shop-presets-row" aria-label="常用自定义预设">
           {userState.presets.map(preset => (

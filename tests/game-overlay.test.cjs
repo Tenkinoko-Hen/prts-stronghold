@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -2113,5 +2114,117 @@ test('companionUiVisible auto-hides left companion strip when operator detail dr
     );
   } finally {
     f.cleanup();
+  }
+});
+
+test('PC black-bar trim threshold ignores maximized 16:9 windowed ratios and Alt+Tab focus regain avoids duplicate HUD topmost spam', () => {
+  // 1. C# watcher anti-false-trim & Alt+Tab settle guards
+  assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /BLACK_BAR_WIDE_ASPECT_MIN = 1\.98/);
+  assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /FOCUS_SETTLE_GRACE_MS = 450/);
+  assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /ShouldCheckPcBlackBars/);
+  assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /IsViewportCenterAllBlack/);
+  assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /trimConfirmStreak/);
+  assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /MultitaskingViewFrame/);
+  assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /TaskSwitcherWnd/);
+  assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /XamlExplorerHostIslandWindow/);
+  assert.match(PS_VIEWPORT_WATCHER_SCRIPT, /ForegroundStaging/);
+
+  // 2. Compile & run C# ShouldCheckPcBlackBars directly on Windows to lock exact aspect bounds
+  if (process.platform === 'win32') {
+    const startIdx = PS_VIEWPORT_WATCHER_SCRIPT.indexOf("$cs = @'");
+    const endIdx = PS_VIEWPORT_WATCHER_SCRIPT.indexOf("\n'@\nAdd-Type");
+    assert.ok(startIdx >= 0 && endIdx > startIdx, 'extract C# block from PS_VIEWPORT_WATCHER_SCRIPT');
+    const csCode = PS_VIEWPORT_WATCHER_SCRIPT.slice(startIdx + "$cs = @'".length, endIdx);
+    const probeScript = [
+      "$ErrorActionPreference = 'Stop'",
+      "$cs = @'",
+      csCode,
+      "'@",
+      'Add-Type -TypeDefinition $cs -Language CSharp -ErrorAction Stop',
+      '$res = @{',
+      '  win2kMax = [PrtsGameViewportWatcher]::ShouldCheckPcBlackBars(2560, 1404)',
+      '  win2kTaskbar = [PrtsGameViewportWatcher]::ShouldCheckPcBlackBars(2560, 1369)',
+      '  win1080Max = [PrtsGameViewportWatcher]::ShouldCheckPcBlackBars(1920, 1009)',
+      '  full169 = [PrtsGameViewportWatcher]::ShouldCheckPcBlackBars(2560, 1440)',
+      '  uw2560 = [PrtsGameViewportWatcher]::ShouldCheckPcBlackBars(2560, 1080)',
+      '  uw3440 = [PrtsGameViewportWatcher]::ShouldCheckPcBlackBars(3440, 1440)',
+      '  tall1610 = [PrtsGameViewportWatcher]::ShouldCheckPcBlackBars(2560, 1600)',
+      '}',
+      '$res | ConvertTo-Json -Compress',
+    ].join('\n');
+    const csTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prts-go-cs-'));
+    const psFile = path.join(csTmpDir, 'probe.ps1');
+    let out = '';
+    try {
+      fs.writeFileSync(psFile, `\uFEFF${probeScript}`, 'utf8');
+      out = execFileSync(
+        'powershell.exe',
+        ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', psFile],
+        { encoding: 'utf8', timeout: 30000 },
+      );
+    } finally {
+      fs.rmSync(csTmpDir, { recursive: true, force: true });
+    }
+    const parsed = JSON.parse(out.trim());
+    assert.equal(parsed.win2kMax, false, '2560x1404 (maximized 2K windowed) must NEVER trigger pillarbox black-bar trim');
+    assert.equal(parsed.win2kTaskbar, false, '2560x1369 must NEVER trigger pillarbox black-bar trim');
+    assert.equal(parsed.win1080Max, false, '1920x1009 must NEVER trigger pillarbox black-bar trim');
+    assert.equal(parsed.full169, false, '2560x1440 (16:9) must not check black bars');
+    assert.equal(parsed.uw2560, true, '2560x1080 (21:9) remains eligible for true black-bar check');
+    assert.equal(parsed.uw3440, true, '3440x1440 (21:9) remains eligible for true black-bar check');
+    assert.equal(parsed.tall1610, true, '2560x1600 (16:10) remains eligible for true letterbox check');
+  }
+
+  // 3. When onGameFocusRegained is supplied, regainedFocus must NOT ALSO trigger redundant hudWin.moveTop() inside reconcileWindow
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prts-go-dedup-'));
+  const mainFrame = { url: 'prts://app/' };
+  const mainWindow = { isDestroyed: () => false, webContents: { mainFrame, send: () => {} } };
+  let watcherOnUpdate = null;
+  let hudMoveTopCount = 0;
+  let focusHookCount = 0;
+  const fakeHud = {
+    isDestroyed: () => false,
+    isVisible: () => true,
+    setAlwaysOnTop: () => {},
+    moveTop: () => { hudMoveTopCount += 1; },
+    webContents: { mainFrame, send: () => {} },
+  };
+  try {
+    const go = installGameOverlay({
+      app: { getPath: () => tmpDir, commandLine: { hasSwitch: () => false } },
+      mainWindow,
+      ipcMain: { handle: () => {}, removeHandler: () => {} },
+      globalShortcut: null,
+      screenApi: {
+        getAllDisplays: () => [{ id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 }, scaleFactor: 1 }],
+        getDisplayMatching: () => ({ id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 }, scaleFactor: 1 }),
+        getPrimaryDisplay: () => ({ id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 }, scaleFactor: 1 }),
+        screenToDipRect: (_w, r) => r,
+      },
+      product: { shortName: 'PRTS', mode: 'full' },
+      safeGpu: false,
+      userDataDir: tmpDir,
+      getHudWindow: () => fakeHud,
+      onGameFocusRegained: () => { focusHookCount += 1; },
+      createViewportWatcher: ({ onUpdate }) => {
+        watcherOnUpdate = onUpdate;
+        return { stop() {}, setShopCheckConfig: () => ({ seq: 1 }) };
+      },
+      Window: createFakeWindowClass({ autoReady: true }).FakeOverlayWindow,
+    });
+    go.syncCompanions({ visible: true, view: 'bonds', rows: [{ seat: 1, name: '博士', shopLevel: 2, bonds: [] }] });
+    // Initial visible match frame so overlayWindow is already mounted & ready
+    watcherOnUpdate({ client: 'pc', x: 0, y: 0, width: 1920, height: 1080, foreground: true, prtsFocused: false, occluded: false, shopUiVisible: false, companionUiVisible: true });
+    // Alt+Tab away -> overlay hidden
+    watcherOnUpdate({ client: 'pc', x: 0, y: 0, width: 1920, height: 1080, foreground: false, prtsFocused: false, occluded: true, shopUiVisible: false, companionUiVisible: true });
+    hudMoveTopCount = 0;
+    focusHookCount = 0;
+    // Alt+Tab back -> overlay shows via showInactive(), focusHook runs ONCE, NO duplicate raiseHudAboveOverlay()!
+    watcherOnUpdate({ client: 'pc', x: 0, y: 0, width: 1920, height: 1080, foreground: true, prtsFocused: false, occluded: false, shopUiVisible: false, companionUiVisible: true });
+    assert.equal(focusHookCount, 1);
+    assert.equal(hudMoveTopCount, 0, 'reconcileWindow must not redundantly moveTop HUD when onGameFocusRegained handles it');
+    go.dispose();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

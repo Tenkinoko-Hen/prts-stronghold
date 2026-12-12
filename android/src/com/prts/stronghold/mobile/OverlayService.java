@@ -361,6 +361,10 @@ public class OverlayService extends Service {
     private static volatile boolean shopAutoTriple = true;
     private static volatile boolean shopStopOnGold = true;
     private static volatile int cutoutMarginPct = -1;
+    private static volatile int autoInsetW = -1;
+    private static volatile int autoInsetH = -1;
+    private static volatile int autoInsetLeft = -1;
+    private static volatile int autoInsetRight = -1;
     private static Set<String> coreNames = Collections.emptySet(), transitionNames = Collections.emptySet(),
         holdNames = Collections.emptySet(), equipNames = Collections.emptySet(), covenantNames = Collections.emptySet();
     private ShopHighlightOverlayView shopOverlayView;
@@ -642,6 +646,50 @@ public class OverlayService extends Service {
         return snap != null && snap.vpnRunning && snap.currentRound > 0 && hasMultiSeatTelemetry(snap);
     }
 
+    static boolean shouldAutoDetectHorizontalInsets() {
+        OverlayService s = active;
+        if (s == null || !s.shouldShowFloatingChrome() || !s.isLandscapeScreen()) return false;
+        if (cutoutMarginPct >= 0) return false;
+        return !"off".equals(s.currentLeftMode()) || shopHighlight;
+    }
+
+    static int currentGameLeftInset(int w, int h) {
+        OverlayService s = active;
+        if (s != null && s.fullScreenWidth == w && s.fullScreenHeight == h) {
+            return s.screenLayout().gameLeft;
+        }
+        int aLeft = (autoInsetW == w && autoInsetH == h) ? autoInsetLeft : -1;
+        int aRight = (autoInsetW == w && autoInsetH == h) ? autoInsetRight : -1;
+        return AndroidOverlayGeometry.computeScreenLayout(w, h, 0, 0, cutoutMarginPct, 0f, aLeft, aRight).gameLeft;
+    }
+
+    static void setAutoDetectedHorizontalInsets(int w, int h, int leftInset, int rightInset) {
+        if (w <= h || w < 320 || h < 180 || leftInset < 0 || rightInset < 0) return;
+        boolean changed;
+        synchronized (HUD_PREFS_LOCK) {
+            changed = (autoInsetW != w || autoInsetH != h
+                || Math.abs(autoInsetLeft - leftInset) > 4
+                || Math.abs(autoInsetRight - rightInset) > 4);
+            autoInsetW = w;
+            autoInsetH = h;
+            autoInsetLeft = leftInset;
+            autoInsetRight = rightInset;
+        }
+        OverlayService s = active;
+        if (s != null) {
+            savePrefString(s, "autoInset_" + w + "x" + h, leftInset + "," + rightInset);
+            if (changed && cutoutMarginPct < 0) {
+                mainHandler().post(() -> {
+                    OverlayService cur = active;
+                    if (cur != null) {
+                        cur.refreshLeftCompanion();
+                        cur.refreshShopOverlay();
+                    }
+                });
+            }
+        }
+    }
+
     static boolean isRibbonDockedLeft() {
         OverlayService s = active;
         return s != null && "left".equals(s.currentDock());
@@ -877,6 +925,10 @@ public class OverlayService extends Service {
             hudPrefsLoaded = false;
             shopHighlight = true;
             cutoutMarginPct = -1;
+            autoInsetW = -1;
+            autoInsetH = -1;
+            autoInsetLeft = -1;
+            autoInsetRight = -1;
             hudDock = "center";
             hudLeftMode = "auto";
             hudLeftStyle = "minimal";
@@ -1534,9 +1586,41 @@ public class OverlayService extends Service {
     }
 
     private AndroidOverlayGeometry.ScreenLayout screenLayout() {
+        int aLeft = -1, aRight = -1;
+        if (cutoutMarginPct < 0 && fullScreenWidth > fullScreenHeight) {
+            synchronized (HUD_PREFS_LOCK) {
+                if (autoInsetW == fullScreenWidth && autoInsetH == fullScreenHeight) {
+                    aLeft = autoInsetLeft;
+                    aRight = autoInsetRight;
+                }
+            }
+            if (aLeft < 0) {
+                try {
+                    String saved = getSharedPreferences(PREFS, MODE_PRIVATE)
+                        .getString("autoInset_" + fullScreenWidth + "x" + fullScreenHeight, null);
+                    if (saved != null) {
+                        String[] parts = saved.split(",");
+                        if (parts.length == 2) {
+                            int l = Integer.parseInt(parts[0].trim());
+                            int r = Integer.parseInt(parts[1].trim());
+                            if (l >= 0 && r >= 0) {
+                                aLeft = l;
+                                aRight = r;
+                                synchronized (HUD_PREFS_LOCK) {
+                                    autoInsetW = fullScreenWidth;
+                                    autoInsetH = fullScreenHeight;
+                                    autoInsetLeft = l;
+                                    autoInsetRight = r;
+                                }
+                            }
+                        }
+                    }
+                } catch (RuntimeException ignored) {}
+            }
+        }
         return AndroidOverlayGeometry.computeScreenLayout(
             fullScreenWidth, fullScreenHeight, cutoutInsetLeft, cutoutInsetRight, cutoutMarginPct,
-            getResources().getDisplayMetrics().density);
+            getResources().getDisplayMetrics().density, aLeft, aRight);
     }
 
     private static void applyFullscreenCutoutMode(WindowManager.LayoutParams lp) {
@@ -2704,6 +2788,21 @@ public class OverlayService extends Service {
         ensureHudPrefsLoaded(context);
         cutoutMarginPct = normalizeCutoutMarginPct(pct);
         savePrefInt(context, "cutoutMarginPct", cutoutMarginPct);
+        if (cutoutMarginPct < 0) {
+            synchronized (HUD_PREFS_LOCK) {
+                autoInsetW = -1;
+                autoInsetH = -1;
+                autoInsetLeft = -1;
+                autoInsetRight = -1;
+            }
+            if (context != null && active != null && active.fullScreenWidth > 0 && active.fullScreenHeight > 0) {
+                try {
+                    context.getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .remove("autoInset_" + active.fullScreenWidth + "x" + active.fullScreenHeight)
+                        .apply();
+                } catch (RuntimeException ignored) {}
+            }
+        }
         mainHandler().post(() -> {
             if (active != null) {
                 active.refreshLeftCompanion();

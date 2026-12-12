@@ -61,6 +61,7 @@ public class CovenantScanService extends Service {
     private final RoundDetector roundDetector = new RoundDetector();
     private long roundGeneration = -1;
     private final AndroidOverlayGeometry.BoardHudProbeState boardHudProbe = new AndroidOverlayGeometry.BoardHudProbeState();
+    private final AndroidOverlayGeometry.HorizontalInsetStabilizer insetStabilizer = new AndroidOverlayGeometry.HorizontalInsetStabilizer();
     private long lastDetailProbeMs = 0L;
 
     private final Runnable covenantTimeout = () -> {
@@ -334,8 +335,11 @@ public class CovenantScanService extends Service {
     }
 
     private void probeBoardHudFromImage(Image frame, long now) {
-        if (!OverlayService.shouldMonitorDetailAutoHide()) {
+        boolean monitorDetail = OverlayService.shouldMonitorDetailAutoHide();
+        boolean monitorInset = OverlayService.shouldAutoDetectHorizontalInsets();
+        if (!monitorDetail && !monitorInset) {
             boardHudProbe.reset();
+            insetStabilizer.reset();
             OverlayService.setDetailAutoHidden(false);
             return;
         }
@@ -352,10 +356,25 @@ public class CovenantScanService extends Service {
             int limit = buf.limit();
             if (pixelStride < 3 || rowStride < w * pixelStride) return;
 
-            AndroidOverlayGeometry.ScreenLayout layout = AndroidOverlayGeometry.computeScreenLayout(w, h, 0, 0, -1);
-            int insetX = layout.gameLeft;
             boolean exitBlocked = OverlayService.isRibbonDockedLeft();
 
+            // 1. Auto-detect true left/right horizontal UI bounds (handles removed placeholder bar, asymmetric notch bar, and in-game margin)
+            if (monitorInset && !exitBlocked) {
+                AndroidOverlayGeometry.HorizontalInsets rawInsets =
+                    AndroidOverlayGeometry.detectHorizontalUiInsets(buf, limit, w, h, rowStride, pixelStride);
+                AndroidOverlayGeometry.HorizontalInsets stable = insetStabilizer.update(w, h, rawInsets);
+                if (stable != null) {
+                    OverlayService.setAutoDetectedHorizontalInsets(w, h, stable.leftInset, stable.rightInset);
+                }
+            }
+
+            if (!monitorDetail) {
+                boardHudProbe.reset();
+                OverlayService.setDetailAutoHidden(false);
+                return;
+            }
+
+            int insetX = OverlayService.currentGameLeftInset(w, h);
             float crimPct = 0f;
             if (!exitBlocked) {
                 crimPct = sampleCrimsonExitDoorPct(buf, limit, w, h, rowStride, pixelStride, insetX);

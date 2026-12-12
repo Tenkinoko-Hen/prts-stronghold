@@ -1,5 +1,5 @@
 // 青逝痕 Tenkinoko 制作
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { PRODUCT_BRAND } from '../brand/productBrand';
 import { formatTelemetryTotal } from './combatTelemetry';
 import { useDesktopTheme } from './desktopTheme';
@@ -13,7 +13,9 @@ import {
   clampUiScalePercent,
   computeCompanionSlotGeometry,
   computeShopSlotRect,
+  normalizeCompanionCalibration,
   normalizeOverlayTheme,
+  type CompanionCalibration,
   type OverlayThemeKey,
 } from './shopOverlayGeometry';
 import {
@@ -145,11 +147,16 @@ function isDirectRenderPayload(value: unknown): value is GameOverlayRenderPayloa
   );
 }
 
+export const COMPANION_HIDE_GRACE_MS = 260;
+export const SHOP_HIDE_GRACE_MS = 180;
+const MIN_VALID_VIEWPORT_W = 160;
+const MIN_VALID_VIEWPORT_H = 90;
+
 function resolveInitialViewport(explicit?: { width: number; height: number }): { width: number; height: number } {
-  if (explicit && explicit.width > 0 && explicit.height > 0) {
+  if (explicit && explicit.width >= MIN_VALID_VIEWPORT_W && explicit.height >= MIN_VALID_VIEWPORT_H) {
     return { width: explicit.width, height: explicit.height };
   }
-  if (typeof window !== 'undefined' && window.innerWidth > 0 && window.innerHeight > 0) {
+  if (typeof window !== 'undefined' && window.innerWidth >= MIN_VALID_VIEWPORT_W && window.innerHeight >= MIN_VALID_VIEWPORT_H) {
     return { width: window.innerWidth, height: window.innerHeight };
   }
   return { width: 1920, height: 1080 };
@@ -191,6 +198,8 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
   const [viewport, setViewport] = useState<{ width: number; height: number }>(() =>
     resolveInitialViewport(initialViewport),
   );
+  const companionHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const shopHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const desktopTheme = useDesktopTheme();
   const displayTheme = initialTheme ?? queryDemo.initialTheme ?? syncedThemeId ?? desktopTheme;
   const overlayTheme: OverlayThemeKey = normalizeOverlayTheme(displayTheme);
@@ -220,7 +229,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
       rafId = 0;
       const nextW = window.innerWidth;
       const nextH = window.innerHeight;
-      if (nextW > 0 && nextH > 0) {
+      if (nextW >= MIN_VALID_VIEWPORT_W && nextH >= MIN_VALID_VIEWPORT_H) {
         setViewport(prev => (prev.width === nextW && prev.height === nextH ? prev : { width: nextW, height: nextH }));
       }
     };
@@ -257,9 +266,49 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
     if (!bridge) return;
     let alive = true;
 
+    const clearCompanionHideTimer = () => {
+      if (companionHideTimerRef.current !== null) {
+        clearTimeout(companionHideTimerRef.current);
+        companionHideTimerRef.current = null;
+      }
+    };
+
+    const clearShopHideTimer = () => {
+      if (shopHideTimerRef.current !== null) {
+        clearTimeout(shopHideTimerRef.current);
+        shopHideTimerRef.current = null;
+      }
+    };
+
+    const applyCompanionVisibility = (nextVisible: boolean) => {
+      if (nextVisible) {
+        clearCompanionHideTimer();
+        setCompanionUiVisible(true);
+        return;
+      }
+      if (companionHideTimerRef.current !== null) return;
+      companionHideTimerRef.current = setTimeout(() => {
+        companionHideTimerRef.current = null;
+        if (alive) setCompanionUiVisible(false);
+      }, COMPANION_HIDE_GRACE_MS);
+    };
+
+    const applyShopVisibility = (nextVisible: boolean) => {
+      if (nextVisible) {
+        clearShopHideTimer();
+        setShopUiVisible(true);
+        return;
+      }
+      if (shopHideTimerRef.current !== null) return;
+      shopHideTimerRef.current = setTimeout(() => {
+        shopHideTimerRef.current = null;
+        if (alive) setShopUiVisible(false);
+      }, SHOP_HIDE_GRACE_MS);
+    };
+
     const syncViewportFromWindowOrFallback = (fallbackW?: number, fallbackH?: number) => {
       if (initialViewport) return;
-      if (typeof window !== 'undefined' && window.innerWidth > 0 && window.innerHeight > 0) {
+      if (typeof window !== 'undefined' && window.innerWidth >= MIN_VALID_VIEWPORT_W && window.innerHeight >= MIN_VALID_VIEWPORT_H) {
         const nextW = window.innerWidth;
         const nextH = window.innerHeight;
         setViewport(prev => (prev.width === nextW && prev.height === nextH ? prev : { width: nextW, height: nextH }));
@@ -268,8 +317,8 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
       if (
         typeof fallbackW === 'number'
         && typeof fallbackH === 'number'
-        && fallbackW > 0
-        && fallbackH > 0
+        && fallbackW >= MIN_VALID_VIEWPORT_W
+        && fallbackH >= MIN_VALID_VIEWPORT_H
       ) {
         setViewport(prev => (prev.width === fallbackW && prev.height === fallbackH ? prev : { width: fallbackW, height: fallbackH }));
       }
@@ -285,10 +334,10 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
         setIsDragging(state.dragging);
       }
       if (typeof state.shopUiVisible === 'boolean') {
-        setShopUiVisible(state.shopUiVisible);
+        applyShopVisibility(state.shopUiVisible);
       }
       if (typeof state.companionUiVisible === 'boolean') {
-        setCompanionUiVisible(state.companionUiVisible);
+        applyCompanionVisibility(state.companionUiVisible);
       }
       if (typeof state.prefs?.enabled === 'boolean') {
         setShopEnabled(state.prefs.enabled);
@@ -339,10 +388,10 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
         setShopEnabled(envelope.prefs.enabled);
       }
       if (typeof envelope.viewport?.shopUiVisible === 'boolean') {
-        setShopUiVisible(envelope.viewport.shopUiVisible);
+        applyShopVisibility(envelope.viewport.shopUiVisible);
       }
       if (typeof envelope.viewport?.companionUiVisible === 'boolean') {
-        setCompanionUiVisible(envelope.viewport.companionUiVisible);
+        applyCompanionVisibility(envelope.viewport.companionUiVisible);
       }
       if (typeof envelope.calibrationPreview === 'boolean') {
         setCalibrationPreview(envelope.calibrationPreview);
@@ -363,12 +412,25 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
 
     return () => {
       alive = false;
+      clearCompanionHideTimer();
+      clearShopHideTimer();
       offPayload();
       offState();
     };
   }, [isDemo, initialViewport]);
 
   const effectiveUiScale = clampUiScalePercent(uiScale);
+  const companionCalibration: CompanionCalibration = useMemo(
+    () => normalizeCompanionCalibration(companions?.calibration ?? payload?.companionCalibration),
+    [
+      companions?.calibration?.offsetX,
+      companions?.calibration?.offsetY,
+      companions?.calibration?.scale,
+      payload?.companionCalibration?.offsetX,
+      payload?.companionCalibration?.offsetY,
+      payload?.companionCalibration?.scale,
+    ],
+  );
   const overlayScale = Math.min(viewport.width / 1920, viewport.height / 1080) * (effectiveUiScale / 100);
   const goScale = Math.min(viewport.width / 1920, viewport.height / 1080) * (effectiveUiScale / 90);
   const totalSlots = payload?.totalSlots ?? 5;
@@ -382,6 +444,9 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
     && Array.isArray(companions.rows)
     && companions.rows.length > 0,
   );
+  const hasCustomCompanionCal = companionCalibration.offsetX !== 0
+    || companionCalibration.offsetY !== 0
+    || companionCalibration.scale !== 100;
 
   const calTotalSlots = payload?.active ? totalSlots : 6;
   const calFirstSlot = Math.max(0, 6 - calTotalSlots);
@@ -422,6 +487,7 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
                 viewport.height,
                 effectiveUiScale,
                 totalCompanionSlots,
+                companionCalibration,
               );
               const shopTier = row.ko
                 ? 0
@@ -800,9 +866,34 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
           );
         })}
 
-        {/* Calibration wireframe preview (active shelf slots + top-right pill) */}
+        {/* Calibration wireframe preview (active shelf slots + left companion guides + top-right pill) */}
         {calibrationPreview && (
           <div className="go-cal-layer" data-testid="overlay-calibration">
+            {!showCompanions && [0, 1, 2, 3].map(slotIdx => {
+              const geom = computeCompanionSlotGeometry(
+                slotIdx,
+                viewport.width,
+                viewport.height,
+                effectiveUiScale,
+                4,
+                companionCalibration,
+              );
+              return (
+                <div
+                  key={`cal-comp-${slotIdx}`}
+                  className="go-cal-slot is-companion"
+                  data-testid={`overlay-cal-comp-${slotIdx}`}
+                  style={{
+                    left: `${geom.avatar.x}px`,
+                    top: `${geom.avatar.y}px`,
+                    width: `${geom.avatar.width}px`,
+                    height: `${geom.avatar.height}px`,
+                  }}
+                >
+                  <span className="go-cal-tag">左框 {slotIdx + 1}</span>
+                </div>
+              );
+            })}
             {calSlots.map((slot, idx) => {
               const rect = computeShopSlotRect(
                 slot,
@@ -829,6 +920,9 @@ export const GameOverlayApp: React.FC<GameOverlayAppProps> = ({
             })}
             <div className="go-cal-pill">
               商店槽位校准预览 · UI {Math.round(effectiveUiScale)}%
+              {hasCustomCompanionCal && (
+                ` · 左框 X${companionCalibration.offsetX >= 0 ? `+${companionCalibration.offsetX}` : companionCalibration.offsetX} Y${companionCalibration.offsetY >= 0 ? `+${companionCalibration.offsetY}` : companionCalibration.offsetY} ${companionCalibration.scale}%`
+              )}
             </div>
           </div>
         )}

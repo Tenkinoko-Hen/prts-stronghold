@@ -3452,3 +3452,70 @@ test('2-player duo and 3-player trio private rooms filter unfilled phantom seats
   });
   assert.equal(allEliminated.visible, false, 'all populated seats eliminated (模拟中断) must auto-hide PC left companion');
 });
+
+test('computeCompanionSlotGeometry centers 16:10 vertically, insets 21:9 ultrawide horizontally, and applies lockstep custom calibration', async () => {
+  const {
+    computeCompanionSlotGeometry,
+    resolveUltraWideHorizontalInset,
+    normalizeCompanionCalibration,
+  } = await import('./shopOverlayGeometry');
+  const { default: GameOverlayApp } = await import('./GameOverlayApp');
+
+  // 1. 16:10 (2560x1600 & 1920x1200): vertically centered around safeH / 2 instead of 540 * baseScale (+80px / +60px fix)
+  assert.equal(resolveUltraWideHorizontalInset(2560, 1600), 0);
+  const g1610_0 = computeCompanionSlotGeometry(0, 2560, 1600, 100, 4);
+  const g1610_3 = computeCompanionSlotGeometry(3, 2560, 1600, 100, 4);
+  const mid1610 = (g1610_0.avatar.y + g1610_3.avatar.y + g1610_3.avatar.height) / 2;
+  const g169_0 = computeCompanionSlotGeometry(0, 2560, 1440, 100, 4);
+  const g169_3 = computeCompanionSlotGeometry(3, 2560, 1440, 100, 4);
+  const mid169 = (g169_0.avatar.y + g169_3.avatar.y + g169_3.avatar.height) / 2;
+  assert.ok(Math.abs((mid1610 - mid169) - 80) <= 0.5, `2560x1600 midpoint must shift +80px down relative to 2560x1440 (got ${mid1610 - mid169})`);
+  assert.equal(g1610_0.avatar.x, g169_0.avatar.x, '16:10 preserves identical horizontal x');
+  assert.equal(g1610_0.avatar.width, g169_0.avatar.width, '16:10 preserves identical avatar width');
+
+  const g1200_0 = computeCompanionSlotGeometry(0, 1920, 1200, 100, 2);
+  const g1080_0 = computeCompanionSlotGeometry(0, 1920, 1080, 100, 2);
+  assert.ok(Math.abs((g1200_0.avatar.y - g1080_0.avatar.y) - 60) <= 0.5, '1920x1200 duo shifts +60px down to stay centered');
+
+  // 2. 21:9 ultrawide (3440x1440 & 2560x1080): applies horizontal safe-area inset matching Arknights PC 2.01:1 HUD
+  const inset3440 = resolveUltraWideHorizontalInset(3440, 1440);
+  assert.equal(inset3440, 273);
+  const gUw = computeCompanionSlotGeometry(0, 3440, 1440, 100, 4);
+  assert.ok(Math.abs((gUw.avatar.x - g169_0.avatar.x) - inset3440) <= 0.5, '3440x1440 shifts avatar.x by ultrawide inset');
+  assert.ok(Math.abs((gUw.strip.x - gUw.avatar.x) - (g169_0.strip.x - g169_0.avatar.x)) <= 0.2, 'strip stays locked to avatar on ultrawide');
+
+  // Maximized 16:9 windowed (2560x1404, aspect 1.823): zero ultrawide inset!
+  assert.equal(resolveUltraWideHorizontalInset(2560, 1404), 0);
+
+  // 3. Custom calibration offsets & scale move avatar + strip in 1:1 lockstep and clamp cleanly
+  const clamped = normalizeCompanionCalibration({ offsetX: -120, offsetY: 99, scale: 130 });
+  assert.deepEqual(clamped, { offsetX: -80, offsetY: 80, scale: 115 });
+  const gCal = computeCompanionSlotGeometry(0, 1920, 1080, 100, 2, { offsetX: -20, offsetY: 12, scale: 95 });
+  const gBase = computeCompanionSlotGeometry(0, 1920, 1080, 100, 2);
+  assert.ok(gCal.avatar.x < gBase.avatar.x && gCal.avatar.x >= 0);
+  assert.ok(Math.abs(gCal.avatar.width - Math.round(109.2 * 0.95 * 10) / 10) <= 0.2);
+  assert.equal(gCal.strip.y, gCal.avatar.y, 'calibrated strip y matches avatar y');
+  assert.ok(
+    Math.abs((gCal.strip.x - (gCal.avatar.x + gCal.avatar.width)) - 8.5 * 0.95) <= 0.3,
+    'calibrated strip gap scales cleanly with avatar',
+  );
+
+  // 4. Calibration preview renders 4 left-companion wireframes out of match & displays custom offset badge
+  const calHtml = renderToStaticMarkup(createElement(GameOverlayApp, {
+    initialPayload: {
+      matchKey: 'none',
+      active: false,
+      shopMarkers: [],
+      upgradeTargetLevel: null,
+      totalSlots: 6,
+      uiScale: 100,
+      companionCalibration: { offsetX: -24, offsetY: 6, scale: 96 },
+    },
+    initialCompanions: null,
+    initialCalibrationPreview: true,
+    initialViewport: { width: 1920, height: 1080 },
+  }));
+  assert.match(calHtml, /data-testid="overlay-cal-comp-0"/);
+  assert.match(calHtml, /data-testid="overlay-cal-comp-3"/);
+  assert.match(calHtml, /左框 X-24 Y\+6 96%/);
+});

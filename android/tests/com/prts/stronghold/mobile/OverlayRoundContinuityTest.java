@@ -554,6 +554,88 @@ public final class OverlayRoundContinuityTest {
             && (sanitizedIme & android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0,
             "Overlay IME disables landscape fullscreen extract UI and personalized learning");
 
+        // 6. 安卓端游戏占位栏去除/异形挖孔单边黑边自动视觉检测与双端同步（左框 + 商店描框）
+        final int dw = 1280, dh = 575;
+        final float dScale = dh / 1080f;
+        // Case A: Placeholder bar removed (0px left/right black bars, solid red exit door at x_ref=65..147 -> center=105.6*scale)
+        java.nio.ByteBuffer noBarBuf = buildSyntheticFrame(dw, dh, 0, 0, Math.round(65.3f * dScale), Math.round(146.9f * dScale), false);
+        AndroidOverlayGeometry.HorizontalInsets noBarDetected = AndroidOverlayGeometry.detectHorizontalUiInsets(noBarBuf, noBarBuf.limit(), dw, dh, dw * 4, 4);
+        check(noBarDetected != null && noBarDetected.leftInset == 0 && noBarDetected.rightInset == 0,
+            "Removed placeholder bar auto-detects (0, 0) instead of forcing ultra-wide/cutout inset");
+
+        // Case B: Asymmetric left camera black bar (108px on left, 0px on right) -> left companion shifts +108, shop stays flush right
+        final int asymW = 2400, asymH = 1080;
+        java.nio.ByteBuffer leftBarBuf = buildSyntheticFrame(asymW, asymH, 108, 0, 108 + 65, 108 + 147, false);
+        AndroidOverlayGeometry.HorizontalInsets leftBarDetected = AndroidOverlayGeometry.detectHorizontalUiInsets(leftBarBuf, leftBarBuf.limit(), asymW, asymH, asymW * 4, 4);
+        check(leftBarDetected != null && Math.abs(leftBarDetected.leftInset - 108) <= 3 && leftBarDetected.rightInset == 0,
+            "Asymmetric left placeholder bar auto-detects (108, 0)");
+        AndroidOverlayGeometry.ScreenLayout asymLayout = AndroidOverlayGeometry.computeScreenLayout(
+            asymW, asymH, 108, 0, -1, 3.0f, leftBarDetected.leftInset, leftBarDetected.rightInset);
+        check(asymLayout.gameLeft == leftBarDetected.leftInset && (asymLayout.gameLeft + asymLayout.gameW) == asymW,
+            "Asymmetric layout aligns left companion to left bar while keeping shop highlight flush right");
+
+        // Case C: Rotated 180° -> right camera black bar (0px on left, 108px on right)
+        java.nio.ByteBuffer rightBarBuf = buildSyntheticFrame(asymW, asymH, 0, 108, 65, 147, false);
+        AndroidOverlayGeometry.HorizontalInsets rightBarDetected = AndroidOverlayGeometry.detectHorizontalUiInsets(rightBarBuf, rightBarBuf.limit(), asymW, asymH, asymW * 4, 4);
+        check(rightBarDetected != null && rightBarDetected.leftInset == 0 && Math.abs(rightBarDetected.rightInset - 108) <= 3,
+            "Rotated 180deg right placeholder bar auto-detects (0, 108)");
+        AndroidOverlayGeometry.ScreenLayout rightLayout = AndroidOverlayGeometry.computeScreenLayout(
+            asymW, asymH, 0, 108, -1, 3.0f, rightBarDetected.leftInset, rightBarDetected.rightInset);
+        check(rightLayout.gameLeft == 0 && (rightLayout.gameLeft + rightLayout.gameW) == (asymW - rightBarDetected.rightInset),
+            "Rotated 180deg layout keeps left companion at 0 while shifting shop highlight inward by right bar");
+
+        // Case D: Symmetric in-game margin (62px each side on 1280x575 with non-black grey placeholder bars)
+        java.nio.ByteBuffer symBuf = buildSyntheticFrame(dw, dh, 0, 0, 62 + Math.round(65.3f * dScale), 62 + Math.round(146.9f * dScale), false);
+        AndroidOverlayGeometry.HorizontalInsets symDetected = AndroidOverlayGeometry.detectHorizontalUiInsets(symBuf, symBuf.limit(), dw, dh, dw * 4, 4);
+        check(symDetected != null && Math.abs(symDetected.leftInset - 62) <= 2 && Math.abs(symDetected.rightInset - 62) <= 2,
+            "Symmetric in-game margin auto-detects (~62, ~62) matching real Android screenshots");
+
+        // Case E: All-black loading frame returns null (never corrupts layout)
+        java.nio.ByteBuffer blackBuf = buildSyntheticFrame(dw, dh, 0, 0, 0, 0, true);
+        check(AndroidOverlayGeometry.detectHorizontalUiInsets(blackBuf, blackBuf.limit(), dw, dh, dw * 4, 4) == null,
+            "All-black loading screen returns null without false inset");
+
+        // Case F: HorizontalInsetStabilizer requires 3 agreeing frames, ignores micro-jitter <= 6px, and manual cutoutMarginPct still overrides auto
+        AndroidOverlayGeometry.HorizontalInsetStabilizer stab = new AndroidOverlayGeometry.HorizontalInsetStabilizer();
+        check(stab.update(dw, dh, new AndroidOverlayGeometry.HorizontalInsets(0, 0)) == null, "1st frame debounces");
+        check(stab.update(dw, dh, new AndroidOverlayGeometry.HorizontalInsets(2, 0)) == null, "2nd frame debounces");
+        AndroidOverlayGeometry.HorizontalInsets committed = stab.update(dw, dh, new AndroidOverlayGeometry.HorizontalInsets(0, 0));
+        check(committed != null && committed.leftInset <= 2 && committed.rightInset == 0, "3rd agreeing frame commits auto inset");
+        check(stab.update(dw, dh, new AndroidOverlayGeometry.HorizontalInsets(4, 0)) == null, "Micro-jitter <= 6px does not re-trigger layout churn");
+        AndroidOverlayGeometry.ScreenLayout manualWins = AndroidOverlayGeometry.computeScreenLayout(asymW, asymH, 108, 0, 5, 3.0f, 0, 0);
+        check(manualWins.gameLeft == Math.round(asymW * 0.05f), "Explicit manual cutoutMarginPct overrides auto-detected insets");
+
         System.out.println("OverlayRoundContinuity: " + checks + " checks passed");
+    }
+
+    private static java.nio.ByteBuffer buildSyntheticFrame(int w, int h, int blackLeft, int blackRight, int doorStartX, int doorEndX, boolean allBlack) {
+        java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(w * h * 4);
+        if (allBlack) return buf;
+        float scale = Math.min(Math.max(1, w - blackLeft - blackRight) / 1920f, h / 1080f);
+        int doorTop = Math.round(30f * scale);
+        int doorBot = Math.round(122f * scale);
+        for (int y = 0; y < h; y++) {
+            int rowOff = y * w * 4;
+            for (int x = 0; x < w; x++) {
+                int off = rowOff + x * 4;
+                if (x < blackLeft || x >= w - blackRight) {
+                    buf.put(off, (byte) 0);
+                    buf.put(off + 1, (byte) 0);
+                    buf.put(off + 2, (byte) 0);
+                    buf.put(off + 3, (byte) 255);
+                } else if (y >= doorTop && y <= doorBot && x >= doorStartX && x <= doorEndX) {
+                    buf.put(off, (byte) 170);
+                    buf.put(off + 1, (byte) 24);
+                    buf.put(off + 2, (byte) 30);
+                    buf.put(off + 3, (byte) 255);
+                } else {
+                    buf.put(off, (byte) 52);
+                    buf.put(off + 1, (byte) 64);
+                    buf.put(off + 2, (byte) 84);
+                    buf.put(off + 3, (byte) 255);
+                }
+            }
+        }
+        return buf;
     }
 }

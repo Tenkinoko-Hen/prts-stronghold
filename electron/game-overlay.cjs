@@ -80,7 +80,10 @@ public static class PrtsGameViewportWatcher {
   const int SHOP_STEADY_INTERVAL_MS = 450;
   const int COMPANION_CHECK_INTERVAL_MS = 160;
   const int COMPANION_STEADY_INTERVAL_MS = 240;
+  const int FOCUS_SETTLE_GRACE_MS = 450;
   const int BLACK_BAR_CHECK_INTERVAL_MS = 3500;
+  const double BLACK_BAR_WIDE_ASPECT_MIN = 1.98;
+  const double BLACK_BAR_TALL_ASPECT_MAX = 1.74;
   const int MAX_CAPTURE_W = 4096;
   const int MAX_CAPTURE_H = 1600;
 
@@ -128,7 +131,11 @@ public static class PrtsGameViewportWatcher {
     "MSCTFIME UI",
     "IME",
     "TaskListThumbnailWnd",
-    "Shell_InputSwitchTopLevelWindow"
+    "Shell_InputSwitchTopLevelWindow",
+    "MultitaskingViewFrame",
+    "TaskSwitcherWnd",
+    "XamlExplorerHostIslandWindow",
+    "ForegroundStaging"
   };
 
   [StructLayout(LayoutKind.Sequential)]
@@ -1254,16 +1261,36 @@ public static class PrtsGameViewportWatcher {
     return total > 0 && (blackCount * 100 >= total * 96);
   }
 
+  public static bool ShouldCheckPcBlackBars(int rawW, int rawH) {
+    if (rawW < 480 || rawH < 270) return false;
+    double aspect = rawW / (double)rawH;
+    // Maximized 16:9 windowed clients with titlebar/taskbar (e.g. 2560x1404=1.823, 2560x1369=1.870, 1920x1009=1.903)
+    // render edge-to-edge without pillarboxes; only check horizontal black bars above 1.98 aspect.
+    return aspect > BLACK_BAR_WIDE_ASPECT_MIN || aspect < BLACK_BAR_TALL_ASPECT_MAX;
+  }
+
+  static bool IsViewportCenterAllBlack(RECT rawCr, int innerW, int innerH, ShopStripCapture barCapture) {
+    int rawW = rawCr.Right - rawCr.Left;
+    int rawH = rawCr.Bottom - rawCr.Top;
+    int cW = Math.Max(32, Math.Min(320, Math.Min(innerW, rawW) / 3));
+    int cH = Math.Max(32, Math.Min(240, Math.Min(innerH, rawH) / 3));
+    int cX = rawCr.Left + (rawW - cW) / 2;
+    int cY = rawCr.Top + (rawH - cH) / 2;
+    byte[] centerBuf;
+    if (!barCapture.Capture(cX, cY, cW, cH, out centerBuf)) return true;
+    return IsBandPureBlack(centerBuf, cW, cH, 12, 10);
+  }
+
   static bool TryTrimPcBlackBars(RECT rawCr, ShopStripCapture barCapture, out RECT trimmedCr) {
     trimmedCr = rawCr;
     int rawW = rawCr.Right - rawCr.Left;
     int rawH = rawCr.Bottom - rawCr.Top;
-    if (rawW < 480 || rawH < 270) return false;
+    if (!ShouldCheckPcBlackBars(rawW, rawH)) return false;
     double aspect = rawW / (double)rawH;
-    if (aspect > 1.82) {
+    if (aspect > BLACK_BAR_WIDE_ASPECT_MIN) {
       int innerW = (int)Math.Round(rawH * 16.0 / 9.0);
       int margin = (rawW - innerW) / 2;
-      if (margin < 16 || innerW < 320) return false;
+      if (margin < 24 || innerW < 320) return false;
       int bandW = Math.Max(8, Math.Min(margin / 2, 240));
       int bandH = Math.Min(rawH, MAX_CAPTURE_H);
       int yOff = (rawH - bandH) / 2;
@@ -1273,16 +1300,18 @@ public static class PrtsGameViewportWatcher {
       byte[] rightBuf;
       if (!barCapture.Capture(rawCr.Right - bandW, rawCr.Top + yOff, bandW, bandH, out rightBuf)) return false;
       if (!IsBandPureBlack(rightBuf, bandW, bandH, 8, 24)) return false;
+      // Guard against full-black transitions / Alt+Tab dark frames falsely triggering pillarbox trim
+      if (IsViewportCenterAllBlack(rawCr, innerW, rawH, barCapture)) return false;
       trimmedCr.Left = rawCr.Left + margin;
       trimmedCr.Top = rawCr.Top;
       trimmedCr.Right = trimmedCr.Left + innerW;
       trimmedCr.Bottom = rawCr.Bottom;
       return true;
     }
-    if (aspect < 1.74) {
+    if (aspect < BLACK_BAR_TALL_ASPECT_MAX) {
       int innerH = (int)Math.Round(rawW * 9.0 / 16.0);
       int margin = (rawH - innerH) / 2;
-      if (margin < 16 || innerH < 180) return false;
+      if (margin < 24 || innerH < 180) return false;
       int bandH = Math.Max(8, Math.Min(margin / 2, 240));
       int bandW = Math.Min(rawW, MAX_CAPTURE_W);
       int xOff = (rawW - bandW) / 2;
@@ -1292,6 +1321,7 @@ public static class PrtsGameViewportWatcher {
       byte[] botBuf;
       if (!barCapture.Capture(rawCr.Left + xOff, rawCr.Bottom - bandH, bandW, bandH, out botBuf)) return false;
       if (!IsBandPureBlack(botBuf, bandW, bandH, 24, 8)) return false;
+      if (IsViewportCenterAllBlack(rawCr, rawW, innerH, barCapture)) return false;
       trimmedCr.Left = rawCr.Left;
       trimmedCr.Top = rawCr.Top + margin;
       trimmedCr.Right = rawCr.Right;
@@ -1538,7 +1568,10 @@ public static class PrtsGameViewportWatcher {
     RECT lastTrimRawRect = new RECT();
     RECT lastTrimmedRect = new RECT();
     bool lastTrimActive = false;
+    int trimConfirmStreak = 0;
     long lastTrimCheckMs = -10000;
+    bool prevForegroundClear = false;
+    long focusSettleUntilMs = -10000;
 
     IntPtr lastTargetRenderHwnd = IntPtr.Zero;
     bool shopUiVisible = false;
@@ -1635,7 +1668,9 @@ public static class PrtsGameViewportWatcher {
             current = null;
             lastDiscoveryMs = -10000;
             lastTrimActive = false;
+            trimConfirmStreak = 0;
             lastTrimHwnd = IntPtr.Zero;
+            prevForegroundClear = false;
           } else {
             client = current.Client;
             if (current.RenderHwnd != lastTargetRenderHwnd) {
@@ -1667,26 +1702,47 @@ public static class PrtsGameViewportWatcher {
                 lastTrimHwnd = current.RenderHwnd;
                 lastTrimRawRect = cr;
                 lastTrimActive = false;
+                trimConfirmStreak = 0;
                 lastTrimCheckMs = -10000;
               } else if (lastTrimActive) {
                 occRect = lastTrimmedRect;
               }
             } else {
               lastTrimActive = false;
+              trimConfirmStreak = 0;
               lastTrimHwnd = IntPtr.Zero;
             }
 
             occluded = IsOccluded(current.TopHwnd, current.GamePid, current.RenderPid, prtsPid, occRect, out prtsOccluded);
 
+            bool foregroundClear = foreground && !occluded;
+            if (foregroundClear && !prevForegroundClear) {
+              // Give DirectX / DWM a short settle window after Alt+Tab return so unsettled black frames
+              // never flash companionUiVisible false or trigger false black-bar trimming.
+              focusSettleUntilMs = nowMs + FOCUS_SETTLE_GRACE_MS;
+              companionHideStreak = 0;
+              trimConfirmStreak = 0;
+            }
+            prevForegroundClear = foregroundClear;
+            bool inFocusSettle = foregroundClear && (nowMs < focusSettleUntilMs);
+
             if (string.Equals(client, "pc", StringComparison.Ordinal)) {
               int rawW = cr.Right - cr.Left;
               int rawH = cr.Bottom - cr.Top;
-              double rawAspect = rawW / (double)rawH;
-              if (rawAspect > 1.82 || rawAspect < 1.74) {
-                if (foreground && !occluded && (nowMs - lastTrimCheckMs >= BLACK_BAR_CHECK_INTERVAL_MS)) {
+              if (ShouldCheckPcBlackBars(rawW, rawH)) {
+                if (foregroundClear && !inFocusSettle && (nowMs - lastTrimCheckMs >= BLACK_BAR_CHECK_INTERVAL_MS)) {
                   RECT trimmed;
-                  lastTrimActive = TryTrimPcBlackBars(cr, barCapture, out trimmed);
-                  lastTrimmedRect = trimmed;
+                  bool detectedTrim = TryTrimPcBlackBars(cr, barCapture, out trimmed);
+                  if (detectedTrim) {
+                    trimConfirmStreak++;
+                    if (lastTrimActive || trimConfirmStreak >= 2) {
+                      lastTrimActive = true;
+                      lastTrimmedRect = trimmed;
+                    }
+                  } else {
+                    trimConfirmStreak = 0;
+                    lastTrimActive = false;
+                  }
                   lastTrimCheckMs = nowMs;
                 }
                 if (lastTrimActive) {
@@ -1694,6 +1750,7 @@ public static class PrtsGameViewportWatcher {
                 }
               } else {
                 lastTrimActive = false;
+                trimConfirmStreak = 0;
               }
             }
 
@@ -1784,7 +1841,7 @@ public static class PrtsGameViewportWatcher {
 
             if (checkCompanionUi && foreground && !occluded) {
               int compIntervalMs = (companionSteadyTicks >= 2 && companionHideStreak == 0) ? COMPANION_STEADY_INTERVAL_MS : COMPANION_CHECK_INTERVAL_MS;
-              if (!dragging && (nowMs - lastCompanionCheckMs >= compIntervalMs)) {
+              if (!dragging && !inFocusSettle && (nowMs - lastCompanionCheckMs >= compIntervalMs)) {
                 lastCompanionCheckMs = nowMs;
                 int insetX = ResolveUltraWideHorizontalInset(width, height);
                 int gameW = Math.Max(1, width - insetX * 2);
@@ -1866,7 +1923,10 @@ public static class PrtsGameViewportWatcher {
           lbtnDownSinceMs = -1;
           lastTargetRenderHwnd = IntPtr.Zero;
           lastTrimActive = false;
+          trimConfirmStreak = 0;
           lastTrimHwnd = IntPtr.Zero;
+          prevForegroundClear = false;
+          focusSettleUntilMs = -10000;
           shopUiVisible = false;
           shopNegStreak = 0;
           gdiFailStreak = 0;
@@ -3037,7 +3097,7 @@ function installGameOverlay({
     }
   }
 
-  function reconcileWindow({ regainedFocus = false, broadcastIfVisibilityChanged = false } = {}) {
+  function reconcileWindow({ regainedFocus = false, broadcastIfVisibilityChanged = false, suppressHudRaise = false } = {}) {
     const prevVisible = overlayVisible;
     const shouldShow = computeGameOverlayShouldShow({
       disposed,
@@ -3097,12 +3157,16 @@ function installGameOverlay({
         if (shouldMoveOverlayTop) {
           try { win.moveTop?.(); } catch {}
         }
-        raiseHudAboveOverlay();
+        if (!suppressHudRaise) {
+          raiseHudAboveOverlay();
+        }
       } else if (regainedFocus) {
         try { win.setAlwaysOnTop(true, 'screen-saver'); } catch {}
         if (shouldMoveOverlayTop) {
           try { win.moveTop?.(); } catch {}
-          raiseHudAboveOverlay();
+          if (!suppressHudRaise) {
+            raiseHudAboveOverlay();
+          }
         }
       }
       overlayVisible = true;
@@ -3392,7 +3456,7 @@ function installGameOverlay({
       || Boolean(prevViewport?.dragging) !== Boolean(nextViewport?.dragging);
 
     currentViewport = nextViewport;
-    reconcileWindow({ regainedFocus });
+    reconcileWindow({ regainedFocus, suppressHudRaise: regainedFocus });
     if (regainedFocus) {
       if (typeof onGameFocusRegained === 'function') {
         try { onGameFocusRegained(nextViewport); } catch {}

@@ -1321,12 +1321,27 @@ export default function App() {
       mode: hudState?.leftMode ?? 'auto',
       style: hudState?.leftStyle ?? 'minimal',
       themeId: desktopTheme,
+      calibration: {
+        offsetX: shopOverlay.prefs.companionOffsetX,
+        offsetY: shopOverlay.prefs.companionOffsetY,
+        scale: shopOverlay.prefs.companionScale,
+      },
     });
     const sig = JSON.stringify(payload);
     if (sig === lastCompanionSigRef.current) return;
     lastCompanionSigRef.current = sig;
     void syncCompanions(payload)?.catch(() => {});
-  }, [desktopTheme, hudIsOpen, hudState?.leftMode, hudState?.leftStyle, isLiveMatch, liveReportWithNames]);
+  }, [
+    desktopTheme,
+    hudIsOpen,
+    hudState?.leftMode,
+    hudState?.leftStyle,
+    isLiveMatch,
+    liveReportWithNames,
+    shopOverlay.prefs.companionOffsetX,
+    shopOverlay.prefs.companionOffsetY,
+    shopOverlay.prefs.companionScale,
+  ]);
 
   const battleReportsShared = useMemo(() => ({
     records,

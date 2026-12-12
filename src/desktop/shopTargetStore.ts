@@ -24,11 +24,15 @@ import {
 } from './compGuideTacticalBrief';
 import { normalizeOperatorName } from './covenantBonds';
 import {
+  clampCompanionOffset,
+  clampCompanionScalePercent,
   clampUiScalePercent,
   computeEffectiveTotalSlots,
   getShopSlotCounts,
+  normalizeCompanionCalibration,
   normalizeSlotOrderMode,
   resolveVisualShopSlots,
+  type CompanionCalibration,
   type ShopSlotLayoutHint,
   type ShopSlotOrderMode,
 } from './shopOverlayGeometry';
@@ -71,6 +75,9 @@ export interface ShopTargetUserState {
 export interface ShopOverlayPrefs {
   enabled: boolean;
   uiScale: number;
+  companionOffsetX: number;
+  companionOffsetY: number;
+  companionScale: number;
   autoTriple: boolean;
   stopOnGold: boolean;
   showSubtag: boolean;
@@ -98,6 +105,7 @@ export interface GameOverlayRenderPayload {
   upgradeTargetLevel: number | null;
   totalSlots: number;
   uiScale: number;
+  companionCalibration?: CompanionCalibration;
 }
 
 export interface GameOverlayViewportState {
@@ -180,6 +188,9 @@ const MAX_COMP_DERIVED_EQUIPS = 4;
 export const DEFAULT_SHOP_OVERLAY_PREFS: Readonly<ShopOverlayPrefs> = Object.freeze({
   enabled: true,
   uiScale: 100,
+  companionOffsetX: 0,
+  companionOffsetY: 0,
+  companionScale: 100,
   autoTriple: true,
   stopOnGold: true,
   showSubtag: true,
@@ -411,6 +422,15 @@ export function normalizeShopOverlayPrefs(
   return {
     enabled: typeof src.enabled === 'boolean' ? src.enabled : fallback.enabled,
     uiScale: clampUiScalePercent(typeof src.uiScale === 'number' ? src.uiScale : fallback.uiScale),
+    companionOffsetX: clampCompanionOffset(
+      typeof src.companionOffsetX === 'number' ? src.companionOffsetX : fallback.companionOffsetX,
+    ),
+    companionOffsetY: clampCompanionOffset(
+      typeof src.companionOffsetY === 'number' ? src.companionOffsetY : fallback.companionOffsetY,
+    ),
+    companionScale: clampCompanionScalePercent(
+      typeof src.companionScale === 'number' ? src.companionScale : fallback.companionScale,
+    ),
     autoTriple: typeof src.autoTriple === 'boolean' ? src.autoTriple : fallback.autoTriple,
     stopOnGold: typeof src.stopOnGold === 'boolean' ? src.stopOnGold : fallback.stopOnGold,
     showSubtag: typeof src.showSubtag === 'boolean' ? src.showSubtag : fallback.showSubtag,
@@ -2094,6 +2114,11 @@ export function buildGameOverlayPayload(input: BuildGameOverlayPayloadInput): Ga
   const { report, live, prefs, targets } = input;
   const matchKey = buildDeckMatchKey(report);
   const uiScale = clampUiScalePercent(prefs.uiScale);
+  const companionCalibration = normalizeCompanionCalibration({
+    offsetX: prefs.companionOffsetX,
+    offsetY: prefs.companionOffsetY,
+    scale: prefs.companionScale,
+  });
   const selfSeat = report ? (report.self ?? (report.deckPool?.isSingle ? 1 : null)) : null;
   const selfLineup = selfSeat !== null ? report?.lineups?.[selfSeat] : undefined;
   const selfShopGoods = selfLineup?.shopGoods ?? [];
@@ -2115,6 +2140,7 @@ export function buildGameOverlayPayload(input: BuildGameOverlayPayloadInput): Ga
       upgradeTargetLevel: null,
       totalSlots: effectiveTotalSlots,
       uiScale,
+      companionCalibration,
     };
   }
 
@@ -2372,5 +2398,6 @@ export function buildGameOverlayPayload(input: BuildGameOverlayPayloadInput): Ga
     upgradeTargetLevel,
     totalSlots: effectiveTotalSlots,
     uiScale,
+    companionCalibration,
   };
 }

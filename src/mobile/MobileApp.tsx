@@ -1480,9 +1480,18 @@ export default function MobileApp(props: MobileAppProps) {
                 <button
                   type="button"
                   aria-pressed={hudPrefs.cutoutMarginPct < 0}
+                  title="自动适配挖孔/超宽屏（开启盟约或回合识别后可按画面自动同步占位栏）"
                   onClick={() => handleSetCutoutMarginPct(-1)}
                 >
                   自动
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={hudPrefs.cutoutMarginPct === 0}
+                  title="去掉游戏占位栏/全面屏延伸到挖孔区时点此归零，同时校准左框与商店描框"
+                  onClick={() => handleSetCutoutMarginPct(0)}
+                >
+                  0%无占位
                 </button>
                 <button
                   type="button"

@@ -422,6 +422,17 @@ export default function TelemetryApp({
   );
   const isLiveMatch = status === 'listening' && Boolean(records.live?.report);
   const hudIsOpen = Boolean(hudState?.open);
+  const hasShopOverlayUi = Boolean(desktopAPI?.gameOverlay || previewApi);
+  const shopOverlay = useShopOverlayController({
+    liveReport,
+    isLive: isLiveMatch,
+    hasExplicitComp: false,
+    comp: null,
+    round: liveReport?.current ?? undefined,
+    workshopLineup: null,
+    bannedCovenants: liveReport?.bannedCovenants,
+    productMode: 'telemetry',
+  });
   const lastCompanionSigRef = useRef('');
   useEffect(() => {
     const syncCompanions = desktopAPI?.gameOverlay?.syncCompanions;
@@ -436,23 +447,27 @@ export default function TelemetryApp({
       mode: hudState?.leftMode ?? 'auto',
       style: hudState?.leftStyle ?? 'minimal',
       themeId: desktopTheme,
+      calibration: {
+        offsetX: shopOverlay.prefs.companionOffsetX,
+        offsetY: shopOverlay.prefs.companionOffsetY,
+        scale: shopOverlay.prefs.companionScale,
+      },
     });
     const sig = JSON.stringify(payload);
     if (sig === lastCompanionSigRef.current) return;
     lastCompanionSigRef.current = sig;
     void syncCompanions(payload)?.catch(() => {});
-  }, [desktopTheme, hudIsOpen, hudState?.leftMode, hudState?.leftStyle, isLiveMatch, liveReport]);
-  const hasShopOverlayUi = Boolean(desktopAPI?.gameOverlay || previewApi);
-  const shopOverlay = useShopOverlayController({
+  }, [
+    desktopTheme,
+    hudIsOpen,
+    hudState?.leftMode,
+    hudState?.leftStyle,
+    isLiveMatch,
     liveReport,
-    isLive: isLiveMatch,
-    hasExplicitComp: false,
-    comp: null,
-    round: liveReport?.current ?? undefined,
-    workshopLineup: null,
-    bannedCovenants: liveReport?.bannedCovenants,
-    productMode: 'telemetry',
-  });
+    shopOverlay.prefs.companionOffsetX,
+    shopOverlay.prefs.companionOffsetY,
+    shopOverlay.prefs.companionScale,
+  ]);
   const handleOpenShopTargets = useCallback(() => {
     shopOverlay.openModal('pick');
   }, [shopOverlay.openModal]);

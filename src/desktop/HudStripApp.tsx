@@ -99,9 +99,11 @@ import {
   deriveCompShopTargets,
   isOperatorBlockedByBans,
   mergeShopTargets,
+  readLocalShopOverlayPrefs,
   readShopTargetUserState,
   removeOrMuteShopTarget,
   resetShopTargetOverrides,
+  SHOP_OVERLAY_PREFS_STORAGE_KEY,
   SHOP_TARGETS_CHANGE_EVENT,
   SHOP_TARGETS_STORAGE_KEY,
   toggleShopTargetEntry,
@@ -1095,7 +1097,12 @@ export default function HudStripApp({
       if (event.key === HUD_V2_GUIDE_FONT_STORAGE_KEY) {
         setGuideFontPx(readHudV2GuideFontPx());
       }
-      if (!event.key || event.key.startsWith(WISHLIST_STORAGE_PREFIX) || event.key === SHOP_TARGETS_STORAGE_KEY) {
+      if (
+        !event.key
+        || event.key.startsWith(WISHLIST_STORAGE_PREFIX)
+        || event.key === SHOP_TARGETS_STORAGE_KEY
+        || event.key === SHOP_OVERLAY_PREFS_STORAGE_KEY
+      ) {
         bump();
       }
     };
@@ -2337,17 +2344,23 @@ export default function HudStripApp({
   // Sync left 4-teammate companion bars directly from HUD 2.0 (always semi-transparent left-dark -> right-light gradient)
   useEffect(() => {
     if (!isRibbonV2 || previewState || !gameOverlayApi?.syncCompanions) return;
+    const localOverlayPrefs = readLocalShopOverlayPrefs();
     const companionPayload = buildHudCompanionOverlayData({
       parsed,
       mode: leftEnabled ? 'auto' : 'off',
       style: 'minimal',
       themeId,
+      calibration: {
+        offsetX: localOverlayPrefs.companionOffsetX,
+        offsetY: localOverlayPrefs.companionOffsetY,
+        scale: localOverlayPrefs.companionScale,
+      },
     });
     const sig = JSON.stringify(companionPayload);
     if (sig === lastRibbonCompanionSigRef.current) return;
     lastRibbonCompanionSigRef.current = sig;
     void gameOverlayApi.syncCompanions(companionPayload)?.catch(() => {});
-  }, [gameOverlayApi, isRibbonV2, leftEnabled, parsed, previewState, themeId]);
+  }, [gameOverlayApi, isRibbonV2, leftEnabled, parsed, previewState, storageTick, themeId]);
 
   const handleSelectDock = (nextDock: HudDockPosition) => {
     setLocalDock(nextDock);

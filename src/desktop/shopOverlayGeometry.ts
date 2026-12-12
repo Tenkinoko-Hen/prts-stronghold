@@ -23,6 +23,60 @@ export interface CompanionSlotGeometry {
   strip: OverlayRect;
 }
 
+export interface CompanionCalibration {
+  /** Horizontal offset in 1920x1080 reference pixels (-80..+80) */
+  offsetX: number;
+  /** Vertical offset in 1920x1080 reference pixels (-80..+80) */
+  offsetY: number;
+  /** Independent left-companion scale multiplier percentage (85..115, default 100) */
+  scale: number;
+}
+
+export const DEFAULT_COMPANION_CALIBRATION: Readonly<CompanionCalibration> = Object.freeze({
+  offsetX: 0,
+  offsetY: 0,
+  scale: 100,
+});
+
+export function clampCompanionOffset(value = 0): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(-80, Math.min(80, Math.round(value)));
+}
+
+export function clampCompanionScalePercent(value = 100): number {
+  if (!Number.isFinite(value)) return 100;
+  return Math.max(85, Math.min(115, Math.round(value)));
+}
+
+export function normalizeCompanionCalibration(
+  raw?: Partial<CompanionCalibration> | null,
+): CompanionCalibration {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_COMPANION_CALIBRATION };
+  }
+  return {
+    offsetX: clampCompanionOffset(typeof raw.offsetX === 'number' ? raw.offsetX : 0),
+    offsetY: clampCompanionOffset(typeof raw.offsetY === 'number' ? raw.offsetY : 0),
+    scale: clampCompanionScalePercent(typeof raw.scale === 'number' ? raw.scale : 100),
+  };
+}
+
+/**
+ * Mirrors Arknights PC ultrawide (>2.10 aspect, e.g. 21:9 2560x1080 / 3440x1440) horizontal UI safe-area inset.
+ * Returns 0 on 16:9, 16:10, 3:2, and normal windowed aspect ratios (<= 2.10).
+ */
+export function resolveUltraWideHorizontalInset(viewportW: number, viewportH: number): number {
+  if (!Number.isFinite(viewportW) || !Number.isFinite(viewportH) || viewportW <= 0 || viewportH <= 0) {
+    return 0;
+  }
+  const aspect = viewportW / viewportH;
+  if (aspect <= 2.10) return 0;
+  const maxInset = Math.round(viewportW * 0.12);
+  const raw = Math.round((viewportW - viewportH * 2.01) * 0.5);
+  if (raw <= 0) return 0;
+  return Math.min(maxInset, raw);
+}
+
 export interface ResolvedVisualShopGood {
   good: ShopGood;
   visualSlot: number;
@@ -143,34 +197,41 @@ export function computeCompanionSlotGeometry(
   viewportH: number,
   uiScalePercent = 100,
   totalSlots = 4,
+  calibration?: Partial<CompanionCalibration> | null,
 ): CompanionSlotGeometry {
   const clampedTotal = Math.max(1, Math.min(4, Number.isFinite(totalSlots) ? Math.trunc(totalSlots) : 4));
   const safeSlot = Math.max(0, Math.min(clampedTotal - 1, Number.isFinite(slotIndex) ? Math.trunc(slotIndex) : 0));
   const safeW = Number.isFinite(viewportW) && viewportW > 0 ? viewportW : 1920;
   const safeH = Number.isFinite(viewportH) && viewportH > 0 ? viewportH : 1080;
-  const uiFactor = clampUiScalePercent(uiScalePercent) / 100;
-  const baseScale = Math.min(safeW / 1920, safeH / 1080);
+  const cal = normalizeCompanionCalibration(calibration);
+  const uiFactor = (clampUiScalePercent(uiScalePercent) / 100) * (cal.scale / 100);
+  const insetX = resolveUltraWideHorizontalInset(safeW, safeH);
+  const effectiveW = Math.max(1, safeW - insetX * 2);
+  const baseScale = Math.min(effectiveW / 1920, safeH / 1080);
   const scale = baseScale * uiFactor;
 
   // Calibrated against uncropped 2000x1125 (16:9), 2560x1425 (2K @ 1.25x DPR) 4-player captures
   // and 2-player (duo) private room captures:
-  // - Native left portrait column is a vertically centered VerticalLayoutGroup (MiddleLeft pivot y=540):
+  // - Native left portrait column is a vertically centered VerticalLayoutGroup (MiddleLeft pivot = safeH / 2):
   //   - 4 players: slot indices 0, 1, 2, 3 -> y_100 = 205.5, 332.3, 459.1, 585.9
   //   - 3 players (三排): centered offset +0.5 -> y_100 = 268.9, 395.7, 522.5
   //   - 2 players (双排): centered offset +1.0 -> y_100 = 332.3, 459.1
-  // - At uiScale < 100%, Unity scales around MiddleLeft (y=540) so 2P/3P/4P stay vertically aligned.
+  // - On 16:9, safeH * 0.5 === 540 * baseScale; on 16:10 (2560x1600 / 1920x1200) & 3:2 / 4:3,
+  //   anchoring directly around safeH * 0.5 eliminates the 60-80px upward drift.
+  // - On 21:9 ultrawide (> 2.10 aspect), insetX shifts the left column into Arknights' 2.01:1 HUD safe area.
   // - Right-side strip aligns 1:1 with `avatar.y`, starts 8.5 ref-px right of the portrait border,
   //   and occupies ONLY the upper ~44% (~48 ref-px) so the lower ~56% native status animations
   //   (●●○ preparing dots, sword combat icon, ✓ PERFECT! clear badge) remain 100% unobstructed.
   const centerOffsetSlots = (4 - clampedTotal) * 0.5;
   const avatarYRef100 = 205.5 + (safeSlot + centerOffsetSlots) * 126.8;
-  const avatarYRef = 540 + (avatarYRef100 - 540) * uiFactor;
 
-  const avatarX = Math.round(32.5 * scale * 10) / 10;
-  const avatarY = Math.round(avatarYRef * baseScale * 10) / 10;
+  const rawAvatarX = insetX + 32.5 * scale + cal.offsetX * baseScale;
+  const clampedAvatarX = Math.max(0, rawAvatarX);
+  const avatarX = Math.round(clampedAvatarX * 10) / 10;
+  const avatarY = Math.round((safeH * 0.5 + (avatarYRef100 - 540) * scale + cal.offsetY * baseScale) * 10) / 10;
   const avatarSize = Math.round(109.2 * scale * 10) / 10;
 
-  const stripX = Math.round((32.5 + 109.2 + 8.5) * scale * 10) / 10;
+  const stripX = Math.round((clampedAvatarX + (109.2 + 8.5) * scale) * 10) / 10;
   const stripWidth = Math.round(232 * scale * 10) / 10;
   const stripHeight = Math.round(48 * scale * 10) / 10;
 

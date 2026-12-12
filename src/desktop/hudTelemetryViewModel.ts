@@ -17,6 +17,7 @@ import type { LaneMetric } from './battleRoundOutcome';
 import { isArchivedBattleReport, type HudScale } from './battleReports';
 import { isNonOperatorEnvRow, isSoloMode, type CombatTelemetrySnapshot, type EnemyPoolTelemetry } from './combatTelemetry';
 import type { DeckPoolAlertItem } from './deckPoolAlerts';
+import type { CompanionCalibration } from './shopOverlayGeometry';
 import { PRODUCT_BRAND } from '../brand/productBrand';
 import { getActiveSeasonCatalog } from '../data/seasonCatalog';
 import { ALL_CORE_COVENANT_NAMES, type MetaCompGuide } from '../data/strongholdData';
@@ -1039,6 +1040,7 @@ export interface HudCompanionOverlayPayload {
     soloBottleneckSeat: ReportSeat | null;
   } | null;
   rows: HudCompanionSeatRow[];
+  calibration?: CompanionCalibration;
 }
 
 const CORE_COVENANT_SET: ReadonlySet<string> = new Set<string>([
@@ -1221,12 +1223,14 @@ export function buildHudCompanionOverlayData({
   style = 'minimal',
   themeId = 'closure',
   sortMode = 'seat',
+  calibration,
 }: {
   parsed: BattleReport | null | undefined;
   mode?: HudLeftCompanionMode;
   style?: HudLeftCompanionStyle;
   themeId?: DesktopThemeId;
   sortMode?: HudCompanionSortMode;
+  calibration?: CompanionCalibration;
 }): HudCompanionOverlayPayload {
   const roundNo = parsed?.current || parsed?.rounds.at(-1)?.number || 1;
   const activeSeats = parsed ? resolvePopulatedMultiSeats(parsed) : [];
@@ -1262,6 +1266,7 @@ export function buildHudCompanionOverlayData({
       sortMode,
       round: roundNo,
       rows: [],
+      ...(calibration ? { calibration } : {}),
     };
   }
 
@@ -1507,6 +1512,7 @@ export function buildHudCompanionOverlayData({
         }
       : {}),
     rows: sortCompanionSeatsToMatchNativeHud(rawRows, sortMode),
+    ...(calibration ? { calibration } : {}),
   };
 }
 

@@ -2646,3 +2646,37 @@ test('safeGpu recovery UI renders relaunch button when handler/bridge is availab
   assert.match(activeModalHtml, /st-safe-gpu-recover-btn is-modal/);
   assert.match(activeModalHtml, /恢复标准模式并重启/);
 });
+
+test('ShopTargetModal calibration view renders left companion fine-tune controls and preserves companion calibration across legacy native prefs replies', () => {
+  const calHtml = renderToStaticMarkup(
+    createElement(ShopTargetModal, {
+      open: true,
+      onClose: () => {},
+      initialView: 'calibrate',
+      prefs: { ...DEFAULT_SHOP_OVERLAY_PREFS, companionOffsetX: -24, companionOffsetY: 8, companionScale: 96 },
+    }),
+  );
+  assert.match(calHtml, /data-testid="companion-calibration-card"/);
+  assert.match(calHtml, /左侧队友伴生框微调/);
+  assert.match(calHtml, /data-testid="companion-offset-x-val">-24</);
+  assert.match(calHtml, /data-testid="companion-offset-y-val">\+8</);
+  assert.match(calHtml, /data-testid="companion-scale-val">96%</);
+
+  withMockBrowser(() => {
+    writeLocalShopOverlayPrefs({ companionOffsetX: -32, companionOffsetY: 4, companionScale: 97 });
+    const legacyNativeState = {
+      enabled: true,
+      uiScale: 100,
+      autoTriple: true,
+      stopOnGold: true,
+      showSubtag: true,
+      suggestUpgrade: true,
+      slotOrderMode: 'auto',
+      shortcut: '',
+    };
+    const merged = normalizeShopOverlayPrefs(legacyNativeState, readLocalShopOverlayPrefs());
+    assert.equal(merged.companionOffsetX, -32);
+    assert.equal(merged.companionOffsetY, 4);
+    assert.equal(merged.companionScale, 97);
+  });
+});

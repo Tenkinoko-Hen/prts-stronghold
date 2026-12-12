@@ -32,7 +32,12 @@ import { ESCAPE_PRIORITY, useEscapeLayer } from '../shared/escapeStack';
 import type { GuideFeaturedLoadoutItem } from './compGuideTacticalBrief';
 import { normalizeOperatorName } from './covenantBonds';
 import { EquipIcon } from './EquipIcon';
-import { clampUiScalePercent, type ShopSlotOrderMode } from './shopOverlayGeometry';
+import {
+  clampCompanionOffset,
+  clampCompanionScalePercent,
+  clampUiScalePercent,
+  type ShopSlotOrderMode,
+} from './shopOverlayGeometry';
 import {
   applyShopTargetPreset,
   clearAllShopTargets,
@@ -1406,11 +1411,11 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
           <div className="st-cal-body">
             <section className="st-cal-card">
               <header className="st-cal-card-head">
-                <h3>商店框位置与界面缩放</h3>
+                <h3>商店框与左框位置校准</h3>
                 <span className="st-cal-scale-val">{Math.round(effectivePrefs.uiScale)}%</span>
               </header>
               <p className="st-cal-desc">
-                如果游戏内设置了异形屏 UI 缩放，拖动下方滑块与游戏设置保持一致即可精准贴合卡槽。
+                如果游戏内设置了异形屏 UI 缩放，拖动下方滑块与游戏设置保持一致即可同步贴合商店卡槽与左侧队友框。
               </p>
 
               <div className="st-slider-row">
@@ -1444,6 +1449,122 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                   {calFeedback.text}
                 </div>
               )}
+            </section>
+
+            <section className="st-cal-card" data-testid="companion-calibration-card">
+              <header className="st-cal-card-head">
+                <h3>左侧队友伴生框微调</h3>
+                <button
+                  type="button"
+                  className="st-cal-reset-btn"
+                  disabled={
+                    clampCompanionOffset(effectivePrefs.companionOffsetX) === 0
+                    && clampCompanionOffset(effectivePrefs.companionOffsetY) === 0
+                    && clampCompanionScalePercent(effectivePrefs.companionScale) === 100
+                  }
+                  onClick={() => applyPrefPatch({ companionOffsetX: 0, companionOffsetY: 0, companionScale: 100 })}
+                >
+                  <RotateCcw size={12} />
+                  <span>恢复默认</span>
+                </button>
+              </header>
+              <p className="st-cal-desc">
+                已自动适配 16:9 / 16:10 / 21:9 屏幕；若窗口最大化或游戏内异形屏边距导致左框偏移，可按基准像素微调并配合上方「显示校准框 (8秒)」实时对齐。
+              </p>
+
+              <div className="st-slider-row">
+                <span className="st-slider-label">左右偏移 X</span>
+                <button
+                  type="button"
+                  className="st-cal-step-btn"
+                  aria-label="左框左移2"
+                  onClick={() => applyPrefPatch({
+                    companionOffsetX: clampCompanionOffset(effectivePrefs.companionOffsetX - 2),
+                  })}
+                >
+                  -2
+                </button>
+                <input
+                  type="range"
+                  min={-80}
+                  max={80}
+                  step={1}
+                  value={clampCompanionOffset(effectivePrefs.companionOffsetX)}
+                  aria-label="左框左右偏移"
+                  onChange={e => applyPrefPatch({ companionOffsetX: clampCompanionOffset(Number(e.target.value)) })}
+                />
+                <button
+                  type="button"
+                  className="st-cal-step-btn"
+                  aria-label="左框右移2"
+                  onClick={() => applyPrefPatch({
+                    companionOffsetX: clampCompanionOffset(effectivePrefs.companionOffsetX + 2),
+                  })}
+                >
+                  +2
+                </button>
+                <span className="st-cal-num-val" data-testid="companion-offset-x-val">
+                  {clampCompanionOffset(effectivePrefs.companionOffsetX) > 0
+                    ? `+${clampCompanionOffset(effectivePrefs.companionOffsetX)}`
+                    : `${clampCompanionOffset(effectivePrefs.companionOffsetX)}`}
+                </span>
+              </div>
+
+              <div className="st-slider-row">
+                <span className="st-slider-label">上下偏移 Y</span>
+                <button
+                  type="button"
+                  className="st-cal-step-btn"
+                  aria-label="左框上移2"
+                  onClick={() => applyPrefPatch({
+                    companionOffsetY: clampCompanionOffset(effectivePrefs.companionOffsetY - 2),
+                  })}
+                >
+                  -2
+                </button>
+                <input
+                  type="range"
+                  min={-80}
+                  max={80}
+                  step={1}
+                  value={clampCompanionOffset(effectivePrefs.companionOffsetY)}
+                  aria-label="左框上下偏移"
+                  onChange={e => applyPrefPatch({ companionOffsetY: clampCompanionOffset(Number(e.target.value)) })}
+                />
+                <button
+                  type="button"
+                  className="st-cal-step-btn"
+                  aria-label="左框下移2"
+                  onClick={() => applyPrefPatch({
+                    companionOffsetY: clampCompanionOffset(effectivePrefs.companionOffsetY + 2),
+                  })}
+                >
+                  +2
+                </button>
+                <span className="st-cal-num-val" data-testid="companion-offset-y-val">
+                  {clampCompanionOffset(effectivePrefs.companionOffsetY) > 0
+                    ? `+${clampCompanionOffset(effectivePrefs.companionOffsetY)}`
+                    : `${clampCompanionOffset(effectivePrefs.companionOffsetY)}`}
+                </span>
+              </div>
+
+              <div className="st-slider-row">
+                <span className="st-slider-label">左框独立缩放</span>
+                <span className="st-slider-bound">85%</span>
+                <input
+                  type="range"
+                  min={85}
+                  max={115}
+                  step={1}
+                  value={clampCompanionScalePercent(effectivePrefs.companionScale)}
+                  aria-label="左框独立缩放"
+                  onChange={e => applyPrefPatch({ companionScale: clampCompanionScalePercent(Number(e.target.value)) })}
+                />
+                <span className="st-slider-bound">115%</span>
+                <span className="st-cal-num-val" data-testid="companion-scale-val">
+                  {clampCompanionScalePercent(effectivePrefs.companionScale)}%
+                </span>
+              </div>
             </section>
 
             <section className="st-cal-card">

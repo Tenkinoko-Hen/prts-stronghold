@@ -1021,12 +1021,24 @@ export default function TelemetryMobileApp() {
                       <button
                         type="button"
                         aria-pressed={liteHudPrefs.cutoutMarginPct < 0}
+                        title="自动适配挖孔/超宽屏"
                         onClick={() => {
                           getLiteOverlayBridge()?.setCutoutMarginPct?.(-1);
                           setLiteHudPrefs(prev => ({ ...prev, cutoutMarginPct: -1 }));
                         }}
                       >
                         自动
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={liteHudPrefs.cutoutMarginPct === 0}
+                        title="去掉游戏占位栏/全面屏延伸到挖孔区时点此归零，同时校准左框与商店描框"
+                        onClick={() => {
+                          getLiteOverlayBridge()?.setCutoutMarginPct?.(0);
+                          setLiteHudPrefs(prev => ({ ...prev, cutoutMarginPct: 0 }));
+                        }}
+                      >
+                        0%无占位
                       </button>
                       <button
                         type="button"

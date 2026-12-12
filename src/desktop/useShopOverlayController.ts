@@ -174,7 +174,20 @@ export function useShopOverlayController(options: UseShopOverlayControllerOption
       if (!bridge) {
         setPrefs(prev => (JSON.stringify(prev) === JSON.stringify(nextLocal) ? prev : nextLocal));
       } else {
-        setPrefs(prev => (prev.showSubtagProb === nextLocal.showSubtagProb ? prev : { ...prev, showSubtagProb: nextLocal.showSubtagProb }));
+        setPrefs(prev => (
+          prev.showSubtagProb === nextLocal.showSubtagProb
+          && prev.companionOffsetX === nextLocal.companionOffsetX
+          && prev.companionOffsetY === nextLocal.companionOffsetY
+          && prev.companionScale === nextLocal.companionScale
+            ? prev
+            : {
+                ...prev,
+                showSubtagProb: nextLocal.showSubtagProb,
+                companionOffsetX: nextLocal.companionOffsetX,
+                companionOffsetY: nextLocal.companionOffsetY,
+                companionScale: nextLocal.companionScale,
+              }
+        ));
       }
       setWishTick(t => t + 1);
     });
@@ -362,6 +375,16 @@ export function useShopOverlayController(options: UseShopOverlayControllerOption
       const localNext = writeLocalShopOverlayPrefs(patch);
       setPrefs(prev => normalizeShopOverlayPrefs({ ...prev, ...patch }, localNext));
       if (!bridge) return null;
+      const hasNativeKey =
+        patch.enabled !== undefined
+        || patch.uiScale !== undefined
+        || patch.autoTriple !== undefined
+        || patch.stopOnGold !== undefined
+        || patch.showSubtag !== undefined
+        || patch.suggestUpgrade !== undefined
+        || patch.slotOrderMode !== undefined
+        || patch.shortcut !== undefined;
+      if (!hasNativeKey) return null;
       try {
         const nextState = await bridge.updatePrefs(patch);
         if (nextState) {

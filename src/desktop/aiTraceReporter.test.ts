@@ -8,6 +8,7 @@ import { readBattleReport, type PrepTraceFrame } from './battleReportData';
 import { updateLiveReport, type ReportRecord } from './battleReports';
 import { setMetaTelemetryEnabled } from './metaTelemetryReporter';
 import { needsDesktopTelemetryDispatch } from './useMetaTelemetryReporter';
+import { validateTraceRecordV1 } from '../../cloudflare/src/aiTraceRoutes.mjs';
 import {
   AI_TRACE_BATCH_MAX_BYTES,
   AI_TRACE_BATCH_MAX_ITEMS,
@@ -22,6 +23,7 @@ import {
   isAiTraceEnabled,
   parseMobilePrepTraceBridgeJson,
   readAiTraceQueue,
+  sanitizePrepTraceForSubmit,
   selectAiTraceBatch,
   setAiTraceEnabled,
   shouldFlushAiTraceQueue,
@@ -519,14 +521,14 @@ test('privacy description copy stays player-friendly with zero internal jargon o
   assert.doesNotMatch(TELEMETRY_PRIVACY_DESCRIPTION, /R2|D1|KV|NDJSON|gzip|Worker|3\.1\.2|3\.2\.5/i);
 });
 
-test('buildDesktopRounds exports rounds[r].boards (<=40/seat, <=16 equips, <=48 chars) and clamps bonds stacks/count to [0, 9999]', async () => {
+test('buildDesktopRounds exports rounds[r].boards (<=64/seat, <=24 equips, <=48 chars) and clamps bonds stacks/count to [0, 65535]', async () => {
   const origLS = globalThis.localStorage;
   Object.defineProperty(globalThis, 'localStorage', { value: makeMemoryLocalStorage(), configurable: true });
   try {
     const entry = makeDesktopRecord({ key: 'run1:boards-bonds' });
     const longCharId = `char_${'x'.repeat(60)}`;
     const longBondId = `bond_${'b'.repeat(60)}`;
-    const manyUnits = Array.from({ length: 45 }, (_, idx) => ({
+    const manyUnits = Array.from({ length: 70 }, (_, idx) => ({
       name: `干员${idx}`,
       charId: idx === 0 ? longCharId : `char_unit_${idx}`,
       tier: 6,
@@ -534,7 +536,7 @@ test('buildDesktopRounds exports rounds[r].boards (<=40/seat, <=16 equips, <=48 
       position: idx === 1 ? undefined : 65536 + idx,
       posMeta: idx === 1 ? undefined : ([idx % 4, 1] as [number, number]),
       equipNames: idx === 0
-        ? Array.from({ length: 20 }, (_, e) => `  装备_${e}_${'z'.repeat(55)}  `)
+        ? Array.from({ length: 28 }, (_, e) => `  装备_${e}_${'z'.repeat(55)}  `)
         : ['精锐徽章', ''],
     }));
     entry.report.roundLineups = {
@@ -544,8 +546,8 @@ test('buildDesktopRounds exports rounds[r].boards (<=40/seat, <=16 equips, <=48 
           deployed: manyUnits,
           bench: ['后备干员'],
           activeBonds: [
-            { bondId: longBondId, name: '高叠层盟约', count: 12000, stacks: 1500, active: true },
-            { bondId: 'bond_overcap', name: '爽局破万', count: -3, stacks: 12500, active: true },
+            { bondId: longBondId, name: '高叠层盟约', count: 70000, stacks: 1500, active: true },
+            { bondId: 'bond_overcap', name: '爽局破万', count: -3, stacks: 72500, active: true },
           ],
         },
         2: {
@@ -572,12 +574,12 @@ test('buildDesktopRounds exports rounds[r].boards (<=40/seat, <=16 equips, <=48 
     const r14 = rec.rounds.find(r => r.r === 14);
     assert.ok(r14?.boards);
     assert.deepEqual(Object.keys(r14.boards).sort(), ['1', '2']);
-    assert.equal(r14.boards['1'].length, 40);
+    assert.equal(r14.boards['1'].length, 64);
     assert.equal(r14.boards['1'][0][0], longCharId.slice(0, 48));
     assert.equal(r14.boards['1'][0][1], 65536);
     assert.equal(r14.boards['1'][0][2], 0);
     assert.equal(r14.boards['1'][0][3], 1);
-    assert.equal(r14.boards['1'][0][4].length, 16);
+    assert.equal(r14.boards['1'][0][4].length, 24);
     assert.equal(String(r14.boards['1'][0][4][0]).length, 48);
     // Unit with undefined position/posMeta falls back to [-1, 0, 0] and filters empty equip string
     assert.deepEqual(r14.boards['1'][1], ['char_unit_1', -1, 0, 0, ['精锐徽章']]);
@@ -585,8 +587,8 @@ test('buildDesktopRounds exports rounds[r].boards (<=40/seat, <=16 equips, <=48 
 
     assert.ok(r14.bonds);
     assert.deepEqual(r14.bonds['1'], [
-      [longBondId.slice(0, 48), 1500, 9999],
-      ['bond_overcap', 9999, 0],
+      [longBondId.slice(0, 48), 1500, 65535],
+      ['bond_overcap', 65535, 0],
     ]);
     assert.deepEqual(r14.bonds['2'], [['bond_kazimierz', 18, 4]]);
     assertZeroPii(rec, ['SecretDoc', 'TeammateAlpha']);
@@ -637,7 +639,7 @@ test('buildAiTraceFromMobileCapture extracts boards and bonds from round_lineups
           deployed: [
             { char_id: 'char_003_kalts', position: 131076, pos_meta: [3, 1], equip_ids: [4012, 4019] },
           ],
-          active_bonds: [{ bond_id: 'bond_rhodes', stacks: 15000, count: -1, active: true }],
+          active_bonds: [{ bond_id: 'bond_rhodes', stacks: 75000, count: -1, active: true }],
         },
       },
       seats: [{ seat: 2, name: '机密手机昵称', hp: 21, isSelf: true, leaked: 0, assisted: 1, covered: 0, escaped: 0, shopLevel: 6 }],
@@ -659,7 +661,7 @@ test('buildAiTraceFromMobileCapture extracts boards and bonds from round_lineups
     assert.deepEqual(r10?.bonds, { '2': [['bond_sarkaz', 1200, 6]] });
     const r14 = rec.rounds.find(r => r.r === 14);
     assert.deepEqual(r14?.boards, { '2': [['char_003_kalts', 131076, 3, 1, [4012, 4019]]] });
-    assert.deepEqual(r14?.bonds, { '2': [['bond_rhodes', 9999, 0]] });
+    assert.deepEqual(r14?.bonds, { '2': [['bond_rhodes', 65535, 0]] });
     assertZeroPii(rec, ['机密手机昵称']);
   } finally {
     Object.defineProperty(globalThis, 'localStorage', { value: origLS, configurable: true });
@@ -710,4 +712,216 @@ test('needsDesktopTelemetryDispatch allows aiTrace independently even when /meta
     aiTraceAttempted: false,
   });
   assert.deepEqual(res4, { needsMeta: false, needsAiTrace: false });
+});
+
+test('extreme late-game desktop & mobile traces (eq=150, p=110, sh=40, slot=200, negative position, control chars, bd=65535) pass Worker validateTraceRecordV1', async () => {
+  const origLS = globalThis.localStorage;
+  Object.defineProperty(globalThis, 'localStorage', { value: makeMemoryLocalStorage(), configurable: true });
+  try {
+    const makeExtremeFrames = (): PrepTraceFrame[] => Array.from({ length: 4 }, (_, idx) => ({
+      s: idx + 1,
+      r: 12 + Math.min(3, idx),
+      t: idx === 3 ? 999_999_999 : idx * 1500,
+      lv: 6,
+      c: 1_500_000,
+      fr: 50_000,
+      rq: 2_000_000,
+      gt: 150_000,
+      sr: 150_000,
+      sk: idx === 0
+        ? ([1, -3_000_000_000, 3_000_000_000, 0, 99] as [number, number, number, number, number])
+        : ([1, 2, 3] as unknown as [number, number, number, number, number]),
+      sh: Array.from({ length: 40 }, (_, j) => [
+        j === 0 ? 200 : (j === 1 ? 500 : j - 2),
+        j === 0 ? 2000 : -5,
+        j === 0 ? 3_000_000_000 : 1000 + j,
+        j % 2,
+      ] as [number, number, number, number]),
+      p: Array.from({ length: 110 }, (_, j) => [
+        j === 0 ? -3_000_000_000 : 100 + j,
+        2000 + j,
+        j === 0 ? -65537 : (j === 1 ? -3_000_000_000 : 65536 + j),
+        j === 0 ? -5000 : 200_000,
+        j === 1 ? 200_000 : -5000,
+        Array.from({ length: 30 }, (_, k) => (k === 0 ? 3_000_000_000 : 4000 + k)),
+      ] as [number, number, number, number, number, number[]]),
+      eq: Array.from({ length: 150 }, (_, j) => [
+        j === 0 ? -3_000_000_000 : 5000 + j,
+        j === 1 ? 3_000_000_000 : 6000 + j,
+      ] as [number, number]),
+      bd: idx === 2
+        ? []
+        : Array.from({ length: 55 }, (_, j) => [
+            j === 0 ? -500 : j,
+            j === 0 ? 65535 : 90000,
+            j === 1 ? -10 : 80000,
+          ] as [number, number, number]),
+    }));
+
+    // Direct sanitizePrepTraceForSubmit edge scalar verification (r=0, lv=10, gt=-1, sr=-1, sk length != 5 omitted, empty bd omitted)
+    const directSanitized = sanitizePrepTraceForSubmit([
+      {
+        s: 9999,
+        r: -5,
+        t: -20,
+        lv: 12,
+        c: -99,
+        fr: -5,
+        rq: -5,
+        gt: -5,
+        sr: -5,
+        sk: [1, 2] as unknown as [number, number, number, number, number],
+        sh: [],
+        p: [],
+        eq: [],
+        bd: [],
+      },
+    ]);
+    assert.equal(directSanitized[0].s, 800);
+    assert.equal(directSanitized[0].r, 0);
+    assert.equal(directSanitized[0].t, 0);
+    assert.equal(directSanitized[0].lv, 10);
+    assert.equal(directSanitized[0].c, -1);
+    assert.equal(directSanitized[0].fr, 0);
+    assert.equal(directSanitized[0].rq, 0);
+    assert.equal(directSanitized[0].gt, -1);
+    assert.equal(directSanitized[0].sr, -1);
+    assert.equal('sk' in directSanitized[0], false, 'invalid sk length must be omitted');
+    assert.equal('bd' in directSanitized[0], false, 'empty bd must be omitted');
+
+    // 1. Desktop extreme late-game record
+    const extremeFrames = makeExtremeFrames();
+    const desktopEntry = makeDesktopRecord({ key: 'run1:extreme', prepFrames: extremeFrames });
+    desktopEntry.report.stageId = 'act3\x00autochess_\x1fm04\x7f';
+    desktopEntry.report.boss = 'boss_\x07alpha\x9f';
+    desktopEntry.report.hiddenBoss = 'hidden_\x01boss';
+    desktopEntry.report.lineups = {
+      1: {
+        ...desktopEntry.report.lineups[1],
+        skillId: 'chess_skill_\x00w\x1b',
+      },
+    };
+    desktopEntry.report.bannedBonds = Array.from({ length: 55 }, (_, i) => `bond_\x00${i}_${'a'.repeat(70)}`);
+    desktopEntry.report.roundLineups = {
+      14: {
+        1: {
+          shopLevel: 6,
+          deployed: Array.from({ length: 70 }, (_, j) => ({
+            name: `干员${j}`,
+            charId: `char_\x00unit_${j}`,
+            tier: 6,
+            isGolden: false,
+            position: j === 0 ? -65537 : (j === 1 ? -3_000_000_000 : 65536 + j),
+            posMeta: [-5000, 200_000] as [number, number],
+            equipNames: Array.from({ length: 30 }, (_, k) => `eq_\x07${k}`),
+          })),
+          bench: [],
+          activeBonds: Array.from({ length: 55 }, (_, j) => ({
+            bondId: `bond_\x07${j}`,
+            name: `盟约${j}`,
+            stacks: j === 0 ? 65535 : 90000,
+            count: 90000,
+            active: true,
+          })),
+        },
+      },
+    };
+
+    const desktopTrace = await buildAiTraceFromDesktopRecord(desktopEntry, { ignoreDedupe: true });
+    assert.ok(desktopTrace);
+    const validatedDesktop = validateTraceRecordV1(desktopTrace) as TraceRecordV1;
+    assert.equal(validatedDesktop.stageId, 'act3autochess_m04');
+    assert.equal(validatedDesktop.bossId, 'boss_alpha');
+    assert.equal(validatedDesktop.hiddenBossId, 'hidden_boss');
+    assert.equal(validatedDesktop.strategistId, 'chess_skill_w');
+    assert.equal(validatedDesktop.bannedBonds.length, 48);
+    assert.equal(validatedDesktop.bannedBonds[0].length, 64);
+    assert.equal(validatedDesktop.prepTrace[0].sh.length, 32);
+    assert.equal(validatedDesktop.prepTrace[0].sh[0][0], 200);
+    assert.equal(validatedDesktop.prepTrace[0].sh[1][0], 255);
+    assert.equal(validatedDesktop.prepTrace[0].p.length, 96);
+    assert.equal(validatedDesktop.prepTrace[0].p[0][2], -65537);
+    assert.equal(validatedDesktop.prepTrace[0].p[0][5].length, 24);
+    assert.equal(validatedDesktop.prepTrace[0].eq.length, 128);
+    assert.equal(validatedDesktop.prepTrace[0].bd?.length, 48);
+    assert.equal(validatedDesktop.prepTrace[0].bd?.[0][1], 65535);
+    assert.equal(validatedDesktop.prepTrace[1].sk, undefined);
+    assert.equal(validatedDesktop.prepTrace[2].bd, undefined);
+    assert.equal(validatedDesktop.rounds.find(r => r.r === 14)?.boards?.['1'].length, 64);
+    assert.equal(validatedDesktop.rounds.find(r => r.r === 14)?.boards?.['1'][0][1], -65537);
+    assert.equal(validatedDesktop.rounds.find(r => r.r === 14)?.bonds?.['1'].length, 48);
+
+    // 2. Mobile extreme late-game capture
+    const mobileCap: MobileCaptureState = {
+      running: true,
+      status: 'running',
+      message: 'ok',
+      packets: 200,
+      messages: 100,
+      matchSerial: 99,
+      round: 15,
+      phase: 'end',
+      selfSeat: 1,
+      selfHp: 18,
+      bossHp: 0,
+      bossTotalDamage: 500000,
+      bansConfirmed: true,
+      banned_bonds: Array.from({ length: 55 }, (_, i) => `bond_\x01m_${i}_${'k'.repeat(70)}`),
+      bannedCovenants: [],
+      mode_id: 'mode_multi_abyss',
+      stage_id: 'act3\x00mobile_\x1fm09',
+      boss_id: 'boss_\x08gamma\x7f',
+      hidden_boss_id: 'hidden_\x02g',
+      defeatedBossRounds: [14, 15],
+      round_lineups: {
+        15: {
+          '1': {
+            shop_level: 6,
+            deployed: Array.from({ length: 70 }, (_, j) => ({
+              char_id: `char_\x00m_${j}`,
+              position: j === 0 ? -4096 : 65536 + j,
+              pos_meta: [-2000, 150_000],
+              equip_names: Array.from({ length: 30 }, (_, k) => `meq_\x00${k}`),
+            })),
+            active_bonds: Array.from({ length: 55 }, (_, j) => ({
+              bond_id: `mbond_\x02${j}`,
+              stacks: 65535 + j,
+              count: 70000,
+              active: true,
+            })),
+          },
+        },
+      },
+      lineups: {
+        '1': { skill_id: 'skill_\x00mobile\x9f' },
+      },
+      seats: [{ seat: 1, name: '机密手机昵称', hp: 18, isSelf: true, leaked: 0, assisted: 2, covered: 0, escaped: 0, shopLevel: 6 }],
+      rounds: [{ round: 15, totalLeaks: 0, totalAssisted: 2, totalEscaped: 0, seats: [{ seat: 1, leaked: 0, assisted: 2, covered: 0, escaped: 0 }], enemies: [] }],
+      forecastRound: 15,
+      forecastEnemies: [],
+      forecastText: '',
+      leak: { round: 15, totalLeaks: 0, assistKills: 2, uncoveredLeaks: 0, summary: '', enemies: [] },
+      updatedAt: 1765009999999,
+    };
+    const mobileBridge = parseMobilePrepTraceBridgeJson(JSON.stringify({
+      matchSerial: 99,
+      prep_trace: makeExtremeFrames(),
+    }));
+    const mobileTrace = await buildAiTraceFromMobileCapture(mobileCap, 1765009900000, mobileBridge, { ignoreDedupe: true });
+    assert.ok(mobileTrace);
+    const validatedMobile = validateTraceRecordV1(mobileTrace) as TraceRecordV1;
+    assert.equal(validatedMobile.stageId, 'act3mobile_m09');
+    assert.equal(validatedMobile.bossId, 'boss_gamma');
+    assert.equal(validatedMobile.hiddenBossId, 'hidden_g');
+    assert.equal(validatedMobile.strategistId, 'skill_mobile');
+    assert.equal(validatedMobile.bannedBonds.length, 48);
+    assert.equal(validatedMobile.prepTrace[0].eq.length, 128);
+    assert.equal(validatedMobile.prepTrace[0].p.length, 96);
+    assert.equal(validatedMobile.prepTrace[0].sh.length, 32);
+    assert.equal(validatedMobile.rounds.find(r => r.r === 15)?.boards?.['1'].length, 64);
+    assert.equal(validatedMobile.rounds.find(r => r.r === 15)?.boards?.['1'][0][1], -4096);
+    assert.equal(validatedMobile.rounds.find(r => r.r === 15)?.bonds?.['1'].length, 48);
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', { value: origLS, configurable: true });
+  }
 });

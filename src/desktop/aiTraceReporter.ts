@@ -236,7 +236,7 @@ function sanitizeSeatIntRecord(source: Record<number, number> | Record<string, n
   for (const s of ['1', '2', '3', '4']) {
     const raw = (source as Record<string, unknown>)[s] ?? (source as Record<number, unknown>)[Number(s)];
     if (typeof raw === 'number' && Number.isFinite(raw)) {
-      out[s] = Math.trunc(raw);
+      out[s] = Math.max(-1e9, Math.min(1e12, Math.trunc(raw)));
     }
   }
   return Object.keys(out).length > 0 ? out : undefined;
@@ -244,10 +244,18 @@ function sanitizeSeatIntRecord(source: Record<number, number> | Record<string, n
 
 // eslint-disable-next-line no-control-regex
 const TRACE_CONTROL_CHAR_RE = /[\x00-\x1f\x7f-\x9f]/g;
-const MAX_BOARD_UNITS_PER_SEAT = 40;
-const MAX_BOARD_EQUIPS_PER_UNIT = 16;
-const MAX_BONDS_PER_SEAT = 32;
-const MAX_BOND_INT_VALUE = 9999;
+const INT32_MIN = -2_147_483_648;
+const INT32_MAX = 2_147_483_647;
+const MAX_RELATIVE_TIME_MS = 86_400_000;
+const MAX_BOARD_UNITS_PER_SEAT = 64;
+const MAX_BOARD_EQUIPS_PER_UNIT = 24;
+const MAX_BONDS_PER_SEAT = 48;
+const MAX_BOND_INT_VALUE = 65_535;
+const MAX_PREP_SH_ITEMS = 32;
+const MAX_PREP_P_ITEMS = 96;
+const MAX_PREP_P_EQUIPS = 24;
+const MAX_PREP_EQ_ITEMS = 128;
+const MAX_PREP_BD_ITEMS = 48;
 
 function sanitizeTraceString(raw: unknown, maxLen: number): string {
   if (typeof raw !== 'string') return '';
@@ -255,7 +263,7 @@ function sanitizeTraceString(raw: unknown, maxLen: number): string {
 }
 
 function sanitizeTraceScalarId(raw: unknown): string | number | null {
-  if (typeof raw === 'number' && Number.isInteger(raw) && raw >= -1 && raw <= 2_147_483_647) {
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw >= INT32_MIN && raw <= INT32_MAX) {
     return raw;
   }
   const clean = sanitizeTraceString(raw, 48);
@@ -267,21 +275,78 @@ function clampTraceInt(raw: unknown, min: number, max: number, fallback: number)
   return Math.max(min, Math.min(max, Math.trunc(raw)));
 }
 
-function sanitizePrepTraceForSubmit(frames: PrepTraceFrame[]): PrepTraceFrame[] {
-  return frames.map(frame => {
-    if (!frame.bd || frame.bd.length === 0) return frame;
-    const clampedBd: Array<[number, number, number]> = frame.bd
-      .slice(0, MAX_BONDS_PER_SEAT)
-      .map(([id, stacks, count]) => [
-        clampTraceInt(id, -1, 2_147_483_647, 0),
-        clampTraceInt(stacks, 0, MAX_BOND_INT_VALUE, 0),
-        clampTraceInt(count, 0, MAX_BOND_INT_VALUE, 0),
-      ]);
-    return { ...frame, bd: clampedBd };
+export function sanitizePrepTraceForSubmit(frames: PrepTraceFrame[]): PrepTraceFrame[] {
+  return frames.slice(0, AI_TRACE_MAX_FRAMES).map((frame, idx) => {
+    const cleanFrame: PrepTraceFrame = {
+      s: clampTraceInt(frame.s, 1, AI_TRACE_MAX_FRAMES, idx + 1),
+      r: clampTraceInt(frame.r, 0, 15, 0),
+      t: clampTraceInt(frame.t, 0, MAX_RELATIVE_TIME_MS, 0),
+      lv: clampTraceInt(frame.lv, 0, 10, 0),
+      c: clampTraceInt(frame.c, -1, 999_999, 0),
+      fr: clampTraceInt(frame.fr, 0, 9_999, 0),
+      rq: clampTraceInt(frame.rq, 0, 999_999, 0),
+      gt: clampTraceInt(frame.gt, -1, 99_999, 0),
+      sr: clampTraceInt(frame.sr, -1, 99_999, 0),
+      sh: (Array.isArray(frame.sh) ? frame.sh : [])
+        .slice(0, MAX_PREP_SH_ITEMS)
+        .filter((item): item is [number, number, number, number] => Array.isArray(item) && item.length >= 4)
+        .map(item => [
+          clampTraceInt(item[0], -1, 255, -1),
+          clampTraceInt(item[1], -1, 999, -1),
+          clampTraceInt(item[2], INT32_MIN, INT32_MAX, 0),
+          item[3] ? 1 : 0,
+        ]),
+      p: (Array.isArray(frame.p) ? frame.p : [])
+        .slice(0, MAX_PREP_P_ITEMS)
+        .filter((item): item is [number, number, number, number, number, number[]] => Array.isArray(item) && item.length >= 6)
+        .map(item => [
+          clampTraceInt(item[0], INT32_MIN, INT32_MAX, 0),
+          clampTraceInt(item[1], INT32_MIN, INT32_MAX, 0),
+          clampTraceInt(item[2], INT32_MIN, INT32_MAX, -1),
+          clampTraceInt(item[3], -1000, 99_999, 0),
+          clampTraceInt(item[4], -1000, 99_999, 0),
+          (Array.isArray(item[5]) ? item[5] : [])
+            .slice(0, MAX_PREP_P_EQUIPS)
+            .map(eqId => clampTraceInt(eqId, INT32_MIN, INT32_MAX, 0)),
+        ]),
+      eq: (Array.isArray(frame.eq) ? frame.eq : [])
+        .slice(0, MAX_PREP_EQ_ITEMS)
+        .filter((item): item is [number, number] => Array.isArray(item) && item.length >= 2)
+        .map(item => [
+          clampTraceInt(item[0], INT32_MIN, INT32_MAX, 0),
+          clampTraceInt(item[1], INT32_MIN, INT32_MAX, 0),
+        ]),
+    };
+
+    if (Array.isArray(frame.sk) && frame.sk.length === 5) {
+      cleanFrame.sk = [
+        clampTraceInt(frame.sk[0], INT32_MIN, INT32_MAX, 0),
+        clampTraceInt(frame.sk[1], INT32_MIN, INT32_MAX, 0),
+        clampTraceInt(frame.sk[2], INT32_MIN, INT32_MAX, 0),
+        clampTraceInt(frame.sk[3], INT32_MIN, INT32_MAX, 0),
+        clampTraceInt(frame.sk[4], INT32_MIN, INT32_MAX, 0),
+      ];
+    }
+
+    if (Array.isArray(frame.bd) && frame.bd.length > 0) {
+      const clampedBd: Array<[number, number, number]> = frame.bd
+        .slice(0, MAX_PREP_BD_ITEMS)
+        .filter((item): item is [number, number, number] => Array.isArray(item) && item.length >= 3)
+        .map(item => [
+          clampTraceInt(item[0], INT32_MIN, INT32_MAX, 0),
+          clampTraceInt(item[1], 0, MAX_BOND_INT_VALUE, 0),
+          clampTraceInt(item[2], 0, MAX_BOND_INT_VALUE, 0),
+        ]);
+      if (clampedBd.length > 0) {
+        cleanFrame.bd = clampedBd;
+      }
+    }
+
+    return cleanFrame;
   });
 }
 
-function cleanStringList(items: readonly string[] | undefined, maxLen = 48, maxCount = 32): string[] {
+function cleanStringList(items: readonly string[] | undefined, maxLen = 64, maxCount = 48): string[] {
   if (!items || items.length === 0) return [];
   const seen = new Set<string>();
   const out: string[] = [];
@@ -323,7 +388,7 @@ function buildDesktopRounds(report: BattleReport, maxRound: number): TraceRoundS
             if (boardTuples.length >= MAX_BOARD_UNITS_PER_SEAT) break;
             const charId = sanitizeTraceString(unit?.charId, 48);
             if (!charId) continue;
-            const position = clampTraceInt(unit.position, -1, 2_147_483_647, -1);
+            const position = clampTraceInt(unit.position, INT32_MIN, INT32_MAX, -1);
             const pm0 = clampTraceInt(unit.posMeta?.[0], -1000, 99999, 0);
             const pm1 = clampTraceInt(unit.posMeta?.[1], -1000, 99999, 0);
             const equips = (Array.isArray(unit.equipNames) ? unit.equipNames : [])
@@ -394,7 +459,7 @@ function extractMobileSeatsBoardsAndBonds(seatsObj: unknown): {
         const unitId = sanitizeTraceString(u.char_id ?? u.charId, 48)
           || sanitizeTraceScalarId(u.identifier);
         if (unitId === null || unitId === '') continue;
-        const position = clampTraceInt(u.position, -1, 2_147_483_647, -1);
+        const position = clampTraceInt(u.position, INT32_MIN, INT32_MAX, -1);
         const rawMeta = Array.isArray(u.pos_meta)
           ? u.pos_meta
           : (Array.isArray(u.posMeta) ? u.posMeta : null);
@@ -502,9 +567,9 @@ export async function buildAiTraceFromDesktopRecord(
 
   const endedAt = Number.isFinite(entry.seenAt) && entry.seenAt > 0 ? entry.seenAt : Date.now();
   const catalogVersion = normalizeCatalogVersion(report.catalogVersion);
-  const stageId = (report.stageId || '').trim().slice(0, 64);
-  const bossId = (report.boss || '').trim().slice(0, 64);
-  const hiddenBossId = (report.hiddenBoss || '').trim().slice(0, 64);
+  const stageId = sanitizeTraceString(report.stageId, 128);
+  const bossId = sanitizeTraceString(report.boss, 128);
+  const hiddenBossId = sanitizeTraceString(report.hiddenBoss, 128);
   const bannedBonds = cleanStringList(report.bannedBonds);
   const bansSig = (bannedBonds.length ? bannedBonds : cleanStringList(report.bannedCovenants)).join(',');
 
@@ -523,7 +588,7 @@ export async function buildAiTraceFromDesktopRecord(
     return null;
   }
 
-  const strategistId = (report.lineups?.[selfSeat]?.skillId || '').trim().slice(0, 64);
+  const strategistId = sanitizeTraceString(report.lineups?.[selfSeat]?.skillId, 128);
   const prepTraceTruncated = Boolean(report.prepTraceTruncated || truncatedBySlice);
   const rounds = buildDesktopRounds(report, maxRound);
 
@@ -603,9 +668,9 @@ export async function buildAiTraceFromMobileCapture(
 
   const refTs = Number.isFinite(startedAtMs) && startedAtMs > 0 ? startedAtMs : Date.now();
   const catalogVersion = normalizeCatalogVersion(undefined);
-  const stageId = (cap.stage_id || '').trim().slice(0, 64);
-  const bossId = (cap.boss_id || '').trim().slice(0, 64);
-  const hiddenBossId = (cap.hidden_boss_id || '').trim().slice(0, 64);
+  const stageId = sanitizeTraceString(cap.stage_id, 128);
+  const bossId = sanitizeTraceString(cap.boss_id, 128);
+  const hiddenBossId = sanitizeTraceString(cap.hidden_boss_id, 128);
   const bannedBonds = cleanStringList(cap.banned_bonds);
   const bansSig = (bannedBonds.length ? bannedBonds : cleanStringList(cap.bannedCovenants)).join(',');
 
@@ -628,7 +693,7 @@ export async function buildAiTraceFromMobileCapture(
   const seatLineupRaw = cap.lineups?.[String(selfSeat)];
   if (seatLineupRaw && typeof seatLineupRaw === 'object' && !Array.isArray(seatLineupRaw)) {
     const sid = (seatLineupRaw as Record<string, unknown>).skill_id ?? (seatLineupRaw as Record<string, unknown>).skillId;
-    if (typeof sid === 'string') strategistId = sid.trim().slice(0, 64);
+    strategistId = sanitizeTraceString(sid, 128);
   }
 
   const rounds: TraceRoundSummaryV1[] = [];
@@ -639,7 +704,9 @@ export async function buildAiTraceFromMobileCapture(
     const leaks: Record<string, number> = {};
     for (const s of r.seats ?? []) {
       if (!Number.isInteger(s.seat) || s.seat < 1 || s.seat > 4) continue;
-      if (typeof s.leaked === 'number' && Number.isFinite(s.leaked)) leaks[String(s.seat)] = Math.trunc(s.leaked);
+      if (typeof s.leaked === 'number' && Number.isFinite(s.leaked)) {
+        leaks[String(s.seat)] = Math.max(-1e9, Math.min(1e12, Math.trunc(s.leaked)));
+      }
     }
     if (Object.keys(leaks).length) summary.leaks = leaks;
     byRound.set(r.round, summary);
@@ -671,7 +738,7 @@ export async function buildAiTraceFromMobileCapture(
     for (const p of cap.boss.players) {
       if (!Number.isInteger(p.seat) || p.seat < 1 || p.seat > 4) continue;
       if (typeof p.damage === 'number' && Number.isFinite(p.damage) && p.damage > 0) {
-        bossDmg[String(p.seat)] = Math.trunc(p.damage);
+        bossDmg[String(p.seat)] = Math.max(-1e9, Math.min(1e12, Math.trunc(p.damage)));
       }
     }
     if (Object.keys(bossDmg).length > 0) {
@@ -685,7 +752,7 @@ export async function buildAiTraceFromMobileCapture(
     for (const seatInfo of cap.seats) {
       if (!Number.isInteger(seatInfo.seat) || seatInfo.seat < 1 || seatInfo.seat > 4) continue;
       if (typeof seatInfo.hp === 'number' && Number.isFinite(seatInfo.hp)) {
-        hpMap[String(seatInfo.seat)] = Math.trunc(seatInfo.hp);
+        hpMap[String(seatInfo.seat)] = Math.max(-1e9, Math.min(1e12, Math.trunc(seatInfo.hp)));
       }
     }
     if (Object.keys(hpMap).length > 0) {

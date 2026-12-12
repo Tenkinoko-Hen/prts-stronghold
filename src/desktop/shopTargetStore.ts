@@ -56,18 +56,21 @@ export interface ShopTargetPreset {
   name: string;
   entries: ShopTargetEntry[];
   covenants: string[];
+  covenantExcludedIds?: string[];
 }
 
 export interface ShopTargetCompOverride {
   customEntries: ShopTargetEntry[];
   mutedIds: string[];
   covenants: string[];
+  covenantExcludedIds?: string[];
 }
 
 export interface ShopTargetUserState {
   customEntries: ShopTargetEntry[];
   mutedIds: string[];
   covenants: string[];
+  covenantExcludedIds?: string[];
   presets: ShopTargetPreset[];
   compOverrides?: Record<string, ShopTargetCompOverride>;
 }
@@ -348,7 +351,12 @@ function sanitizePreset(raw: unknown): ShopTargetPreset | null {
   const covenants = Array.isArray(obj.covenants)
     ? [...new Set(obj.covenants.filter((c): c is string => typeof c === 'string' && c.trim().length > 0).map(c => c.trim()))]
     : [];
-  return { id, name, entries, covenants };
+  const covenantExcludedIds = Array.isArray(obj.covenantExcludedIds)
+    ? [...new Set(obj.covenantExcludedIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).map(s => s.trim()))].slice(0, 200)
+    : [];
+  return covenantExcludedIds.length > 0
+    ? { id, name, entries, covenants, covenantExcludedIds }
+    : { id, name, entries, covenants };
 }
 
 export function createEmptyShopTargetUserState(): ShopTargetUserState {
@@ -371,6 +379,9 @@ export function normalizeShopTargetUserState(raw: unknown): ShopTargetUserState 
     : [];
   const covenants = Array.isArray(obj.covenants)
     ? [...new Set(obj.covenants.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).map(s => s.trim()))].slice(0, 12)
+    : [];
+  const covenantExcludedIds = Array.isArray(obj.covenantExcludedIds)
+    ? [...new Set(obj.covenantExcludedIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).map(s => s.trim()))].slice(0, 200)
     : [];
   const presets = Array.isArray(obj.presets)
     ? obj.presets.flatMap(item => sanitizePreset(item) ?? []).slice(0, MAX_SHOP_TARGET_PRESETS)
@@ -396,20 +407,29 @@ export function normalizeShopTargetUserState(raw: unknown): ShopTargetUserState 
       const ovCovs = Array.isArray(ov.covenants)
         ? [...new Set(ov.covenants.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).map(s => s.trim()))].slice(0, 12)
         : [];
-      if (ovEntries.length > 0 || ovMuted.length > 0 || ovCovs.length > 0) {
+      const ovCovExcluded = Array.isArray(ov.covenantExcludedIds)
+        ? [...new Set(ov.covenantExcludedIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).map(s => s.trim()))].slice(0, 200)
+        : [];
+      if (ovEntries.length > 0 || ovMuted.length > 0 || ovCovs.length > 0 || ovCovExcluded.length > 0) {
         cleanOverrides[compKey] = {
           customEntries: ovEntries,
           mutedIds: ovMuted,
           covenants: ovCovs,
+          ...(ovCovExcluded.length > 0 ? { covenantExcludedIds: ovCovExcluded } : {}),
         };
         count++;
       }
     }
     if (count > 0) compOverrides = cleanOverrides;
   }
-  return compOverrides
-    ? { customEntries, mutedIds, covenants, presets, compOverrides }
-    : { customEntries, mutedIds, covenants, presets };
+  return {
+    customEntries,
+    mutedIds,
+    covenants,
+    ...(covenantExcludedIds.length > 0 ? { covenantExcludedIds } : {}),
+    presets,
+    ...(compOverrides ? { compOverrides } : {}),
+  };
 }
 
 export function normalizeShopOverlayPrefs(
@@ -915,12 +935,13 @@ function entryMatchesTarget(a: Pick<ShopTargetEntry, 'id' | 'kind' | 'name'>, b:
 function getCompTargetOverride(state: ShopTargetUserState, compId: string): ShopTargetCompOverride {
   const existing = state.compOverrides?.[compId];
   if (!existing) {
-    return { customEntries: [], mutedIds: [], covenants: [] };
+    return { customEntries: [], mutedIds: [], covenants: [], covenantExcludedIds: [] };
   }
   return {
     customEntries: existing.customEntries,
     mutedIds: existing.mutedIds,
     covenants: existing.covenants,
+    covenantExcludedIds: existing.covenantExcludedIds ?? [],
   };
 }
 
@@ -930,19 +951,96 @@ function withCompTargetOverride(
   override: ShopTargetCompOverride,
 ): ShopTargetUserState {
   const nextOverrides: Record<string, ShopTargetCompOverride> = { ...(state.compOverrides ?? {}) };
+  const cleanExcluded = (override.covenantExcludedIds ?? []).filter(Boolean);
   if (
     override.customEntries.length === 0
     && override.mutedIds.length === 0
     && override.covenants.length === 0
+    && cleanExcluded.length === 0
   ) {
     delete nextOverrides[compId];
   } else {
-    nextOverrides[compId] = override;
+    nextOverrides[compId] = {
+      customEntries: override.customEntries,
+      mutedIds: override.mutedIds,
+      covenants: override.covenants,
+      ...(cleanExcluded.length > 0 ? { covenantExcludedIds: cleanExcluded } : {}),
+    };
   }
   return {
     ...state,
     compOverrides: Object.keys(nextOverrides).length > 0 ? nextOverrides : undefined,
   };
+}
+
+export function readActiveCovenantExcludedIds(
+  state: ShopTargetUserState,
+  compId?: string | null,
+): readonly string[] {
+  const cleanId = compId?.trim() || '';
+  if (cleanId) {
+    return state.compOverrides?.[cleanId]?.covenantExcludedIds ?? [];
+  }
+  return state.covenantExcludedIds ?? [];
+}
+
+export interface OperatorCovenantCoverage {
+  /** First active non-banned covenant covering this operator, or null if none / banned */
+  covenant: string | null;
+  /** True when covered by an active covenant and NOT explicitly excluded */
+  active: boolean;
+  /** True when covered by an active covenant and explicitly excluded by user */
+  excluded: boolean;
+}
+
+export function resolveOperatorCovenantCoverage(
+  op: { id: string; charId?: string; name: string; bonds: readonly string[] },
+  activeCovenants: readonly string[],
+  bannedCovSet: ReadonlySet<string>,
+  bannedOpSet: ReadonlySet<string>,
+  excludedSet: ReadonlySet<string>,
+  isBannedOverride?: boolean,
+): OperatorCovenantCoverage {
+  if (!activeCovenants.length || !op.bonds.length) {
+    return { covenant: null, active: false, excluded: false };
+  }
+  const banned = isBannedOverride !== undefined
+    ? isBannedOverride
+    : isOperatorBlockedByBans(op.charId || op.id || op.name, bannedCovSet, bannedOpSet, op.bonds);
+  if (banned) {
+    return { covenant: null, active: false, excluded: false };
+  }
+  const matched = activeCovenants.find(c => Boolean(c) && !bannedCovSet.has(c) && op.bonds.includes(c)) ?? null;
+  if (!matched) {
+    return { covenant: null, active: false, excluded: false };
+  }
+  const norm = normalizeOperatorName(op.name);
+  const excluded = excludedSet.has(op.id)
+    || Boolean(op.charId && excludedSet.has(op.charId))
+    || Boolean(norm && excludedSet.has(norm));
+  return {
+    covenant: matched,
+    active: !excluded,
+    excluded,
+  };
+}
+
+function pruneCovenantExcludedIds(
+  excludedIds: readonly string[],
+  remainingCovenants: readonly string[],
+  dynamicBondsByOpId?: ReadonlyMap<string, readonly string[]>,
+): string[] {
+  if (!excludedIds.length || !remainingCovenants.length) return [];
+  const covSet = new Set(remainingCovenants);
+  return excludedIds.filter(id => {
+    const dynBonds = dynamicBondsByOpId?.get(id);
+    if (dynBonds && dynBonds.length > 0) {
+      return dynBonds.some(b => covSet.has(b));
+    }
+    const catOp = resolveCatalogOperator(id);
+    if (!catOp || !catOp.bonds.length) return false;
+    return catOp.bonds.some(b => covSet.has(b));
+  });
 }
 
 export function resetCompTargetOverrides(compId: string): ShopTargetUserState {
@@ -1108,10 +1206,16 @@ export function cycleShopTargetMode(
 
 export function removeOrMuteShopTarget(
   entry: Pick<ShopTargetEntry, 'id' | 'kind' | 'name'>,
-  options?: { matchKey?: string; isCompDerived?: boolean; compId?: string },
+  options?: {
+    matchKey?: string;
+    isCompDerived?: boolean;
+    compId?: string;
+    alsoExcludeFromCovenant?: boolean;
+  },
 ): ShopTargetUserState {
   const state = readShopTargetUserState();
   const compId = options?.compId?.trim() || '';
+  const shouldExcludeCov = Boolean(options?.alsoExcludeFromCovenant && entry.kind === 'operator' && entry.id);
 
   if (compId) {
     const ov = getCompTargetOverride(state, compId);
@@ -1119,10 +1223,15 @@ export function removeOrMuteShopTarget(
     const nextMuted = options?.isCompDerived && entry.id && !ov.mutedIds.includes(entry.id)
       ? [...ov.mutedIds, entry.id]
       : ov.mutedIds;
+    const prevExcluded = ov.covenantExcludedIds ?? [];
+    const nextExcluded = shouldExcludeCov && !prevExcluded.includes(entry.id)
+      ? [...prevExcluded, entry.id]
+      : prevExcluded;
     return writeShopTargetUserState(withCompTargetOverride(state, compId, {
       ...ov,
       customEntries: nextCustom,
       mutedIds: nextMuted,
+      covenantExcludedIds: nextExcluded,
     }));
   }
 
@@ -1130,22 +1239,57 @@ export function removeOrMuteShopTarget(
   const nextMuted = options?.isCompDerived && entry.id && !state.mutedIds.includes(entry.id)
     ? [...state.mutedIds, entry.id]
     : state.mutedIds;
+  const prevExcluded = state.covenantExcludedIds ?? [];
+  const nextExcluded = shouldExcludeCov && !prevExcluded.includes(entry.id)
+    ? [...prevExcluded, entry.id]
+    : prevExcluded;
   const userStateChanged = nextCustom.length !== state.customEntries.length
-    || nextMuted.length !== state.mutedIds.length;
+    || nextMuted.length !== state.mutedIds.length
+    || nextExcluded.length !== prevExcluded.length;
   const saved = userStateChanged
     ? writeShopTargetUserState({
         ...state,
         customEntries: nextCustom,
         mutedIds: nextMuted,
+        ...(nextExcluded.length > 0 ? { covenantExcludedIds: nextExcluded } : { covenantExcludedIds: undefined }),
       })
     : state;
   syncWishlistWithShopTargets(options?.matchKey, { removeEntry: entry });
   return saved;
 }
 
+export function toggleShopTargetCovenantExclusion(
+  operatorId: string,
+  options?: { compId?: string },
+): ShopTargetUserState {
+  const cleanId = operatorId.trim();
+  const state = readShopTargetUserState();
+  if (!cleanId) return state;
+  const compId = options?.compId?.trim() || '';
+  if (compId) {
+    const ov = getCompTargetOverride(state, compId);
+    const prevExcluded = ov.covenantExcludedIds ?? [];
+    const nextExcluded = prevExcluded.includes(cleanId)
+      ? prevExcluded.filter(id => id !== cleanId)
+      : [...prevExcluded, cleanId];
+    return writeShopTargetUserState(withCompTargetOverride(state, compId, {
+      ...ov,
+      covenantExcludedIds: nextExcluded,
+    }));
+  }
+  const prevExcluded = state.covenantExcludedIds ?? [];
+  const nextExcluded = prevExcluded.includes(cleanId)
+    ? prevExcluded.filter(id => id !== cleanId)
+    : [...prevExcluded, cleanId];
+  return writeShopTargetUserState({
+    ...state,
+    ...(nextExcluded.length > 0 ? { covenantExcludedIds: nextExcluded } : { covenantExcludedIds: undefined }),
+  });
+}
+
 export function toggleShopTargetCovenant(
   covenant: string,
-  options?: { compId?: string },
+  options?: { compId?: string; dynamicBondsByOpId?: ReadonlyMap<string, readonly string[]> },
 ): ShopTargetUserState {
   const clean = covenant.trim();
   const state = readShopTargetUserState();
@@ -1153,20 +1297,30 @@ export function toggleShopTargetCovenant(
   const compId = options?.compId?.trim() || '';
   if (compId) {
     const ov = getCompTargetOverride(state, compId);
-    const nextCovenants = ov.covenants.includes(clean)
+    const removing = ov.covenants.includes(clean);
+    const nextCovenants = removing
       ? ov.covenants.filter(c => c !== clean)
       : [...ov.covenants, clean];
+    const nextExcluded = removing
+      ? pruneCovenantExcludedIds(ov.covenantExcludedIds ?? [], nextCovenants, options?.dynamicBondsByOpId)
+      : (ov.covenantExcludedIds ?? []);
     return writeShopTargetUserState(withCompTargetOverride(state, compId, {
       ...ov,
       covenants: nextCovenants,
+      covenantExcludedIds: nextExcluded,
     }));
   }
-  const nextCovenants = state.covenants.includes(clean)
+  const removing = state.covenants.includes(clean);
+  const nextCovenants = removing
     ? state.covenants.filter(c => c !== clean)
     : [...state.covenants, clean];
+  const nextExcluded = removing
+    ? pruneCovenantExcludedIds(state.covenantExcludedIds ?? [], nextCovenants, options?.dynamicBondsByOpId)
+    : (state.covenantExcludedIds ?? []);
   return writeShopTargetUserState({
     ...state,
     covenants: nextCovenants,
+    ...(nextExcluded.length > 0 ? { covenantExcludedIds: nextExcluded } : { covenantExcludedIds: undefined }),
   });
 }
 
@@ -1183,6 +1337,7 @@ export function resetShopTargetOverrides(
     ...state,
     customEntries: [],
     mutedIds: [],
+    covenantExcludedIds: undefined,
   });
   syncWishlistWithShopTargets(matchKey, { clearAll: true });
   return saved;
@@ -1203,6 +1358,7 @@ export function clearAllShopTargets(
       customEntries: [],
       mutedIds: extraMuted.length > 0 ? [...ov.mutedIds, ...extraMuted] : ov.mutedIds,
       covenants: [],
+      covenantExcludedIds: [],
     }));
   }
   const saved = writeShopTargetUserState({
@@ -1210,6 +1366,7 @@ export function clearAllShopTargets(
     customEntries: [],
     mutedIds: [],
     covenants: [],
+    covenantExcludedIds: undefined,
   });
   syncWishlistWithShopTargets(matchKey, { clearAll: true });
   return saved;
@@ -1219,16 +1376,19 @@ export function saveShopTargetPreset(
   rawName: string,
   entries: readonly ShopTargetEntry[],
   covenants: readonly string[],
+  covenantExcludedIds?: readonly string[],
 ): ShopTargetUserState {
   const name = rawName.trim().slice(0, 28);
   const state = readShopTargetUserState();
   if (!name) return state;
   const id = `preset-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const cleanExcluded = [...new Set((covenantExcludedIds ?? []).filter(Boolean))];
   const preset: ShopTargetPreset = {
     id,
     name,
     entries: dedupeTargetEntries(entries, MAX_SHOP_TARGET_ENTRIES),
     covenants: [...new Set(covenants.filter(Boolean))],
+    ...(cleanExcluded.length > 0 ? { covenantExcludedIds: cleanExcluded } : {}),
   };
   const nextPresets = [...state.presets.slice(0, MAX_SHOP_TARGET_PRESETS - 1), preset];
   return writeShopTargetUserState({
@@ -1246,11 +1406,13 @@ export function applyShopTargetPreset(
   const preset = state.presets.find(p => p.id === presetId);
   if (!preset) return state;
   const compId = options?.compId?.trim() || '';
+  const presetExcluded = preset.covenantExcludedIds ? [...preset.covenantExcludedIds] : [];
   if (compId) {
     return writeShopTargetUserState(withCompTargetOverride(state, compId, {
       customEntries: dedupeTargetEntries(preset.entries, MAX_SHOP_TARGET_ENTRIES),
       mutedIds: [],
       covenants: [...preset.covenants],
+      covenantExcludedIds: presetExcluded,
     }));
   }
   const saved = writeShopTargetUserState({
@@ -1258,6 +1420,7 @@ export function applyShopTargetPreset(
     customEntries: dedupeTargetEntries(preset.entries, MAX_SHOP_TARGET_ENTRIES),
     mutedIds: [],
     covenants: [...preset.covenants],
+    ...(presetExcluded.length > 0 ? { covenantExcludedIds: presetExcluded } : { covenantExcludedIds: undefined }),
   });
   syncWishlistWithShopTargets(matchKey, { replaceWithEntries: saved.customEntries });
   return saved;
@@ -2105,6 +2268,7 @@ export interface BuildGameOverlayPayloadInput {
   prefs: ShopOverlayPrefs;
   targets: readonly ShopTargetEntry[];
   covenants?: readonly string[];
+  covenantExcludedIds?: readonly string[];
   hasExplicitComp?: boolean;
   comp?: MetaCompGuide | null;
   round?: number;
@@ -2238,6 +2402,15 @@ export function buildGameOverlayPayload(input: BuildGameOverlayPayloadInput): Ga
     }).filter(Boolean),
   );
   const selectedCovenants = (input.covenants ?? []).filter(c => Boolean(c) && !bannedCovSet.has(c));
+  const covExcludedSet = new Set<string>(
+    (input.covenantExcludedIds ?? []).flatMap(raw => {
+      const clean = raw.trim();
+      if (!clean) return [];
+      const cat = resolveCatalogOperator(clean);
+      const norm = cat ? normalizeOperatorName(cat.name) : normalizeOperatorName(clean);
+      return [clean, ...(cat?.charId ? [cat.charId] : []), ...(norm ? [norm] : [])];
+    }),
+  );
 
   const formatSubtag = (
     ownedNormal: number,
@@ -2375,9 +2548,13 @@ export function buildGameOverlayPayload(input: BuildGameOverlayPayloadInput): Ga
       continue;
     }
 
-    // Non-targeted, non-banned, non-golden operator sharing any selected covenant
+    // Non-targeted, non-banned, non-excluded, non-golden operator sharing any selected covenant
     // (autoTriple upgrades ONLY targeted or selected-covenant operators — never unrelated board cards!)
-    if (ownedGolden === 0 && selectedCovenants.length > 0 && opCovenants.length > 0) {
+    const isCovExcluded = Boolean(
+      (good.charId && covExcludedSet.has(good.charId))
+      || (normName && covExcludedSet.has(normName)),
+    );
+    if (!isCovExcluded && ownedGolden === 0 && selectedCovenants.length > 0 && opCovenants.length > 0) {
       const matchedCov = selectedCovenants.find(cov => opCovenants.includes(cov));
       if (matchedCov) {
         const isTriple = prefs.autoTriple && ownedNormal >= 2;

@@ -2281,6 +2281,11 @@ html:not(.prts-hud-transparent, .prts-hud-safe-gpu) .d-guide.has-shop-bar,
   background: rgba(192, 132, 252, 0.16);
 }
 
+.st-grid-card[data-selected="1"][data-mode="covenant"] {
+  border-color: #f472b6;
+  background: rgba(236, 72, 153, 0.15);
+}
+
 .st-grid-card[data-banned="1"] {
   opacity: 0.44;
 }
@@ -2359,6 +2364,38 @@ html:not(.prts-hud-transparent, .prts-hud-safe-gpu) .d-guide.has-shop-bar,
 .st-grid-check[data-mode="hold"] {
   background: #c084fc;
   color: #150826;
+}
+
+.st-grid-check[data-mode="covenant"] {
+  background: #ec4899;
+  color: #fff;
+}
+
+.st-grid-cov-tag {
+  position: absolute;
+  bottom: 0;
+  inset-inline: 0;
+  padding: 1px 2px;
+  border-radius: 0 0 2px 2px;
+  background: rgba(157, 23, 77, 0.9);
+  color: #fce7f3;
+  font-size: 9.5px;
+  font-weight: 800;
+  text-align: center;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.st-cov-coverage-meta {
+  display: block;
+  margin-top: 2px;
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 700;
+  color: #f472b6;
+  white-space: nowrap;
 }
 
 .st-grid-banned {

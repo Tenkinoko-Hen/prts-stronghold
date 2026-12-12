@@ -545,6 +545,11 @@ html[data-theme="closure"] .m-shop-sheet {
   background: rgba(56, 189, 248, 0.14);
 }
 
+.m-shop-op-card.is-sel.is-covenant {
+  border-color: #f472b6;
+  background: rgba(236, 72, 153, 0.16);
+}
+
 .m-shop-op-card.is-banned {
   opacity: 0.45;
   cursor: not-allowed;
@@ -587,6 +592,25 @@ html[data-theme="closure"] .m-shop-sheet {
 .m-shop-sel-badge {
   background: var(--ms-accent);
   color: var(--ms-accent-fg);
+}
+
+.m-shop-sel-badge.is-covenant {
+  background: #ec4899;
+  color: #fff;
+  max-width: 44px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-shop-cov-summary {
+  padding: 5px 8px;
+  border-radius: 2px;
+  border: 1px solid rgba(244, 114, 182, 0.45);
+  background: rgba(236, 72, 153, 0.12);
+  color: var(--ms-ink);
+  font-size: 10.5px;
+  line-height: 1.4;
 }
 
 .m-shop-ban-badge {

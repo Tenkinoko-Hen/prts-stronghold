@@ -32,13 +32,16 @@ import {
   isOperatorBlockedByBans,
   MAX_SHOP_TARGET_PRESETS,
   mergeShopTargets,
+  readActiveCovenantExcludedIds,
   readLocalShopOverlayPrefs,
   readShopTargetUserState,
   removeOrMuteShopTarget,
   resetShopTargetOverrides,
+  resolveOperatorCovenantCoverage,
   saveShopTargetPreset,
   subscribeShopTargets,
   toggleShopTargetCovenant,
+  toggleShopTargetCovenantExclusion,
   toggleShopTargetEntry,
   writeLocalShopOverlayPrefs,
   type ResolvedShopTargetEntry,
@@ -150,6 +153,7 @@ export function buildAndroidShopTargetsPayload(input: BuildAndroidShopTargetsInp
     ? (userState.compOverrides?.[activeComp.id]?.covenants ?? [])
     : (userState.covenants ?? []);
   const activeCovenantSet = new Set(scopedCovenants.filter(c => Boolean(c) && !bannedCovSet.has(c)));
+  const scopedExcludedSet = new Set(readActiveCovenantExcludedIds(userState, activeComp?.id));
 
   const covenantNames: string[] = [];
   const covenantNameSet = new Set<string>();
@@ -160,6 +164,8 @@ export function buildAndroidShopTargetsPayload(input: BuildAndroidShopTargetsInp
       if (covenantNameSet.has(op.name)) continue;
       if (!op.bonds.some(b => activeCovenantSet.has(b))) continue;
       if (isOperatorBlockedByBans(op.charId || op.name, bannedCovSet, bannedOpSet, op.bonds)) continue;
+      const normName = normalizeOperatorName(op.name);
+      if (scopedExcludedSet.has(op.charId) || (normName && scopedExcludedSet.has(normName))) continue;
       covenantNameSet.add(op.name);
       covenantNames.push(op.name);
     }
@@ -377,17 +383,46 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
     return userState.covenants ?? [];
   }, [activeCompId, userState.compOverrides, userState.covenants]);
 
+  const activeCovenantExcludedIds = useMemo(
+    () => readActiveCovenantExcludedIds(userState, activeCompId),
+    [userState, activeCompId],
+  );
+
+  const covenantExcludedSet = useMemo(
+    () => new Set(activeCovenantExcludedIds),
+    [activeCovenantExcludedIds],
+  );
+
   const activeCompOverride = activeCompId ? userState.compOverrides?.[activeCompId] : undefined;
   const hasCompOverrides = Boolean(
     activeCompId
     && activeCompOverride
     && (activeCompOverride.customEntries.length > 0
       || activeCompOverride.mutedIds.length > 0
-      || activeCompOverride.covenants.length > 0),
+      || activeCompOverride.covenants.length > 0
+      || (activeCompOverride.covenantExcludedIds?.length ?? 0) > 0),
   );
 
   const allOperators = useMemo(() => getMobileCatalogOperators(), []);
   const allEquips = useMemo(() => getMobileCatalogEquips(), []);
+
+  const covenantCoverageStats = useMemo(() => {
+    if (activeCovenants.length === 0) return { covered: 0, excluded: 0 };
+    let covered = 0;
+    let excluded = 0;
+    for (const op of allOperators) {
+      const cov = resolveOperatorCovenantCoverage(
+        op,
+        activeCovenants,
+        bannedCovSet,
+        bannedOpSet,
+        covenantExcludedSet,
+      );
+      if (cov.active) covered += 1;
+      else if (cov.excluded) excluded += 1;
+    }
+    return { covered, excluded };
+  }, [activeCovenants, allOperators, bannedCovSet, bannedOpSet, covenantExcludedSet]);
 
   const filteredOperators = useMemo(() => {
     const q = query.trim();
@@ -414,9 +449,31 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
 
   const handleToggleOperator = (op: MobileCatalogOperator) => {
     const existing = selectedMap.get(`operator:${op.id}`);
+    const cov = resolveOperatorCovenantCoverage(
+      op,
+      activeCovenants,
+      bannedCovSet,
+      bannedOpSet,
+      covenantExcludedSet,
+    );
+    if (existing) {
+      setUserState(removeOrMuteShopTarget(
+        { id: op.id, kind: 'operator', name: op.name },
+        {
+          isCompDerived: compDerivedIds.has(op.id),
+          compId: activeCompId,
+          alsoExcludeFromCovenant: Boolean(cov.covenant),
+        },
+      ));
+      return;
+    }
+    if (cov.covenant) {
+      setUserState(toggleShopTargetCovenantExclusion(op.id, { compId: activeCompId }));
+      return;
+    }
     setUserState(toggleShopTargetEntry(
       { id: op.id, kind: 'operator', name: op.name, tier: op.tier, mode: 'track' },
-      { compDerivedIds, isCurrentlyActive: Boolean(existing), compId: activeCompId },
+      { compDerivedIds, isCurrentlyActive: false, compId: activeCompId },
     ));
   };
 
@@ -433,9 +490,17 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
   };
 
   const handleRemoveTarget = (entry: ResolvedShopTargetEntry) => {
+    let alsoExcludeFromCovenant = false;
+    if (entry.kind === 'operator' && activeCovenants.length > 0) {
+      const matchedOp = allOperators.find(o => o.id === entry.id || normalizeOperatorName(o.name) === normalizeOperatorName(entry.name));
+      if (matchedOp) {
+        alsoExcludeFromCovenant = activeCovenants.some(c => !bannedCovSet.has(c) && matchedOp.bonds.includes(c));
+      }
+    }
     setUserState(removeOrMuteShopTarget(entry, {
       isCompDerived: compDerivedIds.has(entry.id),
       compId: activeCompId,
+      alsoExcludeFromCovenant,
     }));
   };
 
@@ -446,7 +511,7 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
   const handleSavePreset = () => {
     const trimmed = presetName.trim();
     if (!trimmed) return;
-    setUserState(saveShopTargetPreset(trimmed, resolvedTargets, activeCovenants));
+    setUserState(saveShopTargetPreset(trimmed, resolvedTargets, activeCovenants, activeCovenantExcludedIds));
     setPresetName('');
     setSavingPreset(false);
   };
@@ -786,19 +851,33 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
                 {filteredOperators.map(op => {
                   const selected = selectedMap.get(`operator:${op.id}`);
                   const banned = isOperatorBlockedByBans(op.charId, bannedCovSet, bannedOpSet, op.bonds);
+                  const cov = resolveOperatorCovenantCoverage(
+                    op,
+                    activeCovenants,
+                    bannedCovSet,
+                    bannedOpSet,
+                    covenantExcludedSet,
+                    banned,
+                  );
+                  const isCovSelected = !selected && !banned && cov.active;
                   const disabled = banned && !selected;
                   return (
                     <button
                       key={op.id}
                       type="button"
                       disabled={disabled}
-                      className={`m-shop-op-card${selected ? ` is-sel is-${selected.mode}` : ''}${banned ? ' is-banned' : ''}`}
+                      data-mode={selected ? selected.mode : isCovSelected ? 'covenant' : ''}
+                      data-covenant-excluded={cov.excluded ? '1' : '0'}
+                      className={`m-shop-op-card${selected ? ` is-sel is-${selected.mode}` : isCovSelected ? ' is-sel is-covenant' : ''}${banned ? ' is-banned' : ''}`}
                       onClick={() => handleToggleOperator(op)}
                     >
                       <div className="m-shop-op-avatar">
                         <OperatorAvatar name={op.name} tier={op.tierRoman} size="sm" showName={false} showTier={false} />
                         <span className="m-shop-tier-tag">{op.tier}</span>
                         {selected && <span className="m-shop-sel-badge">{MODE_LABELS[selected.mode]}</span>}
+                        {isCovSelected && cov.covenant && (
+                          <span className="m-shop-sel-badge is-covenant">凑·{cov.covenant}</span>
+                        )}
                         {!selected && banned && <span className="m-shop-ban-badge">受限</span>}
                       </div>
                       <span className="m-shop-op-name">{op.name}</span>
@@ -840,8 +919,15 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
 
           {catalogTab === 'covenant' && (
             <div className="m-shop-cov-sections">
+              {activeCovenants.length > 0 && (
+                <div className="m-shop-cov-summary" data-testid="mobile-cov-coverage-summary">
+                  已选 {activeCovenants.length} 个盟约 · 已勾 {covenantCoverageStats.covered} 名未受限干员
+                  {covenantCoverageStats.excluded > 0 ? `（已排除 ${covenantCoverageStats.excluded}）` : ''}
+                  ，切回「干员」页可单点排除；取消盟约会保留跟打与手动已选干员。
+                </div>
+              )}
               <div className="m-shop-cov-group">
-                <h4>核心阵营盟约（选中后商店自动高亮该盟约全部未受限干员）</h4>
+                <h4>核心阵营盟约（选中后自动勾选该盟约全部未受限干员）</h4>
                 <div className="m-shop-cov-grid">
                   {CORE_COVENANTS.map(cov => {
                     const selected = activeCovenants.includes(cov.name);

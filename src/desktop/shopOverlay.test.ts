@@ -58,17 +58,20 @@ const {
   onDeckPoolBatchAddWish,
   onDeckPoolClearAllWish,
   onDeckPoolToggleWish,
+  readActiveCovenantExcludedIds,
   readLocalShopOverlayPrefs,
   readShopTargetUserState,
   removeOrMuteShopTarget,
   resetCompTargetOverrides,
   resetShopTargetOverrides,
   resetSlotLayoutHintCache,
+  resolveOperatorCovenantCoverage,
   saveShopTargetPreset,
   seedWishlistFromShopTargets,
   SHOP_TARGETS_CHANGE_EVENT,
   subscribeShopTargets,
   toggleShopTargetCovenant,
+  toggleShopTargetCovenantExclusion,
   toggleShopTargetEntry,
   trackBoardNonGoldenOperators,
   writeLocalShopOverlayPrefs,
@@ -2688,5 +2691,103 @@ test('ShopTargetModal calibration view renders left companion fine-tune controls
     assert.equal(merged.companionOffsetY, 4);
     assert.equal(merged.companionScale, 97);
     assert.equal(merged.companionLockVisible, true);
+  });
+});
+
+test('Covenant selection highlights unbanned operators in grid, supports single-op exclusion, and preserves comp/manual/overlap targets on uncheck', () => {
+  withMockBrowser(() => {
+    clearAllShopTargets();
+    // 1. Pre-select 海沫 (伊比利亚 + 灵巧) manually BEFORE checking 灵巧
+    toggleShopTargetEntry({ id: 'char_4066_highmo', kind: 'operator', name: '海沫', tier: 3, mode: 'track' });
+    // 2. Check 灵巧 and 伊比利亚
+    toggleShopTargetCovenant('灵巧');
+    toggleShopTargetCovenant('伊比利亚');
+    // 3. Exclude 霜叶 (pure 灵巧) from covenant highlighting
+    toggleShopTargetCovenantExclusion('char_193_frostl');
+
+    const stateAfter = readShopTargetUserState();
+    assert.deepEqual(stateAfter.covenants, ['灵巧', '伊比利亚']);
+    assert.deepEqual(readActiveCovenantExcludedIds(stateAfter), ['char_193_frostl']);
+
+    // Verify grid SSR: 灵巧 op 卡达 lights up as data-mode="covenant" with 凑·灵巧, 霜叶 is excluded, 海沫 stays manual track,
+    // and top 已盯目标 (1) is NOT bloated by covenant-derived operators.
+    const modalHtml = renderToStaticMarkup(createElement(ShopTargetModal, {
+      open: true,
+      onClose: () => {},
+      bannedOperators: ['陨星'],
+    }));
+    assert.match(modalHtml, /已盯目标 \(1\)/, 'top pill list must stay unbloated by covenant selection');
+    assert.match(modalHtml, /data-testid="shop-cov-coverage-meta"/);
+    assert.match(modalHtml, /排除 1/);
+    assert.match(modalHtml, /data-selected="1" data-mode="covenant"[^>]*title="卡达[^"]*凑·灵巧|卡达[^"]*因勾选盟约「灵巧」/);
+    assert.match(modalHtml, /data-selected="0" data-mode="" data-covenant-excluded="1"[^>]*title="霜叶/);
+
+    // Verify PC shop overlay payload skips excluded 霜叶 while still highlighting unbanned 卡达
+    const prepReport = makeLiveReport({
+      livePhase: 'prep',
+      shopLevel: 3,
+      shopGoods: [
+        { kind: 'operator', slot: 0, price: 1, frozen: false, char_id: 'char_328_cammou', name: '卡达', tier: 1 },
+        { kind: 'operator', slot: 1, price: 1, frozen: false, char_id: 'char_193_frostl', name: '霜叶', tier: 1 },
+        { kind: 'operator', slot: 2, price: 1, frozen: false, char_id: 'char_219_meteo', name: '陨星', tier: 1 },
+      ],
+    });
+    const overlayPayload = buildGameOverlayPayload({
+      report: prepReport,
+      live: true,
+      prefs: DEFAULT_SHOP_OVERLAY_PREFS,
+      targets: stateAfter.customEntries,
+      covenants: stateAfter.covenants,
+      covenantExcludedIds: readActiveCovenantExcludedIds(stateAfter),
+      bannedOperators: ['陨星'],
+    });
+    assert.deepEqual(
+      overlayPayload.shopMarkers.map(m => m.name),
+      ['卡达'],
+      'excluded 霜叶 and banned 陨星 must be skipped while unbanned 卡达 highlights',
+    );
+
+    // 4. Uncheck 灵巧:
+    //    - 霜叶's stale exclusion is pruned (no longer covered by remaining 伊比利亚)
+    //    - Manual 海沫 MUST be preserved!
+    //    - Remaining 伊比利亚 still covers 伊比利亚 operators
+    const afterUncheckLingqiao = toggleShopTargetCovenant('灵巧');
+    assert.deepEqual(afterUncheckLingqiao.covenants, ['伊比利亚']);
+    assert.deepEqual(readActiveCovenantExcludedIds(afterUncheckLingqiao), [], 'stale exclusion for 霜叶 must prune once 灵巧 is unchecked');
+    assert.ok(
+      afterUncheckLingqiao.customEntries.some(e => e.id === 'char_4066_highmo'),
+      'pre-selected manual operator 海沫 must survive unchecking 灵巧',
+    );
+
+    // 5. Re-checking 灵巧 cleanly re-selects 霜叶 (no ghost exclusion)
+    const afterReCheck = toggleShopTargetCovenant('灵巧');
+    const covFrost = resolveOperatorCovenantCoverage(
+      { id: 'char_193_frostl', charId: 'char_193_frostl', name: '霜叶', bonds: ['灵巧'] },
+      afterReCheck.covenants,
+      new Set(),
+      new Set(),
+      new Set(readActiveCovenantExcludedIds(afterReCheck)),
+    );
+    assert.equal(covFrost.active, true, 're-checking 灵巧 cleanly restores 霜叶');
+
+    // 6. One-click removal of an operator that is BOTH manually selected and covered by active covenant atomically excludes it
+    const afterOneClickOff = removeOrMuteShopTarget(
+      { id: 'char_4066_highmo', kind: 'operator', name: '海沫' },
+      { alsoExcludeFromCovenant: true },
+    );
+    assert.equal(afterOneClickOff.customEntries.some(e => e.id === 'char_4066_highmo'), false);
+    assert.ok(readActiveCovenantExcludedIds(afterOneClickOff).includes('char_4066_highmo'));
+
+    // 7. Follow-comp mode: unchecking 灵巧 preserves comp-derived targets completely
+    const compTargets: ShopTargetEntry[] = [
+      { id: 'char_328_cammou', kind: 'operator', name: '卡达', tier: 1, mode: 'key' },
+    ];
+    toggleShopTargetCovenant('灵巧', { compId: 'comp-test-1' });
+    const compUnchecked = toggleShopTargetCovenant('灵巧', { compId: 'comp-test-1' });
+    const mergedComp = mergeShopTargets(compTargets, compUnchecked, null, null, {
+      hasExplicitComp: true,
+      compId: 'comp-test-1',
+    });
+    assert.equal(mergedComp.some(e => e.id === 'char_328_cammou' && e.source === 'comp'), true);
   });
 });

@@ -12,6 +12,7 @@ import {
   getGameOverlayBridge,
   mergeShopTargets,
   normalizeShopOverlayPrefs,
+  readActiveCovenantExcludedIds,
   readLocalShopOverlayPrefs,
   readShopTargetUserState,
   resetCompTargetOverrides,
@@ -311,6 +312,11 @@ export function useShopOverlayController(options: UseShopOverlayControllerOption
     [activeCompId, effectiveUserState.compOverrides, effectiveUserState.covenants],
   );
 
+  const activeCovenantExcludedIds = useMemo(
+    () => readActiveCovenantExcludedIds(effectiveUserState, activeCompId),
+    [effectiveUserState, activeCompId],
+  );
+
   const visibleCovenants = useMemo(
     () => filterActiveCovenantsByBans(activeCovenants, effectiveBannedCovenants),
     [activeCovenants, effectiveBannedCovenants],
@@ -324,6 +330,7 @@ export function useShopOverlayController(options: UseShopOverlayControllerOption
         prefs,
         targets: resolvedTargets,
         covenants: activeCovenants,
+        covenantExcludedIds: activeCovenantExcludedIds,
         hasExplicitComp: showCompSync,
         comp,
         round: effectiveRound,
@@ -338,6 +345,7 @@ export function useShopOverlayController(options: UseShopOverlayControllerOption
       prefs,
       resolvedTargets,
       activeCovenants,
+      activeCovenantExcludedIds,
       showCompSync,
       comp,
       effectiveRound,

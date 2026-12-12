@@ -851,3 +851,64 @@ test('MobileShopTargetSheet 完整版与 Lite 纯净版 SSR 渲染与零攻略�
   assert.match(liteHtml, /自由选牌/);
   assert.doesNotMatch(liteHtml, new RegExp(seq1Comp.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'Lite mode must never leak Full comp title');
 });
+
+test('MobileShopTargetSheet 与 buildAndroidShopTargetsPayload 支持盟约单张排除且取消盟约规避跟打与手动干员', async () => {
+  const { buildAndroidShopTargetsPayload, MobileShopTargetSheet } = await import('./MobileShopTargetSheet');
+  const { createEmptyShopTargetUserState } = await import('../desktop/shopTargetStore');
+
+  const userState = {
+    ...createEmptyShopTargetUserState(),
+    customEntries: [{ id: 'char_4066_highmo', kind: 'operator' as const, name: '海沫', tier: 3, mode: 'track' as const }],
+    covenants: ['灵巧'],
+    covenantExcludedIds: ['char_193_frostl'],
+  };
+  const payload = buildAndroidShopTargetsPayload({
+    productMode: 'telemetry',
+    round: 4,
+    enabled: true,
+    userState,
+    bannedOperators: ['陨星'],
+  });
+  assert.ok(payload.transitionNames.includes('海沫'), 'manual 海沫 stays in transitionNames');
+  assert.ok(payload.covenantNames.includes('卡达'), 'unbanned 灵巧 operator 卡达 included in covenantNames');
+  assert.equal(payload.covenantNames.includes('霜叶'), false, 'excluded 霜叶 omitted from Android covenantNames');
+  assert.equal(payload.covenantNames.includes('陨星'), false, 'banned 陨星 omitted from Android covenantNames');
+
+  // Unchecking 灵巧 preserves manual 海沫
+  const afterUncheck = buildAndroidShopTargetsPayload({
+    productMode: 'telemetry',
+    round: 4,
+    enabled: true,
+    userState: { ...userState, covenants: [], covenantExcludedIds: [] },
+  });
+  assert.ok(afterUncheck.transitionNames.includes('海沫'), 'manual 海沫 survives unchecking 灵巧');
+  assert.deepEqual(afterUncheck.covenantNames, []);
+
+  // SSR render in MobileShopTargetSheet displays is-covenant highlight on unbanned 灵巧 operators
+  const storageMap = new Map<string, string>();
+  const origLocalStorage = (globalThis as { localStorage?: unknown }).localStorage;
+  (globalThis as { localStorage?: unknown }).localStorage = {
+    getItem: (k: string) => storageMap.get(k) ?? null,
+    setItem: (k: string, v: string) => { storageMap.set(k, String(v)); },
+    removeItem: (k: string) => { storageMap.delete(k); },
+    clear: () => { storageMap.clear(); },
+  };
+  try {
+    storageMap.set('prts:shop-targets:v1', JSON.stringify(userState));
+    const html = renderToStaticMarkup(createElement(MobileShopTargetSheet, {
+      open: true,
+      onClose: () => {},
+      productMode: 'telemetry',
+      overlay: true,
+      enabled: true,
+      onToggleEnabled: () => {},
+      round: 4,
+      bannedOperators: ['陨星'],
+    }));
+    assert.match(html, /is-sel is-covenant/);
+    assert.match(html, /凑·灵巧/);
+    assert.match(html, /data-covenant-excluded="1"/);
+  } finally {
+    (globalThis as { localStorage?: unknown }).localStorage = origLocalStorage;
+  }
+});

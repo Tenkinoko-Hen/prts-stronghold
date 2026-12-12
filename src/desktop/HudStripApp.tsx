@@ -104,13 +104,16 @@ import {
   deriveCompShopTargets,
   isOperatorBlockedByBans,
   mergeShopTargets,
+  readActiveCovenantExcludedIds,
   readLocalShopOverlayPrefs,
   readShopTargetUserState,
   removeOrMuteShopTarget,
   resetShopTargetOverrides,
+  resolveOperatorCovenantCoverage,
   SHOP_OVERLAY_PREFS_STORAGE_KEY,
   SHOP_TARGETS_CHANGE_EVENT,
   SHOP_TARGETS_STORAGE_KEY,
+  toggleShopTargetCovenantExclusion,
   toggleShopTargetEntry,
   trackBoardNonGoldenOperators,
   writeLocalShopOverlayPrefs,
@@ -1962,14 +1965,30 @@ export default function HudStripApp({
     [compShopTargets],
   );
 
+  const hudShopUserState = useMemo(
+    () => (previewState ? { customEntries: [], mutedIds: [], covenants: [], presets: [] } : readShopTargetUserState()),
+    [previewState, storageTick],
+  );
+
+  const hudActiveCovenants = useMemo(
+    () => (activeRibbonComp?.id
+      ? (hudShopUserState.compOverrides?.[activeRibbonComp.id]?.covenants ?? [])
+      : hudShopUserState.covenants),
+    [activeRibbonComp?.id, hudShopUserState],
+  );
+
+  const hudCovenantExcludedSet = useMemo(
+    () => new Set(readActiveCovenantExcludedIds(hudShopUserState, activeRibbonComp?.id)),
+    [hudShopUserState, activeRibbonComp?.id],
+  );
+
   const resolvedShopTargets = useMemo(() => {
-    const userState = previewState ? { customEntries: [], mutedIds: [], covenants: [], presets: [] } : readShopTargetUserState();
     const wishlist = previewState ? null : readPersistedWishlist(matchKey, storageTick >= 0);
-    return mergeShopTargets(compShopTargets, userState, wishlist, parsed, {
+    return mergeShopTargets(compShopTargets, hudShopUserState, wishlist, parsed, {
       hasExplicitComp: Boolean(activeRibbonComp),
       compId: activeRibbonComp?.id,
     });
-  }, [activeRibbonComp, compShopTargets, matchKey, parsed, previewState, storageTick]);
+  }, [activeRibbonComp, compShopTargets, hudShopUserState, matchKey, parsed, previewState, storageTick]);
 
   const poolAlertTargetKeys = useMemo(() => {
     if (isLiteBrand) return [];
@@ -2121,20 +2140,39 @@ export default function HudStripApp({
   const handleToggleShopTargetOp = (item: HudTargetCatalogOp) => {
     const existingMode = selectedTargetModeByKey.get(`operator:${item.id}`)
       ?? selectedTargetModeByKey.get(`operator:name:${normalizeOpName(item.name)}`);
-    const candidate: ShopTargetEntry = {
-      id: item.id,
-      kind: 'operator',
-      name: item.name,
-      tier: item.tier,
-      mode: existingMode ?? 'track',
-    };
+    const banned = isOperatorBlockedByBans(item.id, bannedCovSet, bannedOpSet, item.bonds);
+    const cov = resolveOperatorCovenantCoverage(
+      { id: item.id, charId: item.id, name: item.name, bonds: item.bonds },
+      hudActiveCovenants,
+      bannedCovSet,
+      bannedOpSet,
+      hudCovenantExcludedSet,
+      banned,
+    );
     if (!previewState) {
-      toggleShopTargetEntry(candidate, {
-        matchKey,
-        compDerivedIds: compDerivedIdSet,
-        isCurrentlyActive: Boolean(existingMode),
-        compId: activeRibbonComp?.id,
-      });
+      if (existingMode) {
+        removeOrMuteShopTarget(
+          { id: item.id, kind: 'operator', name: item.name },
+          {
+            matchKey,
+            isCompDerived: compDerivedIdSet.has(item.id),
+            compId: activeRibbonComp?.id,
+            alsoExcludeFromCovenant: Boolean(cov.covenant),
+          },
+        );
+      } else if (cov.covenant) {
+        toggleShopTargetCovenantExclusion(item.id, { compId: activeRibbonComp?.id });
+      } else {
+        toggleShopTargetEntry(
+          { id: item.id, kind: 'operator', name: item.name, tier: item.tier, mode: 'track' },
+          {
+            matchKey,
+            compDerivedIds: compDerivedIdSet,
+            isCurrentlyActive: false,
+            compId: activeRibbonComp?.id,
+          },
+        );
+      }
       setStorageTick(t => t + 1);
     }
   };
@@ -2169,10 +2207,18 @@ export default function HudStripApp({
 
   const handleRemoveTargetEntry = (entry: ShopTargetEntry) => {
     if (!previewState) {
+      let alsoExcludeFromCovenant = false;
+      if (entry.kind === 'operator' && hudActiveCovenants.length > 0) {
+        const matched = HUD_CATALOG_OPS.find(o => o.id === entry.id || normalizeOpName(o.name) === normalizeOpName(entry.name));
+        if (matched) {
+          alsoExcludeFromCovenant = hudActiveCovenants.some(c => !bannedCovSet.has(c) && matched.bonds.includes(c));
+        }
+      }
       removeOrMuteShopTarget(entry, {
         matchKey,
         isCompDerived: compDerivedIdSet.has(entry.id),
         compId: activeRibbonComp?.id,
+        alsoExcludeFromCovenant,
       });
       setStorageTick(t => t + 1);
     }
@@ -2657,24 +2703,39 @@ export default function HudStripApp({
                 ?? selectedTargetModeByKey.get(`operator:name:${normalizeOpName(item.name)}`)
                 ?? null;
               const banned = isOperatorBlockedByBans(item.id, bannedCovSet, bannedOpSet, item.bonds);
+              const cov = resolveOperatorCovenantCoverage(
+                { id: item.id, charId: item.id, name: item.name, bonds: item.bonds },
+                hudActiveCovenants,
+                bannedCovSet,
+                bannedOpSet,
+                hudCovenantExcludedSet,
+                banned,
+              );
+              const isCovSelected = !mode && !banned && cov.active;
               const av = getPrimaryOperatorAvatar(item.name);
               return (
                 <button
                   key={`tgo-${item.id}`}
                   type="button"
-                  className={`d-hud-v2-tg-card${mode ? ` is-sel is-${mode}` : ''}${banned ? ' is-banned' : ''}`}
+                  className={`d-hud-v2-tg-card${mode ? ` is-sel is-${mode}` : isCovSelected ? ' is-sel is-covenant' : ''}${banned ? ' is-banned' : ''}`}
                   disabled={banned && !mode}
-                  title={`${item.name}（${item.tier}阶 · ${item.bonds.join('/') || '协防'}）${banned ? ' · 本局受限' : ''}`}
+                  title={
+                    isCovSelected
+                      ? `${item.name}（${item.tier}阶 · 凑·${cov.covenant}）· 点击单独排除`
+                      : `${item.name}（${item.tier}阶 · ${item.bonds.join('/') || '协防'}）${banned ? ' · 本局受限' : ''}`
+                  }
                   onClick={() => handleToggleShopTargetOp(item)}
                 >
                   <div className="d-hud-v2-tg-thumb">
                     {av ? <img src={av} alt={item.name} loading="lazy" decoding="async" /> : <span>{item.name.slice(0, 2)}</span>}
                     <span className={`d-hud-v2-eq-tier is-t${item.tier}`}>{item.tierRoman}</span>
-                    {mode && (
+                    {mode ? (
                       <span className={`d-hud-v2-tg-check is-${mode}`}>
                         {mode === 'key' ? '★' : mode === 'hold' ? '卡' : '✓'}
                       </span>
-                    )}
+                    ) : isCovSelected ? (
+                      <span className="d-hud-v2-tg-check is-covenant">盟</span>
+                    ) : null}
                     {banned && <span className="d-hud-v2-tg-ban">禁</span>}
                   </div>
                   <span className="d-hud-v2-tg-name">{item.name}</span>

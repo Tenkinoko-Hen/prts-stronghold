@@ -51,13 +51,16 @@ import {
   MAX_SHOP_TARGET_PRESETS,
   mergeShopTargets,
   normalizeShopOverlayPrefs,
+  readActiveCovenantExcludedIds,
   readLocalShopOverlayPrefs,
   readShopTargetUserState,
   removeOrMuteShopTarget,
   resetShopTargetOverrides,
+  resolveOperatorCovenantCoverage,
   saveShopTargetPreset,
   subscribeShopTargets,
   toggleShopTargetCovenant,
+  toggleShopTargetCovenantExclusion,
   toggleShopTargetEntry,
   trackBoardNonGoldenOperators,
   writeLocalShopOverlayPrefs,
@@ -170,25 +173,42 @@ const SLOT_ORDER_OPTIONS: readonly { value: ShopSlotOrderMode; label: string }[]
 interface OpCardProps {
   item: CatalogOperatorItem;
   selectedMode: ShopTargetTier | null;
+  covenantMatch?: string | null;
+  covenantExcluded?: boolean;
   banned: boolean;
   onSelect: (item: CatalogOperatorItem) => void;
 }
 
-const CatalogOperatorCard = React.memo<OpCardProps>(({ item, selectedMode, banned, onSelect }) => {
+const CatalogOperatorCard = React.memo<OpCardProps>(({
+  item,
+  selectedMode,
+  covenantMatch = null,
+  covenantExcluded = false,
+  banned,
+  onSelect,
+}) => {
+  const isCovenantSelected = !selectedMode && !banned && Boolean(covenantMatch);
+  const effectiveSelected = Boolean(selectedMode || isCovenantSelected);
+  const effectiveMode = selectedMode ?? (isCovenantSelected ? 'covenant' : '');
   const isDisabled = banned && !selectedMode;
   return (
     <button
       type="button"
       className="st-grid-card"
-      data-selected={selectedMode ? '1' : '0'}
-      data-mode={selectedMode ?? ''}
+      data-selected={effectiveSelected ? '1' : '0'}
+      data-mode={effectiveMode}
+      data-covenant-excluded={covenantExcluded ? '1' : '0'}
       data-banned={banned ? '1' : '0'}
       disabled={isDisabled}
       onClick={() => onSelect(item)}
       title={
         isDisabled
           ? '本局已受限禁选'
-          : `${item.name}（${item.tier}阶 · ${item.bonds.join('/') || '协防'}）${banned ? ' · 本局已受限禁选（点击移除）' : ''}`
+          : isCovenantSelected
+            ? `${item.name}（${item.tier}阶 · ${item.bonds.join('/') || '协防'}）· 因勾选盟约「${covenantMatch}」自动选中，点击可单独排除`
+            : covenantExcluded
+              ? `${item.name}（${item.tier}阶 · ${item.bonds.join('/') || '协防'}）· 已从已选盟约中排除，点击恢复勾选`
+              : `${item.name}（${item.tier}阶 · ${item.bonds.join('/') || '协防'}）${banned ? ' · 本局已受限禁选（点击移除）' : ''}`
       }
     >
       <div className="st-grid-thumb">
@@ -200,10 +220,13 @@ const CatalogOperatorCard = React.memo<OpCardProps>(({ item, selectedMode, banne
           showTier={true}
           className="st-op-avatar"
         />
-        {selectedMode && (
-          <span className="st-grid-check" data-mode={selectedMode} aria-hidden="true">
+        {effectiveSelected && (
+          <span className="st-grid-check" data-mode={effectiveMode} aria-hidden="true">
             <Check size={11} strokeWidth={3} />
           </span>
+        )}
+        {isCovenantSelected && covenantMatch && (
+          <span className="st-grid-cov-tag">凑·{covenantMatch}</span>
         )}
         {banned && <span className="st-grid-banned">受限</span>}
       </div>
@@ -730,6 +753,39 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
     [activeCompId, userState.compOverrides, userState.covenants],
   );
 
+  const activeCovenantExcludedIds = useMemo(
+    () => readActiveCovenantExcludedIds(userState, activeCompId),
+    [userState, activeCompId],
+  );
+
+  const covenantExcludedSet = useMemo(
+    () => new Set(activeCovenantExcludedIds),
+    [activeCovenantExcludedIds],
+  );
+
+  const covenantCoverageStats = useMemo(() => {
+    if (activeCovenants.length === 0) return { covered: 0, excluded: 0 };
+    let covered = 0;
+    let excluded = 0;
+    for (const item of catalogOperators) {
+      const normItemName = normalizeOperatorName(item.name);
+      const banned = squadBannedSet.has(item.charId)
+        || Boolean(normItemName && squadBannedSet.has(normItemName))
+        || isOperatorBlockedByBans(item.charId, bannedCovSet, bannedOpSet, item.bonds);
+      const cov = resolveOperatorCovenantCoverage(
+        item,
+        activeCovenants,
+        bannedCovSet,
+        bannedOpSet,
+        covenantExcludedSet,
+        banned,
+      );
+      if (cov.active) covered += 1;
+      else if (cov.excluded) excluded += 1;
+    }
+    return { covered, excluded };
+  }, [activeCovenants, catalogOperators, squadBannedSet, bannedCovSet, bannedOpSet, covenantExcludedSet]);
+
   const activeModeByOpKey = useMemo(() => {
     const map = new Map<string, ShopTargetTier>();
     for (const t of resolvedTargets) {
@@ -761,9 +817,10 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
     ? Boolean(
         (activeCompOverride?.mutedIds.length ?? 0) > 0
         || (activeCompOverride?.customEntries.length ?? 0) > 0
-        || (activeCompOverride?.covenants.length ?? 0) > 0,
+        || (activeCompOverride?.covenants.length ?? 0) > 0
+        || (activeCompOverride?.covenantExcludedIds?.length ?? 0) > 0,
       )
-    : (userState.mutedIds.length > 0 || userState.customEntries.length > 0);
+    : (userState.mutedIds.length > 0 || userState.customEntries.length > 0 || (userState.covenantExcludedIds?.length ?? 0) > 0);
   const wishlistCount = (wishlist?.chars.length ?? 0) + (wishlist?.traps.length ?? 0);
   const hasAnyClearable = userState.customEntries.length > 0 || userState.covenants.length > 0 || wishlistCount > 0;
   const canSavePreset = userState.presets.length < MAX_SHOP_TARGET_PRESETS
@@ -827,13 +884,52 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
   }, [effectivePrefs.enabled, applyPrefPatch, onTriggerCalibration]);
 
   const handleToggleOperator = useCallback((item: CatalogOperatorItem) => {
-    const isCurrentlyActive = activeModeByOpKey.has(item.id) || activeModeByOpKey.has(normalizeOperatorName(item.name));
+    const normItemName = normalizeOperatorName(item.name);
+    const isCurrentlyActive = activeModeByOpKey.has(item.id) || activeModeByOpKey.has(normItemName);
+    const banned = squadBannedSet.has(item.charId)
+      || Boolean(normItemName && squadBannedSet.has(normItemName))
+      || isOperatorBlockedByBans(item.charId, bannedCovSet, bannedOpSet, item.bonds);
+    const cov = resolveOperatorCovenantCoverage(
+      item,
+      activeCovenants,
+      bannedCovSet,
+      bannedOpSet,
+      covenantExcludedSet,
+      banned,
+    );
+    if (isCurrentlyActive) {
+      const next = removeOrMuteShopTarget(
+        { id: item.id, kind: 'operator', name: item.name },
+        {
+          matchKey,
+          isCompDerived: compTargetIdSet.has(item.id),
+          compId: activeCompId,
+          alsoExcludeFromCovenant: Boolean(cov.covenant),
+        },
+      );
+      setUserState(next);
+      return;
+    }
+    if (cov.covenant) {
+      setUserState(toggleShopTargetCovenantExclusion(item.id, { compId: activeCompId }));
+      return;
+    }
     const next = toggleShopTargetEntry(
       { id: item.id, kind: 'operator', name: item.name, tier: item.tier },
-      { matchKey, compDerivedIds: compTargetIdSet, isCurrentlyActive, compId: activeCompId },
+      { matchKey, compDerivedIds: compTargetIdSet, isCurrentlyActive: false, compId: activeCompId },
     );
     setUserState(next);
-  }, [activeModeByOpKey, matchKey, compTargetIdSet, activeCompId]);
+  }, [
+    activeModeByOpKey,
+    squadBannedSet,
+    bannedCovSet,
+    bannedOpSet,
+    activeCovenants,
+    covenantExcludedSet,
+    matchKey,
+    compTargetIdSet,
+    activeCompId,
+  ]);
 
   const handleToggleEquip = useCallback((item: CatalogEquipItem) => {
     const isCurrentlyActive = activeModeByEquipKey.has(item.id) || activeModeByEquipKey.has(item.name);
@@ -849,18 +945,35 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
   }, [matchKey, activeCompId]);
 
   const handleRemovePill = useCallback((entry: ResolvedShopTargetEntry) => {
+    let alsoExcludeFromCovenant = false;
+    if (entry.kind === 'operator' && activeCovenants.length > 0) {
+      const normName = normalizeOperatorName(entry.name);
+      const bonds = dynamicCovenantsByOp.get(entry.id)
+        ?? (normName ? dynamicCovenantsByOp.get(normName) : undefined)
+        ?? catalogOperators.find(op => op.id === entry.id || normalizeOperatorName(op.name) === normName)?.bonds
+        ?? [];
+      alsoExcludeFromCovenant = activeCovenants.some(c => !bannedCovSet.has(c) && bonds.includes(c));
+    }
     setUserState(removeOrMuteShopTarget(entry, {
       matchKey,
       isCompDerived: entry.source === 'comp' || compTargetIdSet.has(entry.id),
       compId: activeCompId,
+      alsoExcludeFromCovenant,
     }));
-  }, [matchKey, compTargetIdSet, activeCompId]);
+  }, [matchKey, compTargetIdSet, activeCompId, activeCovenants, dynamicCovenantsByOp, catalogOperators, bannedCovSet]);
+
+  const handleToggleCovenant = useCallback((covenantName: string) => {
+    setUserState(toggleShopTargetCovenant(covenantName, {
+      compId: activeCompId,
+      dynamicBondsByOpId: dynamicCovenantsByOp,
+    }));
+  }, [activeCompId, dynamicCovenantsByOp]);
 
   const handleSavePreset = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = presetName.trim();
     if (!trimmed) return;
-    const next = saveShopTargetPreset(trimmed, resolvedTargets, activeCovenants);
+    const next = saveShopTargetPreset(trimmed, resolvedTargets, activeCovenants, activeCovenantExcludedIds);
     setUserState(next);
     setPresetName('');
     setSavingPreset(false);
@@ -1193,7 +1306,15 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
               {/* Covenant transition chips */}
               <div className="st-cov-section">
                 <div className="st-cov-row">
-                  <span className="st-cov-label">过渡可抓盟约</span>
+                  <span className="st-cov-label">
+                    过渡可抓盟约
+                    {activeCovenants.length > 0 && (
+                      <em className="st-cov-coverage-meta" data-testid="shop-cov-coverage-meta">
+                        已勾 {covenantCoverageStats.covered} 人
+                        {covenantCoverageStats.excluded > 0 ? ` · 排除 ${covenantCoverageStats.excluded}` : ''}
+                      </em>
+                    )}
+                  </span>
                   <div className="st-cov-chips">
                     {CORE_COVENANTS.map(cov => {
                       const active = activeCovenants.includes(cov.name);
@@ -1207,13 +1328,15 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                           aria-pressed={active}
                           data-banned={banned ? '1' : '0'}
                           disabled={disabled}
-                          onClick={() => setUserState(toggleShopTargetCovenant(cov.name, { compId: activeCompId }))}
+                          onClick={() => handleToggleCovenant(cov.name)}
                           title={
                             disabled
                               ? '本局已禁选该盟约'
                               : banned
                                 ? `${cov.name}（本局已禁选，点击取消选中）`
-                                : `商店刷出「${cov.name}」干员时提示可抓`
+                                : active
+                                  ? `取消勾选「${cov.name}」（保留跟打与手动已选干员）`
+                                  : `勾选「${cov.name}」全部未受限干员（可在下方网格单点排除个别干员）`
                           }
                         >
                           {isFullMode && <CovenantEmblemSvg name={cov.name} size={13} />}
@@ -1231,11 +1354,11 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                         className="st-cov-chip is-sub"
                         aria-pressed={true}
                         data-banned={banned ? '1' : '0'}
-                        onClick={() => setUserState(toggleShopTargetCovenant(cov.name, { compId: activeCompId }))}
+                        onClick={() => handleToggleCovenant(cov.name)}
                         title={
                           banned
                             ? `${cov.name}（本局已禁选，点击取消选中）`
-                            : `商店刷出「${cov.name}」干员时提示可抓`
+                            : `取消勾选「${cov.name}」（保留跟打与手动已选干员）`
                         }
                       >
                         {isFullMode && <CovenantEmblemSvg name={cov.name} size={13} />}
@@ -1278,13 +1401,15 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                           aria-pressed={active}
                           data-banned={banned ? '1' : '0'}
                           disabled={disabled}
-                          onClick={() => setUserState(toggleShopTargetCovenant(cov.name, { compId: activeCompId }))}
+                          onClick={() => handleToggleCovenant(cov.name)}
                           title={
                             disabled
                               ? '本局已禁选该盟约'
                               : banned
                                 ? `${cov.name}（本局已禁选，点击取消选中）`
-                                : `商店刷出「${cov.name}」干员时提示可抓`
+                                : active
+                                  ? `取消勾选「${cov.name}」（保留跟打与手动已选干员）`
+                                  : `勾选「${cov.name}」全部未受限干员（可在下方网格单点排除个别干员）`
                           }
                         >
                           {isFullMode && <CovenantEmblemSvg name={cov.name} size={13} />}
@@ -1371,11 +1496,21 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
                         const banned = squadBannedSet.has(item.charId)
                           || Boolean(normItemName && squadBannedSet.has(normItemName))
                           || isOperatorBlockedByBans(item.charId, bannedCovSet, bannedOpSet, item.bonds);
+                        const cov = resolveOperatorCovenantCoverage(
+                          item,
+                          activeCovenants,
+                          bannedCovSet,
+                          bannedOpSet,
+                          covenantExcludedSet,
+                          banned,
+                        );
                         return (
                           <CatalogOperatorCard
                             key={item.id}
                             item={item}
                             selectedMode={selectedMode}
+                            covenantMatch={cov.active ? cov.covenant : null}
+                            covenantExcluded={cov.excluded}
                             banned={banned}
                             onSelect={handleToggleOperator}
                           />

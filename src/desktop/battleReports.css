@@ -3702,6 +3702,11 @@ html.prts-hud-safe-gpu #root {
   background: rgba(126, 34, 206, 0.22);
 }
 
+.d-hud-v2-tg-card.is-sel.is-covenant {
+  border-color: #f472b6;
+  background: rgba(236, 72, 153, 0.18);
+}
+
 .d-hud-v2-tg-card.is-banned {
   opacity: 0.42;
 }
@@ -3752,6 +3757,12 @@ html.prts-hud-safe-gpu #root {
   background: #581c87;
   color: #f3e8ff;
   border-color: #c084fc;
+}
+
+.d-hud-v2-tg-check.is-covenant {
+  background: #9d174d;
+  color: #fce7f3;
+  border-color: #f472b6;
 }
 
 .d-hud-v2-tg-ban {

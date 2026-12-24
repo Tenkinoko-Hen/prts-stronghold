@@ -1,0 +1,10 @@
+{
+  // 动画版官网部署示例：复制为仓库根目录的 wrangler.anime.jsonc，换成自己的名称和域名。
+  // 先 npm run build:anime，再 npx wrangler deploy -c wrangler.anime.jsonc
+  "name": "your-anime-site",
+  "main": "./scripts/anime/worker.js",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./dist-anime", "binding": "ASSETS", "not_found_handling": "none" },
+  "routes": [{ "pattern": "anime.example.com", "custom_domain": true }],
+  "workers_dev": false
+}

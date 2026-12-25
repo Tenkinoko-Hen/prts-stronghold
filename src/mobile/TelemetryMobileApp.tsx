@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Crosshair,
   Download,
+  Gift,
   Layers,
   ListTree,
   Megaphone,
@@ -25,6 +26,7 @@ import { FeedbackTicketModal } from '../components/FeedbackTicketModal';
 import { consumeHomeAction } from './homeAction';
 import { ImageLightboxModal } from '../components/ImageLightboxModal';
 import { PlazaAuthModal } from '../components/PlazaAuthModal';
+import { useActivityCenter } from '../shared/activityApi';
 import { useAnnouncementCenter } from '../shared/announcementApi';
 import {
   fetchFeedbackTickets,
@@ -83,6 +85,7 @@ import { isOverlayRuntime } from './RoundSync';
 
 const MatchReport = lazy(() => import('./MatchReport'));
 const MobileDeckPool = lazy(() => import('./MobileDeckPool'));
+const ActivityCenterModal = lazy(() => import('../components/ActivityCenterModal'));
 const AnnouncementCenterModal = lazy(() => import('../components/AnnouncementCenterModal'));
 
 type LiteMobileTab = 'live' | 'waves' | 'deck' | 'report';
@@ -198,6 +201,7 @@ export default function TelemetryMobileApp() {
   useEffect(() => { getLiteOverlayBridge()?.setHudFontScale?.(fontScale); }, [fontScale]);
   const [plazaSession, setPlazaSession] = useState<PlazaSession | null>(() => loadStoredPlazaSession());
   const announcements = useAnnouncementCenter('android', plazaSession, setPlazaSession, !overlay);
+  const activityCenter = useActivityCenter(plazaSession, setPlazaSession, !overlay);
   const [sysMenuOpen, setSysMenuOpen] = useState(false);
   const [lanModal, setLanModal] = useState(false);
   const [authModalState, setAuthModalState] = useState<{ open: boolean; hint?: string }>({ open: false });
@@ -208,6 +212,7 @@ export default function TelemetryMobileApp() {
   const [hotUpdateOpenSignal, setHotUpdateOpenSignal] = useState(0);
   useEffect(() => {
     switch (consumeHomeAction()) {
+      case 'activity': activityCenter.openActivity(); break;
       case 'feedback': setTicketModalOpen(true); break;
       case 'account': setAuthModalState({ open: true }); break;
       case 'lan': setLanModal(true); break;
@@ -330,7 +335,6 @@ export default function TelemetryMobileApp() {
       bannedOperators: capture?.bannedOperators,
       enabled: liteHudPrefs.shopHighlight,
       userState: shopTargetState,
-      wishlist,
       prefs: shopTargetPrefs,
       productMode: 'telemetry',
     }));
@@ -342,7 +346,6 @@ export default function TelemetryMobileApp() {
     capture?.bannedOperators,
     liteHudPrefs.shopHighlight,
     shopTargetState,
-    wishlist,
     shopTargetPrefs,
   ]);
   const lastLiteShopTargetsRef = useRef<string>('');
@@ -426,6 +429,9 @@ export default function TelemetryMobileApp() {
           )}
           {!overlay && <button type="button" className="mlite-top-btn" {...announcements.button}>
             <Megaphone size={14} />{announcements.badge}
+          </button>}
+          {!overlay && <button type="button" className="mlite-top-btn d-ticket-top-btn" {...activityCenter.button}>
+            <Gift size={12} /><span>活动</span>{activityCenter.dots}
           </button>}
           <button
             type="button"
@@ -863,6 +869,10 @@ export default function TelemetryMobileApp() {
                   setSysMenuOpen(false);
                   if (!overlay) setShopTargetSheet('calibration');
                 }} />
+                {!overlay && <button type="button" className="m-sysmenu-item" onClick={() => { setSysMenuOpen(false); activityCenter.openActivity(); }}>
+                  <Gift size={14} /><span className="m-sysmenu-item-text">活动中心</span>
+                  {activityCenter.hasBadge && <span className="m-sysmenu-badge is-alert">有新动态</span>}
+                </button>}
                 <button type="button" className="m-sysmenu-item" onClick={() => { setSysMenuOpen(false); setTicketModalOpen(true); }}>
                   <MessageSquarePlus size={14} />
                   <span className="m-sysmenu-item-text">工单与意见反馈</span>
@@ -933,7 +943,10 @@ export default function TelemetryMobileApp() {
         />
       )}
       {announcements.open && <Suspense fallback={null}>
-        <AnnouncementCenterModal center={announcements} />
+        <AnnouncementCenterModal center={announcements} onOpenActivity={activityCenter.openActivity} />
+      </Suspense>}
+      {activityCenter.open && <Suspense fallback={null}>
+        <ActivityCenterModal center={activityCenter} onRequireAuth={hint => setAuthModalState({ open: true, hint })} />
       </Suspense>}
       <PlazaAuthModal
         open={authModalState.open}

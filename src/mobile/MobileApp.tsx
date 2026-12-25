@@ -13,6 +13,7 @@ import {
   CircleHelp,
   Crosshair,
   Download,
+  Gift,
   Import,
   Megaphone,
   MessageSquarePlus,
@@ -104,7 +105,9 @@ const MobileGuide = lazy(() =>
 );
 const MatchReport = lazy(() => import('./MatchReport'));
 const MobileDeckPool = lazy(() => import('./MobileDeckPool'));
+const ActivityCenterModal = lazy(() => import('../components/ActivityCenterModal'));
 const AnnouncementCenterModal = lazy(() => import('../components/AnnouncementCenterModal'));
+import { useActivityCenter } from '../shared/activityApi';
 import { useAnnouncementCenter } from '../shared/announcementApi';
 import { FeedbackTicketModal } from '../components/FeedbackTicketModal';
 import { consumeHomeAction } from './homeAction';
@@ -456,6 +459,7 @@ export default function MobileApp(props: MobileAppProps) {
   const [lanModal, setLanModal] = useState(false);
   useEffect(() => {
     switch (consumeHomeAction()) {
+      case 'activity': activityCenter.openActivity(); break;
       case 'feedback': setTicketModalOpen(true); break;
       case 'account': setAuthModalState({ open: true }); break;
       case 'lan': setLanModal(true); break;
@@ -543,6 +547,7 @@ export default function MobileApp(props: MobileAppProps) {
     void refreshPlaza(true, next?.token ?? null);
   }, [refreshPlaza]);
   const announcements = useAnnouncementCenter('android', plazaSession, handlePlazaSessionChange, !overlay);
+  const activityCenter = useActivityCenter(plazaSession, handlePlazaSessionChange, !overlay);
 
   useEffect(() => {
     let alive = true;
@@ -943,7 +948,6 @@ export default function MobileApp(props: MobileAppProps) {
       bannedOperators: session.bans.bannedOperators,
       enabled: hudPrefs.shopHighlight,
       userState: shopTargetState,
-      wishlist,
       prefs: shopTargetPrefs,
       productMode: 'full',
     }));
@@ -956,7 +960,6 @@ export default function MobileApp(props: MobileAppProps) {
     session.bans.bannedOperators,
     hudPrefs.shopHighlight,
     shopTargetState,
-    wishlist,
     shopTargetPrefs,
   ]);
   const lastSentShopTargetsRef = useRef<string>('');
@@ -1675,6 +1678,9 @@ export default function MobileApp(props: MobileAppProps) {
       </button>
       <button type="button" className="m-icon-button" {...announcements.button}>
         <Megaphone size={16} />{announcements.badge}
+      </button>
+      <button type="button" className="m-workbar-ticket-btn" {...activityCenter.button}>
+        <Gift size={14} /><span>活动</span>{activityCenter.dots}
       </button>
       <button
         type="button"
@@ -2427,6 +2433,10 @@ export default function MobileApp(props: MobileAppProps) {
                 setSysMenuOpen(false);
                 if (!overlay) setShopTargetSheet('calibration');
               }} />
+              {!overlay && <button type="button" className="m-sysmenu-item" onClick={() => { setSysMenuOpen(false); activityCenter.openActivity(); }}>
+                <Gift size={14} /><span className="m-sysmenu-item-text">活动中心</span>
+                {activityCenter.hasBadge && <span className="m-sysmenu-badge is-alert">有新动态</span>}
+              </button>}
               <button type="button" className="m-sysmenu-item" onClick={() => { setSysMenuOpen(false); setTicketModalOpen(true); }}>
                 <MessageSquarePlus size={14} />
                 <span className="m-sysmenu-item-text">工单与意见反馈</span>
@@ -2528,7 +2538,10 @@ export default function MobileApp(props: MobileAppProps) {
     )}
     {image && <section className="m-image-modal" role="dialog" aria-modal="true" aria-label={image.title}><header><button className="m-icon-button" aria-label="关闭原图" onClick={() => setImage(null)}><X /></button><strong>{image.title}</strong><button className="m-secondary" onClick={() => setZoom(zoom >= 250 ? 100 : zoom + 50)}>{zoom}%</button></header><div className="m-image-scroll"><img src={image.url} alt={image.title} style={{ width: `${zoom}%`, maxWidth: 'none' }} /></div><p>拖动查看长图 · 点击比例放大 · 支持双指缩放</p></section>}
     {announcements.open && <Suspense fallback={null}>
-      <AnnouncementCenterModal center={announcements} />
+      <AnnouncementCenterModal center={announcements} onOpenActivity={activityCenter.openActivity} />
+    </Suspense>}
+    {activityCenter.open && <Suspense fallback={null}>
+      <ActivityCenterModal center={activityCenter} onRequireAuth={handleRequireAuth} />
     </Suspense>}
     <PlazaAuthModal
       open={authModalState.open}

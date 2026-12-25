@@ -5,6 +5,7 @@ import { buildOperatorSearchIndex, matchesOperatorQuery } from '../data/operator
 import { readBattleReport, REPORT_SEATS } from '../desktop/battleReportData';
 import type { DeckPoolEquip, DeckPoolOperator, DeckPoolSnapshot } from '../desktop/combatTelemetry';
 import { computeEquipOdds, computeOperatorOdds, computeWishlistSummary } from '../desktop/deckPoolMath';
+import type { PersistedWishlist } from '../desktop/deckWishlistStorage';
 import { EquipIcon } from '../desktop/EquipIcon';
 import { onDeckPoolToggleWish, syncWishlistWithShopTargets, type ShopTargetUserState } from '../desktop/shopTargetStore';
 import type { MobileCaptureState } from './MobileCapturePanel';
@@ -13,7 +14,8 @@ import './mobileDeckPool.css';
 
 type Card = DeckPoolOperator | DeckPoolEquip;
 type Tab = '心仪' | '干员' | '装备';
-type DeckProps = Pick<BuildAndroidShopTargetsInput, 'comp' | 'round' | 'liveShopLevel' | 'bannedCovenants' | 'bannedOperators' | 'wishlist'> & {
+type DeckProps = Pick<BuildAndroidShopTargetsInput, 'comp' | 'round' | 'liveShopLevel' | 'bannedCovenants' | 'bannedOperators'> & {
+  wishlist?: PersistedWishlist;
   active: boolean;
   capture: MobileCaptureState | null;
   userState: ShopTargetUserState;
@@ -69,8 +71,8 @@ function DeckContents({ pool, matchKey, ...props }: DeckProps & { pool: DeckPool
   const self = capture.selfSeat || (pool.isSingle ? 1 : null);
   const level = manualLevel ?? liveShopLevel ?? 1;
   const { derived, targets } = useMemo(() => resolveMobileTargets({
-    comp, round, liveShopLevel, bannedCovenants, bannedOperators, wishlist,
-  }, userState), [comp, round, liveShopLevel, bannedCovenants, bannedOperators, wishlist, userState]);
+    comp, round, liveShopLevel, bannedCovenants, bannedOperators,
+  }, userState, wishlist), [comp, round, liveShopLevel, bannedCovenants, bannedOperators, wishlist, userState]);
   const wishes = useMemo(() => new Set(targets.map(t => t.id)), [targets]);
   const summary = useMemo(() => computeWishlistSummary(pool, level, wishes, wishes, self), [pool, level, wishes, self]);
   const rows = useMemo(() => {

@@ -667,7 +667,7 @@ test('首页深链仅消费一次，保留移动端及原生更新标记，不�
   const globals = globalThis as Record<string, unknown>;
   const previous = globals.window;
   try {
-    for (const action of ['guide', 'report', 'feedback', 'account', 'lan', 'update']) {
+    for (const action of ['guide', 'report', 'feedback', 'account', 'lan', 'update', 'activity']) {
       const base = 'https://app.prts.local/index.html?mobile=1&nativeUpdates=1';
       const location = { href: `${base}&open=${action}` };
       globals.window = { location, history: {

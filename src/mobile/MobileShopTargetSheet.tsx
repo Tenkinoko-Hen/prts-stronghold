@@ -139,7 +139,6 @@ export interface BuildAndroidShopTargetsInput {
   bannedOperators?: readonly string[];
   enabled: boolean;
   userState?: ShopTargetUserState | null;
-  wishlist?: PersistedWishlist;
   prefs?: Pick<ShopOverlayPrefs, 'autoTriple' | 'autoTrackBoardNonGold' | 'stopOnGold'> | null;
   productMode?: 'full' | 'telemetry';
 }
@@ -161,8 +160,9 @@ export function useMobileShopTargets(capture: MobileCaptureState | null) {
 }
 
 export function resolveMobileTargets(
-  { comp, round, liveShopLevel, bannedCovenants, bannedOperators, wishlist }: Omit<BuildAndroidShopTargetsInput, 'enabled'>,
+  { comp, round, liveShopLevel, bannedCovenants, bannedOperators }: Omit<BuildAndroidShopTargetsInput, 'enabled'>,
   userState: ShopTargetUserState,
+  wishlist?: PersistedWishlist,
 ) {
   const derived = comp ? deriveCompShopTargets({
     comp, hasExplicitComp: true, round, liveShopLevel, bannedCovenants, bannedOperators, productMode: 'full',
@@ -184,6 +184,7 @@ export function buildAndroidShopTargetsPayload(input: BuildAndroidShopTargetsInp
   // Defer covenant bans until it has the actual bonds of the card on sale.
   const filterCovenants = input.matchSerial === undefined ? input.bannedCovenants : undefined;
 
+  // 现有底壳会持久化整份名单，matchSerial 仅约束禁选。当局心仪不下发为常驻描框目标。
   const { targets: resolved } = resolveMobileTargets({
     ...input, comp: activeComp, bannedCovenants: filterCovenants,
   }, userState);
@@ -474,8 +475,9 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
   );
 
   const { derived: compTargets, targets: resolvedTargets } = useMemo(() => resolveMobileTargets({
-    comp: activeComp, round, liveShopLevel, bannedCovenants, bannedOperators, wishlist,
-  }, userState), [activeComp, round, liveShopLevel, bannedCovenants, bannedOperators, wishlist, userState]);
+    comp: activeComp, round, liveShopLevel, bannedCovenants, bannedOperators,
+  }, userState), [activeComp, round, liveShopLevel, bannedCovenants, bannedOperators, userState]);
+  const matchWishes = activeComp ? undefined : wishlist;
 
   const compDerivedIds = useMemo(() => new Set(compTargets.map(t => t.id)), [compTargets]);
 
@@ -960,6 +962,8 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
                         {isCovSelected && cov.covenant && (
                           <span className="m-shop-sel-badge is-covenant">凑·{cov.covenant}</span>
                         )}
+                        {!selected && !isCovSelected && !banned && matchWishes?.chars.includes(op.id) &&
+                          <span className="m-shop-sel-badge">心仪</span>}
                         {!selected && banned && <span className="m-shop-ban-badge">受限</span>}
                       </div>
                       <span className="m-shop-op-name">{op.name}</span>
@@ -990,6 +994,7 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
                         <small>{eq.tier}本{eq.giveBond ? ` · ${eq.giveBond}` : ''}</small>
                       </div>
                       {selected && <span className="m-shop-eq-mark">已选</span>}
+                      {!selected && matchWishes?.traps.includes(eq.id) && <span className="m-shop-eq-mark">心仪</span>}
                     </button>
                   );
                 })}

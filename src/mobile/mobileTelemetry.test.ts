@@ -457,9 +457,9 @@ test('手机牌库仅消费本局活跃快照：旧壳回填去重、淘汰回�
   assert.equal(direct?.operators[0].remaining, 7);
 });
 
-test('Full 自由选牌与 Lite 的牌库星标联动原生目标，不写永久库、换局或跟阵不串', async () => {
+test('Full 自由选牌与 Lite 的当局星标不进入旧壳常驻名单，保留手动描框与跟阵目标', async () => {
   const { toggleMobileDeckWish } = await import('./MobileDeckPool');
-  const { buildAndroidShopTargetsPayload, mobileDeckMatchKey } = await import('./MobileShopTargetSheet');
+  const { buildAndroidShopTargetsPayload, mobileDeckMatchKey, resolveMobileTargets } = await import('./MobileShopTargetSheet');
   const { readPersistedWishlist } = await import('../desktop/deckWishlistStorage');
   const { readShopTargetUserState } = await import('../desktop/shopTargetStore');
   const old = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
@@ -481,12 +481,20 @@ test('Full 自由选牌与 Lite 的牌库星标联动原生目标，不写永久
         bannedCovenants: cap.bannedCovenants, bannedOperators: cap.bannedOperators, enabled: true,
         userState, prefs: { autoTriple: true, autoTrackBoardNonGold: true, stopOnGold: true }, productMode };
       const wishlist = readPersistedWishlist(key, true);
-      assert.deepEqual(buildAndroidShopTargetsPayload({ ...input, wishlist }).transitionNames, ['星极']);
+      assert.deepEqual(resolveMobileTargets(input, userState, wishlist).targets.map(t => t.name), ['星极']);
+      // 抽屉收起后新对局不一定有下一次桥调用，旧壳只会继续使用这份名单。
+      const saved = buildAndroidShopTargetsPayload(input);
+      assert.deepEqual([...saved.coreNames, ...saved.transitionNames, ...saved.holdNames, ...saved.equipNames], []);
       const next = mobileDeckMatchKey({ ...cap, matchKey: 'mobile:second', matchSerial: 2 })!;
-      assert.deepEqual(buildAndroidShopTargetsPayload({ ...input, matchSerial: 2, wishlist: readPersistedWishlist(next) }).transitionNames, []);
+      assert.deepEqual(resolveMobileTargets(input, userState, readPersistedWishlist(next)).targets, []);
+      const manual = { ...userState, customEntries: [
+        { id: op.charId, kind: 'operator' as const, name: op.name, tier: op.tier, mode: 'track' as const },
+      ] };
+      assert.deepEqual(buildAndroidShopTargetsPayload({ ...input, userState: manual }).transitionNames, ['星极']);
       if (productMode === 'full') {
         const comp = META_COMPS[0];
-        assert.deepEqual(buildAndroidShopTargetsPayload({ ...input, comp, wishlist }), buildAndroidShopTargetsPayload({ ...input, comp }));
+        assert.deepEqual(resolveMobileTargets({ ...input, comp }, userState, wishlist).targets,
+          resolveMobileTargets({ ...input, comp }, userState).targets);
       }
     }
     toggleMobileDeckWish(op, false, key);

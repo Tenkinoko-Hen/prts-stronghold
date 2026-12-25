@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Crosshair,
   Download,
+  Layers,
   ListTree,
   Megaphone,
   MessageSquarePlus,
@@ -65,11 +66,6 @@ import './mobileClosureTheme.css';
 import './mobileTerminalThemes.css';
 import '../desktop/careerArchive.css';
 import { MobileHotUpdateControl, type MobileHotUpdateSummary } from './MobileHotUpdateControl';
-import {
-  readLocalShopOverlayPrefs,
-  readShopTargetUserState,
-  subscribeShopTargets,
-} from '../desktop/shopTargetStore';
 import type { AndroidHudBridge } from './androidHudPrefs';
 import { useAndroidHudPrefs } from './useAndroidHudPrefs';
 import { CollapsedFrameControls } from './CollapsedFrameControls';
@@ -81,13 +77,15 @@ import {
   MobileFrameControls,
   MobileShopControls,
   MobileShopTargetSheet,
+  useMobileShopTargets,
 } from './MobileShopTargetSheet';
 import { isOverlayRuntime } from './RoundSync';
 
 const MatchReport = lazy(() => import('./MatchReport'));
+const MobileDeckPool = lazy(() => import('./MobileDeckPool'));
 const AnnouncementCenterModal = lazy(() => import('../components/AnnouncementCenterModal'));
 
-type LiteMobileTab = 'live' | 'waves' | 'report';
+type LiteMobileTab = 'live' | 'waves' | 'deck' | 'report';
 export const MOBILE_LITE_UI_STATE_KEY = 'prts:mobile-lite-ui-state:v1';
 
 interface MobileLiteUiSnapshot {
@@ -106,11 +104,11 @@ function readMobileLiteUiState(): MobileLiteUiSnapshot | null {
       if (!raw) return null;
       const obj = JSON.parse(raw) as Record<string, unknown>;
       if (!obj || typeof obj !== 'object') return null;
-      const validTabs = new Set<LiteMobileTab>(['live', 'waves', 'report']);
+      const validTabs = new Set<LiteMobileTab>(['live', 'waves', 'deck', 'report']);
       const rawScroll = obj.scrollByTab && typeof obj.scrollByTab === 'object' ? (obj.scrollByTab as Record<string, unknown>) : null;
       const scrollByTab: Partial<Record<LiteMobileTab, number>> = {};
       if (rawScroll) {
-        for (const t of ['live', 'waves', 'report'] as const) {
+        for (const t of validTabs) {
           const v = rawScroll[t];
           if (typeof v === 'number' && Number.isFinite(v) && v >= 0) scrollByTab[t] = Math.trunc(v);
         }
@@ -193,12 +191,7 @@ export default function TelemetryMobileApp() {
   const [shopTargetSheet, setShopTargetSheet] = useState<'targets' | 'calibration' | null>(null);
   const { hudPrefs: liteHudPrefs, setHudPrefs: setLiteHudPrefs, calibrationProps, collapsedFrameProps, frameControls } =
     useAndroidHudPrefs(getLiteOverlayBridge(), themeId, overlay, !!shopTargetSheet);
-  const [shopTargetState, setShopTargetState] = useState(() => readShopTargetUserState());
-  const [shopTargetPrefs, setShopTargetPrefs] = useState(() => readLocalShopOverlayPrefs());
-  useEffect(() => subscribeShopTargets(() => {
-    setShopTargetState(readShopTargetUserState());
-    setShopTargetPrefs(readLocalShopOverlayPrefs());
-  }), []);
+  const { matchKey, wishlist, shopTargetState, shopTargetPrefs } = useMobileShopTargets(capture);
   const lanHost = useMobileLanHost();
   const [fontScale, setFontScale] = useState<FontScaleId>(() => readFontScale());
   useEffect(() => subscribeFontScale(setFontScale), []);
@@ -337,6 +330,7 @@ export default function TelemetryMobileApp() {
       bannedOperators: capture?.bannedOperators,
       enabled: liteHudPrefs.shopHighlight,
       userState: shopTargetState,
+      wishlist,
       prefs: shopTargetPrefs,
       productMode: 'telemetry',
     }));
@@ -348,6 +342,7 @@ export default function TelemetryMobileApp() {
     capture?.bannedOperators,
     liteHudPrefs.shopHighlight,
     shopTargetState,
+    wishlist,
     shopTargetPrefs,
   ]);
   const lastLiteShopTargetsRef = useRef<string>('');
@@ -456,7 +451,7 @@ export default function TelemetryMobileApp() {
         </div>
       </header>
       {overlay && <MobileFrameControls {...frameControls} />}
-      {/* Main Content Area (方案 1：精简三页签 实况 / 出怪 / 战报，Keep-Alive 切页保活与独立滚动) */}
+      {/* 切页保活，独立滚动 */}
       {(visitedTabs.has('live') || tab === 'live') && (
         <main
           className="mlite-tab-panel"
@@ -617,6 +612,13 @@ export default function TelemetryMobileApp() {
         </section>
       )}
 
+      {visitedTabs.has('deck') && <section className="m-deck-panel" hidden={tab !== 'deck'} aria-label="牌库">
+        <Suspense fallback={<div className="m-deck-empty">正在载入牌库…</div>}>
+          <MobileDeckPool active={tab === 'deck'} capture={capture} round={curRound} liveShopLevel={liteSelfShopLevel}
+            userState={shopTargetState} wishlist={wishlist} bannedCovenants={capture?.bannedCovenants} bannedOperators={capture?.bannedOperators} />
+        </Suspense>
+      </section>}
+
       {(visitedTabs.has('report') || tab === 'report') && (
         <section
           className="mlite-tab-panel"
@@ -684,7 +686,6 @@ export default function TelemetryMobileApp() {
         </section>
       )}
 
-      {/* Fixed Bottom 3-Tab Navigation (方案 1：实况 / 出怪 / 战报) */}
       <nav className="mlite-bottom-nav" role="tablist" aria-label="战报仪底栏导航">
         <button
           type="button"
@@ -703,6 +704,15 @@ export default function TelemetryMobileApp() {
           onClick={() => switchTab('waves')}
         >
           <ListTree size={13} />出怪
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'deck'}
+          className={tab === 'deck' ? 'is-active' : ''}
+          onClick={() => switchTab('deck')}
+        >
+          <Layers size={13} />牌库
         </button>
         <button
           type="button"
@@ -947,6 +957,8 @@ export default function TelemetryMobileApp() {
         onClose={() => setShopTargetSheet(null)}
         productMode="telemetry"
         overlay={overlay}
+        matchKey={matchKey}
+        wishlist={wishlist}
         enabled={liteHudPrefs.shopHighlight}
         onToggleEnabled={frameControls.setShopHighlight}
         round={curRound}

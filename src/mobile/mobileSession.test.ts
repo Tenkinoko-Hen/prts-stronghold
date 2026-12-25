@@ -762,7 +762,7 @@ test('移动端支持全量 142 名干员禁选、持久化恢复、抓包同步
   assert.deepEqual(mobileReducer(capNewMatch, { type: 'clearBans' }).bans.bannedOperators, []);
 });
 
-test('HUD 2.0 悬浮抽屉按 ?overlay=1 严格隔离、3.1.2 能力位门控与五页签渲染', async () => {
+test('HUD 2.0 悬浮抽屉按 ?overlay=1 严格隔离、3.1.2 能力位门控与六页签渲染', async () => {
   const { default: MobileApp, parseHudPrefsJson } = await import('./MobileApp');
   const { default: TelemetryMobileApp } = await import('./TelemetryMobileApp');
   const { MobileGuide } = await import('./MobileGuide');
@@ -837,7 +837,7 @@ test('HUD 2.0 悬浮抽屉按 ?overlay=1 严格隔离、3.1.2 能力位门控与
     enterStrip: () => {},
   };
 
-  // 2. ?mobile=1&overlay=1 + 3.1.2 bridge -> 展示战术换阵顶栏、5 页签与精简 3.1.2 原生按钮（零开发术语）
+  // 2. ?mobile=1&overlay=1 + 3.1.2 bridge -> 展示战术换阵顶栏、6 页签与精简 3.1.2 原生按钮
   const v2Html = withEnv('?mobile=1&overlay=1', fullV2Bridge, null, () => renderToStaticMarkup(createElement(MobileApp)));
   assert.match(v2Html, /is-overlay-hud-v2/);
   assert.match(v2Html, /⇄ 换阵/);
@@ -845,8 +845,7 @@ test('HUD 2.0 悬浮抽屉按 ?overlay=1 严格隔离、3.1.2 能力位门控与
   assert.match(v2Html, /本回合跟打/);
   assert.match(v2Html, /完整阵容/);
   assert.match(v2Html, /出装/);
-  assert.match(v2Html, /站位·全程/);
-  assert.match(v2Html, /漏兜·DPS/);
+  assert.match(v2Html, /站位·全程.*>牌库<.*漏兜·DPS/);
   assert.match(v2Html, />宽窗</);
   assert.match(v2Html, /m-ov-reset" disabled="">重置/);
   assert.match(v2Html, /aria-label="队友标记" aria-pressed="true"/);

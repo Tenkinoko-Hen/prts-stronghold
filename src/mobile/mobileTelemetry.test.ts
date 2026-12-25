@@ -405,6 +405,7 @@ test('TelemetryMobileApp renders leak monster icons, wave icons, boss icon and 9
   const cap = buildTestCaptureState();
   const html = withMockBrowser(cap, null, () => renderToStaticMarkup(createElement(TelemetryMobileApp)));
 
+  assert.match(html, /mlite-bottom-nav.*>出怪<.*>牌库<.*>战报</);
   assert.match(html, /mlite-leak-panel/);
   assert.match(html, /累计高漏怪种（共 3 只）/);
   assert.match(html, /mlite-enemy-chip is-leak/);
@@ -419,6 +420,81 @@ test('TelemetryMobileApp renders leak monster icons, wave icons, boss icon and 9
   assert.match(html, /class="mlite-bond-chip is-active is-high"[^>]*>精准245/);
   assert.match(html, /class="mlite-bond-chip is-active is-high"[^>]*>乌萨斯100/);
   assert.match(html, /class="mlite-bond-more"[^>]*title="[^"]*迅捷 4[^"]*灵巧 2"[^>]*>\+2/);
+});
+
+test('手机牌库仅消费本局活跃快照：旧壳回填去重、淘汰回流、容量待核与直接牌池优先', async () => {
+  const { default: MobileDeckPool, readMobileDeckPool } = await import('./MobileDeckPool');
+  const { createEmptyShopTargetUserState } = await import('../desktop/shopTargetStore');
+  const cap = buildTestCaptureState();
+  const slot = { chess_id: 'chess_char_2_18_a', char_id: 'char_274_astesi', name: '星极', bonds: ['arcaneShip'], is_banned: false };
+  const field = [{ ...slot, inst_id: 1, identifier: 230, tier: 2, is_golden: false }];
+  const lineup = { squad: [slot], deployed: field, field, bench: [], equips: [], shop_level: 5 };
+  cap.matchKey = 'mobile:deck-test';
+  cap.mode_id = 'mode_multi_hard';
+  cap.inActiveMatch = true;
+  cap.sessionFresh = true;
+  cap.lineups = { 1: lineup, 2: lineup };
+  cap.seats![1] = { ...cap.seats![1], eliminated: true, elimRound: 7 };
+  const poll = withMockBrowser(cap, null, () => readMobileCapturePoll(window.PRTSCapture!).state);
+  const pool = readMobileDeckPool(poll)!;
+  assert.deepEqual(pool.operators[0].takenBy, { 1: 1 });
+  assert.equal(pool.operators[0].remaining, pool.operators[0].totalCopies - 1);
+  const props = {
+    active: true, round: cap.round, userState: createEmptyShopTargetUserState(), liveShopLevel: 5,
+    wishlist: { chars: [slot.char_id], traps: [] }, comp: null, bannedCovenants: cap.bannedCovenants,
+  };
+  const render = (capture: MobileCaptureState) => renderToStaticMarkup(createElement(MobileDeckPool, { ...props, capture }));
+  assert.match(render(cap), /星极持有详情.*心仪星极/);
+  const unknown = render({ ...cap, mode_id: '' });
+  assert.match(unknown, /容量待核/);
+  assert.doesNotMatch(unknown, /\d+%<\/(?:span|b|button)>/);
+  for (const unavailable of [{ sessionFresh: false }, { phase: 'end' }, { running: false }, { lineups: {} }]) {
+    assert.match(render({ ...cap, ...unavailable }), /等待本局牌库同步/);
+  }
+  const direct = readMobileDeckPool({ ...cap, deck_pool: { operators: [
+    { char_id: slot.char_id, name: slot.name, tier: 2, total_copies: 19, remaining: 7 },
+  ] } });
+  assert.equal(direct?.operators[0].remaining, 7);
+});
+
+test('Full 自由选牌与 Lite 的牌库星标联动原生目标，不写永久库、换局或跟阵不串', async () => {
+  const { toggleMobileDeckWish } = await import('./MobileDeckPool');
+  const { buildAndroidShopTargetsPayload, mobileDeckMatchKey } = await import('./MobileShopTargetSheet');
+  const { readPersistedWishlist } = await import('../desktop/deckWishlistStorage');
+  const { readShopTargetUserState } = await import('../desktop/shopTargetStore');
+  const old = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const store = new Map<string, string>();
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => store.set(key, value),
+  } });
+  try {
+    const cap = { ...buildTestCaptureState(), matchKey: 'mobile:first' };
+    const key = mobileDeckMatchKey(cap)!;
+    const op = { charId: 'char_274_astesi', name: '星极', tier: 2, covenants: [], totalCopies: 18,
+      remaining: 17, takenBy: { 1: 1 }, takenTotal: 1, inShopSeats: [] };
+    toggleMobileDeckWish(op, true, key);
+    const userState = readShopTargetUserState();
+    assert.deepEqual(userState.customEntries, []);
+    for (const productMode of ['full', 'telemetry'] as const) {
+      const input = { matchSerial: cap.matchSerial, comp: null, round: cap.round, liveShopLevel: 5,
+        bannedCovenants: cap.bannedCovenants, bannedOperators: cap.bannedOperators, enabled: true,
+        userState, prefs: { autoTriple: true, autoTrackBoardNonGold: true, stopOnGold: true }, productMode };
+      const wishlist = readPersistedWishlist(key, true);
+      assert.deepEqual(buildAndroidShopTargetsPayload({ ...input, wishlist }).transitionNames, ['星极']);
+      const next = mobileDeckMatchKey({ ...cap, matchKey: 'mobile:second', matchSerial: 2 })!;
+      assert.deepEqual(buildAndroidShopTargetsPayload({ ...input, matchSerial: 2, wishlist: readPersistedWishlist(next) }).transitionNames, []);
+      if (productMode === 'full') {
+        const comp = META_COMPS[0];
+        assert.deepEqual(buildAndroidShopTargetsPayload({ ...input, comp, wishlist }), buildAndroidShopTargetsPayload({ ...input, comp }));
+      }
+    }
+    toggleMobileDeckWish(op, false, key);
+    assert.deepEqual(readPersistedWishlist(key, true).chars, []);
+  } finally {
+    if (old === undefined) Reflect.deleteProperty(globalThis, 'localStorage');
+    else Object.defineProperty(globalThis, 'localStorage', old);
+  }
 });
 
 test('MobileApp report tab renders Full-brand leak icons, all wave icons, Boss icon and 999-stack +N covenants', () => {

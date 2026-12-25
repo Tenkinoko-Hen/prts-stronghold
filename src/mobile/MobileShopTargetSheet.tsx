@@ -25,6 +25,9 @@ import { toggledLeftMode } from '../shared/leftMarkerMode';
 import type { useAndroidHudPrefs } from './useAndroidHudPrefs';
 import { normalizeOperatorName } from '../desktop/covenantBonds';
 import { EquipIcon } from '../desktop/EquipIcon';
+import { readPersistedWishlist, type PersistedWishlist } from '../desktop/deckWishlistStorage';
+import type { MobileCaptureState } from './MobileCapturePanel';
+import { mobileMatchState } from './mobileCaptureMatch';
 import {
   applyShopTargetPreset,
   clearAllShopTargets,
@@ -49,7 +52,6 @@ import {
   writeLocalShopOverlayPrefs,
   type ResolvedShopTargetEntry,
   type ShopOverlayPrefs,
-  type ShopTargetEntry,
   type ShopTargetTier,
   type ShopTargetUserState,
 } from '../desktop/shopTargetStore';
@@ -137,8 +139,38 @@ export interface BuildAndroidShopTargetsInput {
   bannedOperators?: readonly string[];
   enabled: boolean;
   userState?: ShopTargetUserState | null;
+  wishlist?: PersistedWishlist;
   prefs?: Pick<ShopOverlayPrefs, 'autoTriple' | 'autoTrackBoardNonGold' | 'stopOnGold'> | null;
   productMode?: 'full' | 'telemetry';
+}
+
+export function mobileDeckMatchKey(capture: MobileCaptureState | null) {
+  return capture && mobileMatchState(capture) === 'active' ? capture.matchKey : undefined;
+}
+
+export function useMobileShopTargets(capture: MobileCaptureState | null) {
+  const matchKey = mobileDeckMatchKey(capture);
+  const [revision, setRevision] = useState(0);
+  useEffect(() => subscribeShopTargets(() => setRevision(n => n + 1)), []);
+  return useMemo(() => ({
+    matchKey,
+    shopTargetState: readShopTargetUserState(),
+    shopTargetPrefs: readLocalShopOverlayPrefs(),
+    wishlist: matchKey ? readPersistedWishlist(matchKey, true) : undefined,
+  }), [matchKey, revision]);
+}
+
+export function resolveMobileTargets(
+  { comp, round, liveShopLevel, bannedCovenants, bannedOperators, wishlist }: Omit<BuildAndroidShopTargetsInput, 'enabled'>,
+  userState: ShopTargetUserState,
+) {
+  const derived = comp ? deriveCompShopTargets({
+    comp, hasExplicitComp: true, round, liveShopLevel, bannedCovenants, bannedOperators, productMode: 'full',
+  }) : [];
+  const targets = mergeShopTargets(derived, userState, wishlist, null, {
+    hasExplicitComp: Boolean(comp), compId: comp?.id,
+  });
+  return { derived, targets };
 }
 
 export function buildAndroidShopTargetsPayload(input: BuildAndroidShopTargetsInput): AndroidShopTargetsPayload {
@@ -152,22 +184,9 @@ export function buildAndroidShopTargetsPayload(input: BuildAndroidShopTargetsInp
   // Defer covenant bans until it has the actual bonds of the card on sale.
   const filterCovenants = input.matchSerial === undefined ? input.bannedCovenants : undefined;
 
-  const compTargets = activeComp
-    ? deriveCompShopTargets({
-        comp: activeComp,
-        hasExplicitComp: true,
-        round: input.round,
-        liveShopLevel: input.liveShopLevel,
-        bannedCovenants: filterCovenants,
-        bannedOperators: input.bannedOperators,
-        productMode: 'full',
-      })
-    : [];
-
-  const resolved = mergeShopTargets(compTargets, userState, null, null, {
-    hasExplicitComp: Boolean(activeComp),
-    compId: activeComp?.id,
-  });
+  const { targets: resolved } = resolveMobileTargets({
+    ...input, comp: activeComp, bannedCovenants: filterCovenants,
+  }, userState);
 
   const bannedCovSet = new Set((input.bannedCovenants ?? []).filter(Boolean));
   const entryBans = filterCovenants ? bannedCovSet : new Set<string>();
@@ -386,6 +405,8 @@ export interface MobileShopTargetSheetProps extends MobileCalibrationProps {
   bannedCovenants?: readonly string[];
   bannedOperators?: readonly string[];
   initialCalibrationOpen?: boolean;
+  matchKey?: string;
+  wishlist?: PersistedWishlist;
 }
 
 export const MobileShopTargetSheet: React.FC<MobileShopTargetSheetProps> = (props) => {
@@ -405,6 +426,8 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
   liveShopLevel = null,
   bannedCovenants = [],
   bannedOperators = [],
+  matchKey,
+  wishlist,
   initialCalibrationOpen = false,
   ...calibrationProps
 }) => {
@@ -450,28 +473,11 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
     [bannedOperators],
   );
 
-  const compTargets = useMemo<ShopTargetEntry[]>(() => {
-    if (!activeComp) return [];
-    return deriveCompShopTargets({
-      comp: activeComp,
-      hasExplicitComp: true,
-      round,
-      liveShopLevel,
-      bannedCovenants,
-      bannedOperators,
-      productMode: 'full',
-    });
-  }, [activeComp, bannedCovenants, bannedOperators, liveShopLevel, round]);
+  const { derived: compTargets, targets: resolvedTargets } = useMemo(() => resolveMobileTargets({
+    comp: activeComp, round, liveShopLevel, bannedCovenants, bannedOperators, wishlist,
+  }, userState), [activeComp, round, liveShopLevel, bannedCovenants, bannedOperators, wishlist, userState]);
 
   const compDerivedIds = useMemo(() => new Set(compTargets.map(t => t.id)), [compTargets]);
-
-  const resolvedTargets = useMemo<ResolvedShopTargetEntry[]>(
-    () => mergeShopTargets(compTargets, userState, null, null, {
-      hasExplicitComp: Boolean(activeComp),
-      compId: activeCompId,
-    }),
-    [activeComp, activeCompId, compTargets, userState],
-  );
 
   const selectedMap = useMemo(() => {
     const map = new Map<string, ResolvedShopTargetEntry>();
@@ -567,6 +573,7 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
         {
           isCompDerived: compDerivedIds.has(op.id),
           compId: activeCompId,
+          matchKey,
           alsoExcludeFromCovenant: Boolean(cov.covenant),
         },
       ));
@@ -578,7 +585,7 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
     }
     setUserState(toggleShopTargetEntry(
       { id: op.id, kind: 'operator', name: op.name, tier: op.tier, mode: 'track' },
-      { compDerivedIds, isCurrentlyActive: false, compId: activeCompId },
+      { compDerivedIds, isCurrentlyActive: false, compId: activeCompId, matchKey },
     ));
   };
 
@@ -586,12 +593,12 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
     const existing = selectedMap.get(`equip:${eq.id}`);
     setUserState(toggleShopTargetEntry(
       { id: eq.id, kind: 'equip', name: eq.name, tier: eq.tier, mode: 'track' },
-      { compDerivedIds, isCurrentlyActive: Boolean(existing), compId: activeCompId },
+      { compDerivedIds, isCurrentlyActive: Boolean(existing), compId: activeCompId, matchKey },
     ));
   };
 
   const handleCycleTarget = (entry: ResolvedShopTargetEntry) => {
-    setUserState(cycleShopTargetMode(entry, { compId: activeCompId }));
+    setUserState(cycleShopTargetMode(entry, { compId: activeCompId, matchKey }));
   };
 
   const handleRemoveTarget = (entry: ResolvedShopTargetEntry) => {
@@ -605,6 +612,7 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
     setUserState(removeOrMuteShopTarget(entry, {
       isCompDerived: compDerivedIds.has(entry.id),
       compId: activeCompId,
+      matchKey,
       alsoExcludeFromCovenant,
     }));
   };
@@ -682,7 +690,7 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
               <button
                 type="button"
                 className="m-shop-mini-btn"
-                onClick={() => setUserState(resetShopTargetOverrides(undefined, { compId: activeCompId }))}
+                onClick={() => setUserState(resetShopTargetOverrides(matchKey, { compId: activeCompId }))}
               >
                 <RotateCcw size={11} /> 恢复默认
               </button>
@@ -691,7 +699,7 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
               <button
                 type="button"
                 className="m-shop-mini-btn is-danger"
-                onClick={() => setUserState(clearAllShopTargets(undefined, {
+                onClick={() => setUserState(clearAllShopTargets(matchKey, {
                   compId: activeCompId,
                   compTargetIds: compDerivedIds,
                 }))}
@@ -739,7 +747,7 @@ const MobileShopTargetSheetOpen: React.FC<MobileShopTargetSheetProps> = ({
               <button
                 type="button"
                 className="m-shop-preset-apply"
-                onClick={() => setUserState(applyShopTargetPreset(preset.id, undefined, { compId: activeCompId }))}
+                onClick={() => setUserState(applyShopTargetPreset(preset.id, matchKey, { compId: activeCompId }))}
                 title={`套用预设「${preset.name}」（${preset.entries.length}牌/${preset.covenants.length}盟约）`}
               >
                 {preset.name}

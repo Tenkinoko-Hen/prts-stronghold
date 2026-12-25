@@ -108,6 +108,77 @@ test('游客缓存的生成时间不推迟零点提醒，登录请求独立校�
   assert.equal((await fetchActivities('user')).offset, -180_000);
 });
 
+test('公告单查补入活动和开奖提醒，不重复查询、延后早期提醒或重置列表冷却', async t => {
+  useStore(t);
+  let clock = now;
+  t.mock.method(Date, 'now', () => clock);
+  t.mock.method(Math, 'random', () => 0);
+  const paths: string[] = [];
+  const soon = { ...activity, id: 'soon', endsAt: new Date(now + 600_000).toISOString() };
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const path = new URL(url).pathname;
+    paths.push(path);
+    assert.equal(new Headers(init.headers).get('Authorization'), 'Bearer one');
+    const serverTime = new Date(clock).toISOString();
+    return Response.json(path === '/v1/activities' ? { activities: [winner], serverTime }
+      : { activity: path.endsWith('/soon') ? soon : activity, serverTime });
+  });
+  const feed = new ActivityFeed('a', 'one', noop);
+  feed.subscribe(noop);
+  await feed.refresh();
+  clock += 299_999;
+  await Promise.all([feed.loadLinked('soon'), feed.loadLinked('soon')]);
+  await feed.loadLinked('soon');
+  await feed.loadLinked('a1');
+  assert.deepEqual(feed.snapshot().activities.map(a => a.id), ['a1', 'soon', 'win']);
+  assert.equal(feed.snapshot().refreshAt, now + 601_000);
+  assert.equal(feed.snapshot().unread, true);
+  assert.deepEqual(feed.snapshot().unreadResults, ['win']);
+  clock++;
+  feed.refreshOnOpen();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(paths, ['/v1/activities', '/v1/activities/soon', '/v1/activities/a1', '/v1/activities']);
+});
+
+test('公告单查只认活动接口的下架凭据，网络失败可重试，切号后丢弃迟到的详情和 401', async t => {
+  const expire = t.mock.fn();
+  let reply = () => Response.json({ activities: [], serverTime });
+  t.mock.method(globalThis, 'fetch', async () => reply());
+  const feed = new ActivityFeed('a', 'one', expire);
+  const detach = feed.subscribe(noop);
+  await feed.refresh();
+  for (const code of ['activity_not_found', 'not_found', 'network_error']) {
+    reply = () => {
+      if (code === 'network_error') throw new TypeError('Failed to fetch');
+      return Response.json({ error: code }, { status: 404 });
+    };
+    await feed.loadLinked('a1');
+    const failure = feed.snapshot().linkFailure!;
+    assert.equal(failure.notFound, code === 'activity_not_found');
+    assert.equal(failure.message.includes('已下架'), failure.notFound);
+    feed.refreshOnOpen();
+    assert.equal(feed.snapshot().linkFailure, failure);
+  }
+  reply = () => Response.json({ activity, serverTime });
+  await feed.loadLinked('a1');
+  assert.equal(feed.snapshot().linkFailure, undefined);
+  assert.deepEqual(feed.snapshot().activities, [activity]);
+  reply = () => Response.json({ activity: winner, serverTime });
+  const pending = feed.loadLinked('win');
+  detach();
+  await pending;
+  assert.deepEqual(feed.snapshot().activities, []);
+  const next = new ActivityFeed('b', 'two', expire);
+  const leave = next.subscribe(noop);
+  reply = () => Response.json(list);
+  await next.refresh();
+  reply = () => Response.json({ error: 'unauthorized' }, { status: 401 });
+  const unauthorized = next.loadLinked('new');
+  leave();
+  await unauthorized;
+  assert.equal(expire.mock.callCount(), 0);
+});
+
 test('奖品页的个人请求跨过截止点时，保留到点补查并通知未中奖者', async t => {
   useStore(t);
   let clock = now;

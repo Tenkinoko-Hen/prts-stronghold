@@ -152,8 +152,23 @@ app.whenReady().then(async () => {
     }
     if (platform !== 'all') {
       await js(`(() => {
-        window.fetch = async url => new URL(url,location.href).pathname === '/v1/announcements'
-          ? Response.json({announcements:[${JSON.stringify(notice)}]}) : Response.json({}, {status:404});
+        const activities = ['first','second'].map(id => ({
+          id, title:id, summary:'', rulesMd:'', prizeName:'测试奖品', prizeCount:1, entryCount:0,
+          status:'published', startsAt:'2026-12-21T00:00:00Z', endsAt:'2026-12-31T16:00:00Z'
+        }));
+        window.activityRequests = [];
+        window.serveCenter = async url => {
+          const {pathname, search} = new URL(url,location.href);
+          if (pathname === '/v1/announcements') return Response.json({announcements:[${JSON.stringify(notice)}]});
+          if (pathname.startsWith('/v1/activities')) window.activityRequests.push(pathname + search);
+          if (pathname === '/v1/activities') return Response.json({serverTime:'${serverTime}',activities:activities.slice(0,${width < 768 ? 1 : 2})});
+          if (pathname === '/v1/activities/second') {
+            await new Promise(resolve => window.finishActivity = resolve);
+            return Response.json({serverTime:'${serverTime}',activity:activities[1]});
+          }
+          return Response.json({}, {status:404});
+        };
+        window.fetch = window.serveCenter;
         Object.defineProperty(navigator,'clipboard',{value:{writeText:async text => { window.copied = text; }}});
         window.dispatchEvent(new Event('online'));
       })()`);
@@ -183,12 +198,17 @@ app.whenReady().then(async () => {
       })()`), ['copy', true, link]);
       assert.equal(await js(`document.querySelector('.ac-detail [data-kind="activity"]').textContent.includes('活动')`), true);
       assert.equal(await js(`document.querySelector('.ann-dialog button.ann-link').textContent`), '前往活动中心参与');
-      await js(`window.fetch = async () => Response.json({serverTime:'${serverTime}',activities:['first','second'].map(id => ({
-        id, title:id, summary:'', rulesMd:'', prizeName:'测试奖品', prizeCount:1, entryCount:0,
-        status:'published', startsAt:'2026-12-21T00:00:00Z', endsAt:'2026-12-31T16:00:00Z'
-      }))}); true`);
+      await js(`window.fetch = window.serveCenter; true`);
       await click('.ann-dialog button.ann-link');
+      if (width < 768) {
+        await until(`!!document.querySelector('.ac-dialog[open] .ac-empty')`);
+        assert.match(await js(`document.querySelector('.ac-empty').textContent`), /正在加载/);
+        await until('!!window.finishActivity');
+        await js('window.finishActivity()');
+      }
       await until(`!document.querySelector('.ann-dialog') && document.querySelector('.ac-dialog[open] .ac-detail h3')?.textContent === 'second'`);
+      assert.deepEqual(await js('window.activityRequests'), width < 768
+        ? ['/v1/activities?guest=1', '/v1/activities/second?guest=1'] : ['/v1/activities?guest=1']);
     }
   }
   const excluded = [['?mobile=1&overlay=1','.mlite-root[data-overlay="1"], .mobile-app.is-overlay']];

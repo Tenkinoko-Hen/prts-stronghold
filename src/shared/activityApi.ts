@@ -191,6 +191,7 @@ type FeedState = {
   loading: boolean;
   busy: boolean;
   error: string;
+  linkFailure?: { id: string; notFound: boolean; message: string };
   notice: string;
   unread: boolean;
   unreadResults: string[];
@@ -287,13 +288,37 @@ export class ActivityFeed {
     if (!this.state.loading && Date.now() - this.lastSync >= OPEN_COOLDOWN_MS) void this.refresh();
   }
 
+  // 公告和活动列表独立缓存。单查只补入目标，不延长列表冷却或推迟已有的开奖提醒。
+  async loadLinked(id: string) {
+    if (!this.enabled || this.state.loading || this.state.busy || this.state.activities.some(a => a.id === id)) return;
+    const seq = ++this.seq;
+    this.update({ loading: true, linkFailure: undefined });
+    let detail;
+    try {
+      detail = await fetchActivity(id, this.token);
+    } catch (error) {
+      if (seq !== this.seq) return;
+      if (sessionRejected(error)) return this.fail(error);
+      const notFound = error instanceof PlazaApiError && error.status === 404 && error.code === 'activity_not_found';
+      return this.update({ loading: false, linkFailure: { id, notFound, message: notFound ? '该活动已下架' : errorText(error) } });
+    }
+    if (seq !== this.seq) return;
+    const { activity, offset } = detail;
+    const activities = [activity, ...this.state.activities];
+    const now = Date.now() + offset;
+    this.update({
+      activities, offset, loading: false, ...this.badges(activities, now),
+      refreshAt: Math.min(this.state.refreshAt, nextActivityRefresh([activity], now) - offset),
+    });
+  }
+
   refresh = async () => {
     if (!this.enabled || this.state.busy) return;
     const seq = ++this.seq;
     this.lastAttempt = Date.now();
     // 先消费到点的提醒；失败时仅保留后续活动的截止时间。
     const { refreshAt, activities: cached, offset: previousOffset } = this.state;
-    this.update({ loading: true, error: '', notice: '', refreshAt: refreshAt > this.lastAttempt ? refreshAt
+    this.update({ loading: true, error: '', linkFailure: undefined, notice: '', refreshAt: refreshAt > this.lastAttempt ? refreshAt
       : nextActivityRefresh(cached, this.lastAttempt + previousOffset) - previousOffset });
     // 鉴权失败立即撤销快照；普通错误须等另一条请求确认身份后才能显示。
     const checkSession = (error: unknown): never => {

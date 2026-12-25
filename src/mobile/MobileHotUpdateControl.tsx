@@ -1,5 +1,6 @@
 // 青逝痕 Tenkinoko 制作
 import { usePanelVisible } from './usePanelVisible';
+import type { HomeBridge } from './homeAction';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Download,
@@ -82,6 +83,7 @@ export function MobileHotUpdateControl({
   headless = false,
   externalOpenSignal = 0,
   onSummaryChange,
+  home,
 }: {
   variant?: 'full' | 'lite';
   overlay: boolean;
@@ -89,6 +91,7 @@ export function MobileHotUpdateControl({
   headless?: boolean;
   externalOpenSignal?: number;
   onSummaryChange?: (summary: MobileHotUpdateSummary) => void;
+  home?: HomeBridge;
 }) {
   const bridge = typeof window !== 'undefined' ? window.PRTSUpdate : undefined;
   const [state, setState] = useState<HotUpdateState | undefined>(() => readBridgeState(bridge, silent));
@@ -102,8 +105,8 @@ export function MobileHotUpdateControl({
 
   const sync = useCallback(function read(): HotUpdateState | undefined {
     window.clearTimeout(timer.current);
-    if (!bridge) return undefined;
-    const next: HotUpdateState = JSON.parse(bridge.getState());
+    const next = readBridgeState(bridge, false);
+    if (!next) return;
     if (next.availableUi) {
       lastPatchRef.current = next.availableUi;
     }
@@ -120,16 +123,20 @@ export function MobileHotUpdateControl({
   }, [bridge]);
 
   const closeDialog = useCallback(() => {
+    if (home) {
+      home.close(false);
+      return;
+    }
     setOverlayFocusableSafe(overlay, false);
     if (dialog.current?.open) {
       dialog.current.close();
     }
-  }, [overlay]);
+  }, [home, overlay]);
 
   const openDialog = useCallback(() => {
     if (silent || !bridge || !dialog.current) return false;
     const next = sync();
-    if (next?.status === 'idle' && !nativeTransfer(next)) {
+    if (!home && next?.status === 'idle' && !nativeTransfer(next)) {
       checkMobileUpdate(bridge, true);
       sync();
     }
@@ -141,12 +148,17 @@ export function MobileHotUpdateControl({
       }
     }
     return Boolean(dialog.current.open);
-  }, [bridge, silent, sync]);
+  }, [bridge, home, silent, sync]);
 
   useEffect(() => {
     if (!bridge) return;
-    bridge.confirmHealthy?.();
+    if (!home) bridge.confirmHealthy?.();
     if (silent || !visible) return;
+    if (home) {
+      // 首页的启动检查和提醒由 MainActivity 负责，面板只读快照和响应用户操作。
+      openDialog();
+      return () => window.clearTimeout(timer.current);
+    }
     sync();
     const silentCheck = () => {
       const now = Date.now();
@@ -176,10 +188,10 @@ export function MobileHotUpdateControl({
       window.removeEventListener('prts-overlay-expanded', onVisible);
       window.clearTimeout(timer.current);
     };
-  }, [bridge, overlay, silent, sync, visible]);
+  }, [bridge, home, openDialog, overlay, silent, sync, visible]);
 
   useEffect(() => {
-    if (silent || !state || new URLSearchParams(window.location.search).has('nativeUpdates')) return;
+    if (home || silent || !state || new URLSearchParams(window.location.search).has('nativeUpdates')) return;
     const stored = readHotUpdatePromptRecord();
     const decision = shouldAutoPromptHotUpdate(state, stored);
     if (decision.shouldOpen && decision.versionKey) {
@@ -199,7 +211,7 @@ export function MobileHotUpdateControl({
         }
       }
     }
-  }, [silent, state]);
+  }, [home, silent, state]);
 
   useEffect(() => {
     if (externalOpenSignal <= lastSignalRef.current) return;
@@ -292,6 +304,7 @@ export function MobileHotUpdateControl({
         ref={dialog}
         aria-label="版本与热更新"
         onClose={() => setOverlayFocusableSafe(overlay, false)}
+        onCancel={home ? event => { event.preventDefault(); closeDialog(); } : undefined}
         onClick={(e) => {
           if (e.target === e.currentTarget) closeDialog();
         }}
@@ -301,8 +314,9 @@ export function MobileHotUpdateControl({
           <button type="button" aria-label="关闭" onClick={closeDialog}><X size={18} /></button>
         </header>
         <div className="m-update-verbar">
-          <span>当前版本</span>
-          <strong>{formatUiVersionLabel(state.uiVersion, state.nativeVersion, state.activeKind)}</strong>
+          <span>{home && state.activeKind === 'builtin' ? '内置版本' : '当前版本'}</span>
+          <strong>{formatUiVersionLabel(state.uiVersion, home && state.activeKind !== 'builtin' ? undefined : state.nativeVersion, state.activeKind)}</strong>
+          {home && state.activeKind !== 'builtin' && <span>底壳 v{state.nativeVersion}</span>}
         </div>
         <NativeUpdatePanel
           platform="android"
@@ -354,7 +368,7 @@ export function MobileHotUpdateControl({
           )}
         </div>
         {ready && (
-          <button type="button" onClick={() => bridge.applyRestart()}>
+          <button type="button" disabled={busy} onClick={() => bridge.applyRestart()}>
             <RefreshCw size={15} />立即应用并刷新 ({formatHotPatchLabel(state.stagedUiVersion)})
           </button>
         )}
@@ -370,6 +384,9 @@ export function MobileHotUpdateControl({
           <button type="button" disabled={busy} onClick={() => bridge.rollback()}>
             <RotateCcw size={15} />{prevPatchLabel ? `回退上一版本 (${prevPatchLabel})` : '回退上一版本'}
           </button>
+        )}
+        {home && (available || task || mc?.hasUpdate) && (
+          <button type="button" onClick={() => home.close(true)}>今天不再提示</button>
         )}
       </dialog>
     </div>

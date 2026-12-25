@@ -23,7 +23,8 @@ import {
 } from 'lucide-react';
 import { PRODUCT_BRAND } from '../brand/productBrand';
 import { FeedbackTicketModal } from '../components/FeedbackTicketModal';
-import { consumeHomeAction } from './homeAction';
+import { consumeHomeAction, homeBridge } from './homeAction';
+import { MobileHomePanels } from './MobileHomePanels';
 import { ImageLightboxModal } from '../components/ImageLightboxModal';
 import { PlazaAuthModal } from '../components/PlazaAuthModal';
 import { useActivityCenter } from '../shared/activityApi';
@@ -140,6 +141,11 @@ function writeMobileLiteUiState(snapshot: MobileLiteUiSnapshot): void {
 }
 
 export default function TelemetryMobileApp() {
+  const home = homeBridge();
+  return home ? <MobileHomePanels variant="lite" bridge={home} /> : <TelemetryWorkspace />;
+}
+
+function TelemetryWorkspace() {
   const { capture, supported, start, stop, restart, poll: pollCapture } = useMobileCaptureSync();
   const { careerLedger, availableMobileReportIds } = useMobileCareerLedger(capture);
   useMobileMetaTelemetryReporter(capture);

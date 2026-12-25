@@ -110,7 +110,8 @@ const AnnouncementCenterModal = lazy(() => import('../components/AnnouncementCen
 import { useActivityCenter } from '../shared/activityApi';
 import { useAnnouncementCenter } from '../shared/announcementApi';
 import { FeedbackTicketModal } from '../components/FeedbackTicketModal';
-import { consumeHomeAction } from './homeAction';
+import { consumeHomeAction, homeBridge } from './homeAction';
+import { MobileHomePanels } from './MobileHomePanels';
 import { PlazaAuthModal } from '../components/PlazaAuthModal';
 import {
   fetchFeedbackTickets,
@@ -371,6 +372,11 @@ export interface MobileAppProps {
 }
 
 export default function MobileApp(props: MobileAppProps) {
+  const home = homeBridge();
+  return home ? <MobileHomePanels variant="full" bridge={home} /> : <MobileWorkspace {...props} />;
+}
+
+function MobileWorkspace(props: MobileAppProps) {
   const [session, dispatch] = useReducer(mobileReducer, null, () => {
     try { return restoreSession(localStorage.getItem(MOBILE_SESSION_KEY)); } catch { return restoreSession(null); }
   });

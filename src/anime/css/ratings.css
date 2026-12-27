@@ -1,0 +1,54 @@
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.rate { padding: .5rem var(--gut) 0; }
+.rate-head { display: flex; align-items: flex-end; flex-wrap: wrap; gap: .5rem 1.25rem; padding: .5rem 0 .75rem; }
+.rate-head h1 { font-size: clamp(2.1rem, 3.8vw, 3.5rem); line-height: 1; } .rate-head p { color: var(--mute); } .rate-head .btn { margin-left: auto; }
+.rate-filters { display: flex; flex-wrap: wrap; gap: .25rem 2.75rem; padding: .25rem 0 1rem; border-bottom: 3px solid var(--ink); }
+.rate-sum { font: 900 clamp(1.35rem, 2.3vw, 2.1rem)/1.6 var(--serif); padding: 1.6rem 0 1.4rem; max-width: 34em; text-wrap: pretty; } .rate-sum b { font: inherit; background: linear-gradient(transparent 62%, var(--yel) 62%); padding: 0 .08em; }
+html[data-paper="night"] .rate-sum b { background: linear-gradient(transparent 62%, #6b5a10 62%); }
+.rate-tabs { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem 2.75rem; } .rate-tabs .seg svg { display: inline; margin-left: .15rem; vertical-align: -.1em; }
+.rate-tabs .seg:first-child { font-size: 1.125rem; }
+.rate-none { display: grid; justify-items: center; gap: 1.25rem; padding: 6rem 0; text-align: center; font-size: 1.0625rem; } .rate-none div { display: flex; flex-wrap: wrap; justify-content: center; gap: .75rem; }
+.rate[aria-busy="true"] .stage, .rate[aria-busy="true"] .rank { opacity: .5; }
+
+/* 柱子从零起算，人站在柱顶 */
+.stage { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); align-items: end; min-height: 26.5rem; padding-top: 1.5rem; border-bottom: 3px solid var(--ink); margin-bottom: 1.5rem; }
+.stage li { min-width: 0; position: relative; } .stage li:hover { z-index: 1; }
+.stage button { width: 100%; display: block; }
+.stage-who { display: block; height: 11.5rem; position: relative; clip-path: inset(-3rem -4rem 0); }
+.stage-who img { position: absolute; max-width: none; height: 17rem; width: 11.35rem; left: 50%; top: calc(1rem - var(--fy) * 17rem); translate: calc(var(--fx) * -100%); }
+.stage-col { display: block; height: calc(var(--h) * 11rem); background: var(--ink); color: var(--on-ink); margin: 0 2px; min-height: 2.1rem; padding: .45rem 0; text-align: center; }
+.stage-col b { font: 900 1.3rem/1 var(--serif); }
+.stage-name { display: flex; justify-content: center; align-items: baseline; gap: .4rem; padding: .5rem 0; font-weight: 700; white-space: nowrap; } .stage-name i { font: 900 1.05rem/1 var(--serif); color: var(--red); }
+.stage button:hover .stage-col, .stage button:focus-visible .stage-col { background: var(--red); } .stage li[data-low] .stage-col { background: var(--mute); }
+html[data-motion="on"] .stage button:hover .stage-who img { animation: hop .36s steps(5); } @keyframes hop { 40% { transform: translateY(-.9rem); } }
+
+.rank { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.rank thead th { text-align: left; font-size: .8125rem; color: var(--mute); padding: .5rem 1rem .5rem 0; border-bottom: 2px solid var(--ink); white-space: nowrap; } .rank thead th[aria-sort] { color: var(--ink); }
+.rank tbody th { text-align: left; font-weight: 400; } .rank td, .rank tbody th { padding: .6rem 1rem .6rem 0; border-bottom: 1px solid var(--hair); vertical-align: middle; }
+.rank tbody tr:hover { background: var(--well); }
+.rank-no { width: 4rem; font: 900 1.4rem/1 var(--serif); padding-left: .5rem !important; } .rank tbody tr:nth-child(-n+3) .rank-no { color: var(--red); }
+.who { display: flex; align-items: center; gap: .85rem; min-width: 11rem; } .who > span:last-child { display: grid; } .who b { font-size: 1.0625rem; } .who small { color: var(--mute); }
+.who-cast { position: relative; flex: none; width: 4.75rem; height: 3.25rem; overflow: hidden; background: var(--c); clip-path: polygon(10px 0, 100% 0, calc(100% - 10px) 100%, 0 100%); } .who-cast img { position: absolute; max-width: none; width: 10rem; height: 15rem; left: 50%; top: calc(.3rem - var(--fy) * 15rem); translate: calc(var(--fx) * -100%); }
+.who-emblem { width: 4.75rem; height: 3.25rem; flex: none; display: grid; place-items: center; color: var(--ink-2); } .who-strat { width: 3.25rem; height: 3.25rem; object-fit: cover; background: var(--well); }
+.rank-v { width: 13%; } .rank-v[data-on] { width: 22%; } .rank-v[data-on] b { font-size: 1.125rem; } .rank-v:not([data-on]) b { font-weight: 500; }
+.rank-v i { display: block; height: 6px; margin-top: .3rem; background: linear-gradient(var(--ink) 0 0) 0 / calc(var(--v) * 100%) 100% no-repeat var(--hair); }
+.rank tr[data-low] b { color: var(--mute); } .rank tr[data-low] .rank-v i { background-image: linear-gradient(var(--mute) 0 0); }
+.rank-go { text-align: right; padding-right: .25rem !important; } .rank-go .link { display: inline-flex; align-items: center; gap: .25rem; white-space: nowrap; min-height: 2.5rem; }
+.kit { display: flex; flex-wrap: wrap; gap: .3rem .9rem; } .kit li { display: inline-flex; align-items: center; gap: .35rem; font-size: .8125rem; } .kit small { color: var(--mute); } .kit .d-equip-sprite, .kit .d-equip-icon { background-color: #14161b; }
+.rate-note { padding: 1.25rem 0 0; max-width: 60rem; } .rate-note .link { margin-left: .5rem; }
+
+@media (max-width: 1180px) { .rank[data-tab="operators"] .rank-x, .rank[data-tab="operators"] thead th:nth-last-child(2) { display: none; } }
+@media (max-width: 720px) {
+  .rate-filters .seg { width: 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; white-space: nowrap; } .rate-filters { padding-bottom: .5rem; }
+  .rate-head { align-items: center; } .rate-head p { order: 3; width: 100%; } .rate-head .btn { min-height: 2.25rem; } .rate-filters { gap: .1rem 1.75rem; } .rate-filters .seg:nth-child(-n+3) { width: auto; } .rate-sum { padding: 1.1rem 0; }
+  /* 小屏改成横向柱：每人一行，人在左，柱往右长 */
+  .stage { display: block; min-height: 0; padding-top: .25rem; } .stage li + li { border-top: 1px solid var(--hair); }
+  .stage button { display: grid; grid-template-columns: 4.75rem 5.6rem minmax(0, 1fr); align-items: end; height: 4.1rem; text-align: left; }
+  .stage-who { height: 4.1rem; clip-path: inset(0); } .stage-who img { height: 12.6rem; width: 8.4rem; top: calc(.35rem - var(--fy) * 12.6rem); }
+  .stage-name { order: 2; justify-content: flex-start; align-self: center; padding-left: .5rem; } .stage-col { order: 3; align-self: center; height: 1.9rem; min-height: 0; margin: 0; width: calc(var(--h) * 100%); min-width: 4rem; text-align: right; padding: .4rem .5rem; } .stage-col b { font-size: 1.05rem; }
+  .rank thead { display: none; } .rank, .rank tbody { display: block; }
+  .rank tr { display: grid; grid-template-columns: 2.1rem repeat(3, minmax(0, 1fr)); padding: .75rem 0; border-bottom: 1px solid var(--line); gap: .5rem .5rem; } .rank td, .rank tbody th { padding: 0; border: 0; width: auto; }
+  .rank-no { padding: .7rem 0 0 !important; } .rank tbody th { grid-column: 2 / -1; padding-right: 5rem; } .rank tr { position: relative; } .rank-go { position: absolute; right: 0; top: 1rem; }
+  .rank-v::before { content: attr(data-label); display: block; font-size: .75rem; color: var(--mute); } .rank-v:nth-of-type(2) { grid-column: 2; } .rank-v[data-on] { width: auto; }
+  .rank-x { display: none; } .rank[data-tab="operators"] .rank-x { display: block; grid-column: 2 / -1; }
+}

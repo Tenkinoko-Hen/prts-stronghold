@@ -1,0 +1,112 @@
+/* 布局骨架取自原站样式（青逝痕 Tenkinoko 制作，MIT），由 scripts/anime/pick-css.mjs --bones 抽取；外观在同名样式表里重画 */
+.wb-root { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.wb-hero { overflow: hidden; }
+.wb-win-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; height: 30px; padding: 0 12px; }
+.wb-win-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wb-win-dots { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.wb-win-dots i { display: block; width: 9px; height: 9px; }
+.wb-hero-body { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 18px 22px 16px; min-width: 0; }
+.wb-hero-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.wb-hero-badges { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.wb-hero-badge { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; }
+.wb-hero-admin-pill { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; }
+.wb-hero-copy h1 { margin: 0; text-wrap: balance; }
+.wb-hero-title-seg { display: inline-block; }
+.wb-hero-desc { margin: 0; }
+.wb-hero-mascot { flex: none; height: 122px; width: auto; object-fit: contain; pointer-events: none; }
+.wb-composer { padding: 16px 18px; }
+.wb-composer-form { display: flex; flex-direction: column; gap: 11px; }
+.wb-composer-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.wb-cat-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.wb-cat-pill { display: inline-flex; align-items: center; gap: 5px; padding: 6px 11px; }
+.wb-priv-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; }
+.wb-input, .wb-textarea { width: 100%; box-sizing: border-box; padding: 9px 11px; }
+.wb-textarea { resize: none; }
+.wb-chat-expand-row { display: flex; align-items: center; }
+.wb-textarea-wrap { display: flex; flex-direction: column; gap: 4px; }
+.wb-collapse-desc-btn { align-self: flex-end; }
+.wb-composer-media { display: flex; flex-direction: column; gap: 8px; }
+.wb-media-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.wb-media-hint { margin: 0; }
+.wb-upload-bar { display: flex; align-items: center; gap: 8px; padding: 7px 10px; }
+.wb-progress-track { flex: 1; height: 5px; overflow: hidden; }
+.wb-progress-fill { height: 100%; }
+.wb-att-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(152px, 1fr)); gap: 8px; }
+.wb-att-card { display: flex; flex-direction: column; overflow: hidden; }
+.wb-att-card.is-video { grid-column: span 2; }
+.wb-att-card img { width: 100%; height: 104px; object-fit: cover; display: block; }
+.wb-att-card video { width: 100%; max-height: 200px; display: block; }
+.wb-att-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 8px; }
+.wb-att-foot span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wb-att-foot button { flex: none; padding: 2px; display: inline-flex; }
+.wb-alert { padding: 8px 11px; }
+.wb-composer-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-top: 8px; }
+.wb-toolbar { padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; }
+.wb-tabs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.wb-tab-btn { display: inline-flex; align-items: center; gap: 5px; padding: 6px 11px; }
+.wb-toolbar-tools { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.wb-search-box { flex: 1; min-width: 200px; display: inline-flex; align-items: center; gap: 7px; padding: 6px 10px; }
+.wb-search-box input { width: 100%; }
+.wb-sort-pills { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.wb-sort-pills button { display: inline-flex; align-items: center; gap: 4px; padding: 6px 10px; }
+.wb-feed, .wb-private-feed { display: flex; flex-direction: column; gap: 10px; }
+.wb-card { display: flex; align-items: flex-start; gap: 14px; padding: 14px 16px; min-width: 0; }
+.wb-ticket-card { display: flex; flex-direction: column; gap: 9px; padding: 14px 16px; min-width: 0; }
+.wb-vote-btn { flex: none; width: 60px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 8px 6px; }
+.wb-card-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.wb-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.wb-card-badges { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.wb-badge { display: inline-flex; align-items: center; padding: 2px 7px; white-space: nowrap; }
+.wb-card-meta { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.wb-card-actions { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+.wb-card-action-btn { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; }
+.wb-del-btn { display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px; }
+.wb-card-title { margin: 0; word-break: break-word; }
+.wb-card-content { margin: 0; white-space: pre-wrap; word-break: break-word; }
+.wb-dev-reply { padding: 9px 12px; display: flex; flex-direction: column; gap: 4px; }
+.wb-dev-reply-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.wb-dev-reply p { margin: 0; white-space: pre-wrap; word-break: break-word; }
+.wb-admin-bar { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; }
+.wb-admin-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.wb-admin-pin-btn { display: inline-flex; align-items: center; gap: 4px; padding: 4px 9px; }
+.wb-status-pills { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.wb-status-pill-btn { padding: 4px 8px; }
+.wb-admin-reply-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.wb-admin-input { flex: 1; min-width: 190px; padding: 6px 9px; }
+.wb-comments { margin-top: 2px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.wb-comments-state { display: flex; align-items: center; gap: 8px; }
+.wb-comment-list { display: flex; flex-direction: column; gap: 7px; }
+.wb-comment-item { padding: 7px 10px; display: flex; flex-direction: column; gap: 3px; }
+.wb-comment-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.wb-admin-badge { padding: 1px 6px; }
+.wb-comment-time { margin-left: auto; }
+.wb-comment-del { display: inline-flex; align-items: center; gap: 3px; padding: 1px 4px; }
+.wb-comment-body { margin: 0; white-space: pre-wrap; word-break: break-word; }
+.wb-comments-locked { text-align: center; padding: 4px 0; }
+.wb-comment-form { display: flex; align-items: center; gap: 7px; padding-top: 6px; }
+.wb-comment-input { flex: 1; min-width: 0; padding: 6px 10px; }
+.wb-empty, .wb-auth-gate { padding: 36px 20px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.wb-empty p, .wb-auth-gate p { margin: 0; max-width: 480px; }
+.wb-load-more { display: flex; justify-content: center; padding-top: 4px; }
+@media (max-width: 720px) {
+  .wb-hero-body { padding: 14px; gap: 12px; }
+  .wb-hero-mascot { height: 90px; }
+  .wb-composer { padding: 13px 12px; }
+  .wb-card, .wb-ticket-card { padding: 12px; }
+}
+@media (max-width: 540px) {
+  .wb-att-card.is-video { grid-column: span 1; }
+  .wb-card { flex-direction: column; gap: 10px; }
+  .wb-vote-btn { flex-direction: row; width: auto; align-self: flex-start; padding: 5px 11px; gap: 6px; }
+}
+@media (max-width: 480px) {
+  .wb-hero-body { padding: 12px; gap: 10px; }
+  .wb-hero-mascot { height: 76px; }
+  .wb-title-input { padding: 9px 10px; }
+  .wb-search-box { min-width: 0; width: 100%; flex: 1 1 100%; }
+  .wb-admin-input { min-width: 0; width: 100%; flex: 1 1 100%; }
+}
+@media (max-width: 420px) {
+  .wb-hero-copy h1 { display: flex; flex-direction: column; gap: 2px; }
+  .wb-hero-title-sep { display: none; }
+}

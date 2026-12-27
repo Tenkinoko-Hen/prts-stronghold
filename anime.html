@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#ffffff" />
+    <meta name="description" content="明日方舟「卫戍协议」玩家站：点角色模拟开局禁选，查还能玩的阵容，按十五回合分镜跟打，在线配阵、图鉴与环境周报。开源、非官方。" />
+    <meta property="og:title" content="卫戍协议 · 这局禁了谁？" />
+    <meta property="og:description" content="点一下被禁的盟约，马上看到还能玩的阵容。" />
+    <meta property="og:image" content="%SITE_ORIGIN%/art/og.jpg" />
+    <link rel="icon" type="image/svg+xml" href="/peg.svg" />
+    <link rel="preconnect" href="https://api.prts325.top" crossorigin />
+    <link rel="preload" href="/assets/fonts/serif/core.woff2" as="font" type="font/woff2" crossorigin />
+    <title>卫戍协议 · 阵容、跟打与图鉴</title>
+    <style>
+      :root { color-scheme: light; --paper: #fff; --ink: #14161b; }
+      html[data-paper="night"] { color-scheme: dark; --paper: #15171c; --ink: #f2f4f7; }
+      html { background: var(--paper); }
+      body { margin: 0; }
+      .boot { position: fixed; inset: 0; display: grid; place-items: center; color: var(--ink); opacity: 0; animation: boot 0s 0.5s forwards; }
+      .boot svg { width: 96px; }
+      @keyframes boot { to { opacity: 1; } }
+    </style>
+    <script>
+      // 刚发布时个别节点可能还没拿到新脚本：入口文件加载失败就稍等重载，最多两次
+      addEventListener('error', function (e) {
+        var t = e.target, src = t && (t.tagName === 'SCRIPT' ? t.src : t.tagName === 'LINK' && t.rel === 'stylesheet' ? t.href : '');
+        if (!src || src.indexOf(location.origin) !== 0 || document.querySelector('#main')) return;
+        try {
+          var n = Number(sessionStorage.getItem('ws-boot') || 0);
+          if (n < 2) { sessionStorage.setItem('ws-boot', n + 1); setTimeout(function () { location.reload(); }, 2500); }
+        } catch (_) { /* 隐私模式 */ }
+      }, true);
+      (function () {
+        var d = document.documentElement;
+        try {
+          var p = localStorage.getItem('ws-paper');
+          if (p === 'night') d.dataset.paper = 'night';
+          var m = localStorage.getItem('prts-plaza-motion');
+          d.dataset.motion = m === 'on' || m === 'off' ? m : matchMedia('(prefers-reduced-motion: reduce)').matches ? 'off' : 'on';
+        } catch (e) { d.dataset.motion = 'on'; }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"><div class="boot" role="status" aria-label="正在载入"><svg viewBox="0 0 96 16" fill="currentColor" aria-hidden="true"><rect y="2" width="34" height="12" rx="6"/><circle cx="48" cy="8" r="6"/><rect x="62" y="2" width="34" height="12" rx="6"/></svg></div></div>
+    <noscript>这个网站需要启用 JavaScript。</noscript>
+    <script type="module" src="/src/anime/main.tsx"></script>
+  </body>
+</html>

@@ -913,6 +913,82 @@ public final class VpnCodecAndWireTest {
         return singleFrame(StrongholdWireDecoder.DIR_UP, wrapFrame(303, bytes.toByteArray()));
     }
 
+    private static StrongholdWireDecoder.Event wavePlan(String enemy, int rounds) throws Exception {
+        StrongholdWireDecoder.SpawnPreview[] rows = new StrongholdWireDecoder.SpawnPreview[rounds];
+        for (int r = 1; r <= rounds; r++) rows[r - 1] = new StrongholdWireDecoder.SpawnPreview(1, enemy, 0, r, r);
+        return spawnPlan(rows);
+    }
+
+    private static void testAmbiguousSpawnPlan() throws Exception {
+        String old = "enemy_1006_shield_2", incoming = "enemy_1005_yokai_2";
+        String[] bans = new String[0];
+        for (String path : new String[]{"phase", "preparation", "self", "help", "seed", "opening", "exit", "end", "closed", "reset"}) {
+            BattleCaptureState.resetMatch();
+            BattleCaptureState.accept(singleFrame(1, buildFrame300(81, bans, 3, 1, null, 0, 0)));
+            BattleCaptureState.accept(wavePlan(old, 8));
+            for (int r = 1; r <= 8; r++) {
+                BattleCaptureState.accept(singleFrame(0, buildSelfFinish311(r, new int[]{r}, new int[0])));
+            }
+            JSONObject before = snapshot();
+            int serial = before.getInt("matchSerial");
+            check(before.getJSONArray("rounds").length() == 8 && BattleCaptureState.buildLeakSnapshot(0).totalLeaks == 8,
+                    "R1-R8 have confirmed leaks");
+            StrongholdWireDecoder.Event plan = wavePlan(incoming, 15);
+            BattleCaptureState.accept(plan);
+            plan.spawnPreviews.clear();
+            JSONObject pending = snapshot();
+            check(before.getJSONArray("rounds").similar(pending.getJSONArray("rounds"))
+                    && before.getJSONArray("allWaves").similar(pending.getJSONArray("allWaves")),
+                    "unconfirmed 303 cannot change the archived waves or leaks");
+
+            switch (path) {
+                case "phase": BattleCaptureState.accept(singleFrame(1, buildFrame300(81, bans, 3, 9, null, 0, 0))); break;
+                case "preparation":
+                    BattleCaptureState.accept(spawnPlan(new StrongholdWireDecoder.SpawnPreview(1, old, 0, 10, 10)));
+                    BattleCaptureState.accept(singleFrame(1, buildPrep306(1, 9, new int[0], new int[0], new int[0][],
+                            new int[0], new int[0], new int[0])));
+                    break;
+                case "self": BattleCaptureState.accept(singleFrame(0, buildSelfFinish311(8, new int[]{8}, new int[0]))); break;
+                case "help": BattleCaptureState.accept(singleFrame(0, wrapFrame(313, new byte[]{8, 0, 0, 0, 0, 0}))); break;
+                case "seed": BattleCaptureState.accept(singleFrame(1, buildFrame300(82, bans, 3, 1, null, 0, 0))); break;
+                case "opening":
+                    sceneAt(1, 3, 1200);
+                    check(BattleCaptureState.buildAllWaves().size() == 15, "opening scene adopts the whole plan");
+                    BattleCaptureState.accept(singleFrame(1, buildFrame300(82, bans, 3, 1, null, 0, 0)));
+                    break;
+                default:
+                    if ("exit".equals(path)) connection310(1, 3, 10);
+                    if ("end".equals(path)) sceneAt(8, 8, 1200);
+                    if ("closed".equals(path)) BattleCaptureState.noteGameConnectionClosed();
+                    if ("reset".equals(path)) BattleCaptureState.resetMatch();
+                    check(BattleCaptureState.getSpawnList(9).isEmpty(), "discard without merging on " + path);
+                    BattleCaptureState.accept(singleFrame(1, buildFrame300(82, bans, 3, 1, null, 0, 0)));
+                    BattleCaptureState.accept(wavePlan(old, 1));
+                    check(BattleCaptureState.buildAllWaves().size() == 1 && old.equals(BattleCaptureState.getSpawnList(1).get(0).enemyId),
+                            "no stale 303 after " + path);
+                    continue;
+            }
+            JSONObject after = snapshot();
+            boolean newMatch = "seed".equals(path) || "opening".equals(path);
+            check(after.getInt("matchSerial") == serial + (newMatch ? 1 : 0)
+                    && after.getJSONArray("rounds").length() == (newMatch ? 0 : 8)
+                    && BattleCaptureState.buildLeakSnapshot(0).totalLeaks == (newMatch ? 0 : 8), "leak ownership: " + path);
+            if ("phase".equals(path) || "preparation".equals(path)) {
+                check(after.getInt("round") == 9 && before.getJSONArray("rounds").similar(after.getJSONArray("rounds")),
+                        "R9 retains every R1-R8 leak record: " + path);
+            }
+            for (int r = 1; r <= 15; r++) {
+                List<BattleCaptureState.EnemyCount> wave = BattleCaptureState.getSpawnList(r);
+                boolean keep = !newMatch && (r <= 8 || (r == 10 && "preparation".equals(path)));
+                check(wave.size() == 1 && wave.get(0).count == r && (keep ? old : incoming).equals(wave.get(0).enemyId),
+                        "303 wave ownership: " + path + " R" + r);
+            }
+            BattleCaptureState.accept(singleFrame(1, buildFrame300(83, bans, 3, 1, null, 0, 0)));
+            check(BattleCaptureState.buildAllWaves().isEmpty(), "303 consumed only once: " + path);
+        }
+        BattleCaptureState.resetMatch();
+    }
+
     private static void testBountyWaves(String flying, String ground, String[] bans) throws Exception {
         BattleCaptureState.accept(singleFrame(StrongholdWireDecoder.DIR_DOWN, buildFrame300(599, bans, 3, 5, null, 0, 0)));
         StrongholdWireDecoder.SpawnPreview bounty = new StrongholdWireDecoder.SpawnPreview(1, flying, -1, 8, 5);
@@ -979,6 +1055,7 @@ public final class VpnCodecAndWireTest {
         testOwnShopRoster();
         testOverlayMatchExit();
         testFlyingWaveAlert();
+        testAmbiguousSpawnPlan();
         testCaptureRestart();
         testOverlayPresence();
         testObservedBeforeSubmit();

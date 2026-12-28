@@ -73,7 +73,7 @@ function signEntry(kind, version, bytes, product = productId) {
   return { ...entry, signature: crypto.sign(null, Buffer.from(payload), keys.privateKey).toString('base64') };
 }
 
-test('real Electron: close during hydration, installer and UI restart preserve the last report', {
+test('real Electron: close during hydration, installer, UI and manual restarts preserve the last report', {
   skip: process.platform !== 'win32',
 }, t => {
   fs.mkdirSync(path.resolve(__dirname, '../work'), { recursive: true });
@@ -114,7 +114,7 @@ test('real Electron: close during hydration, installer and UI restart preserve t
   const zip = createZipBuffer([{ name: 'index.html', data: 'test' }, { name: 'product.json', data: '{"id":"stronghold"}' }]);
   fs.writeFileSync(path.join(root, 'ui.zip'), zip);
   fs.writeFileSync(path.join(root, 'patch.json'), JSON.stringify({ publicKeyPem, ui: signEntry('ui', '2.1.0-p1', zip, 'stronghold') }));
-  for (const mode of ['early', 'early-fail', 'install-live', 'install-lock', 'restart']) {
+  for (const mode of ['early', 'early-fail', 'install-live', 'install-lock', 'restart', 'relaunchApp', 'relaunchNormalGpu']) {
     const dir = path.join(root, mode);
     fs.mkdirSync(dir);
     const output = execFileSync(require('electron'), [__filename, dir, mode, `--user-data-dir=${dir}`],
@@ -137,10 +137,11 @@ async function runExitCase(dir, mode) {
   const { installReportStore } = require('../electron/report-store.cjs');
   const { flushReportsForExit } = require('../electron/startup-guard.cjs');
   const { createHotUpdateManager } = require('../electron/hot-update.cjs');
+  const safeGpuMode = mode === 'relaunchNormalGpu';
   const mainWindow = new BrowserWindow({ show: false, width: 300, height: 200, webPreferences: {
-    offscreen: true, sandbox: true, contextIsolation: true, backgroundThrottling: mode === 'early',
+    offscreen: true, sandbox: !safeGpuMode, contextIsolation: true, backgroundThrottling: mode === 'early',
     preload: path.resolve(__dirname, '../electron/preload.cjs'),
-    additionalArguments: ['--prts-mode=full', '--prts-render-mode=default'],
+    additionalArguments: ['--prts-mode=full', '--prts-merged-titlebar=1', ...safeGpuMode ? [] : ['--prts-render-mode=default']],
   } });
   const sender = mainWindow.webContents;
   const isTrustedMainSender = e => e.sender === sender && e.senderFrame === sender.mainFrame;
@@ -198,9 +199,38 @@ async function runExitCase(dir, mode) {
     },
   });
   manager.installHotUpdateIpc(ipcMain, isTrustedMainSender);
-  assert.equal((await manager.checkForUpdates()).githubRelayAvailable, true);
-  if (mode === 'restart') assert.equal((await manager.downloadAndStageUi()).status, 'ready-to-restart');
-  else assert.equal(await js('electronAPI.hotUpdate.downloadNativeGithub().then(s=>s.nativeTransfer.status)'), 'ready');
+  const manual = mode === 'relaunchApp' || safeGpuMode;
+  let warning = '';
+  const startup = require('../electron/startup-guard.cjs');
+  if (manual) {
+    // 使用真实主窗口 IPC、渲染持久化和磁盘队列，只截住系统弹窗和新进程启动。
+    const source = fs.readFileSync(require.resolve('../electron/main.cjs'), 'utf8');
+    const handoff = source.indexOf('const canHandoff =');
+    const end = source.indexOf('const builtinDistDir =', handoff);
+    const handlers = source.indexOf('const manualRelaunch =');
+    const next = source.indexOf("ipcMain.handle('set-always-on-top'", handlers);
+    assert.ok(handoff > 0 && end > handoff && handlers > end && next > handlers);
+    assert.ok(startup.writeStartupPrefs(dir, { preferSafeGpu: safeGpuMode, reason: 'before' }));
+    runInNewContext(source.slice(handoff, end) + source.slice(handlers, next), {
+      ...startup, process, ipcMain, mainWindow, isTrustedMainSender, reportStore, isQuitting: false,
+      storageManager: { isMigrating: () => false }, safeGpuMode, noSandboxMode: false, logStartup() {},
+      startupPrefs: startup.readStartupPrefs(dir), userDataDir: dir,
+      dialog: { showMessageBox: (_, options) => { warning = options.message; } },
+      app: {
+        releaseSingleInstanceLock() {},
+        relaunch({ args }) {
+          verify();
+          assert.equal(args.includes('--prts-normal-gpu'), safeGpuMode);
+          assert.equal(startup.readStartupPrefs(dir).reason, safeGpuMode ? 'manual-normal-gpu' : 'before');
+        },
+        exit: code => app.exit(code),
+      },
+    });
+  } else {
+    assert.equal((await manager.checkForUpdates()).githubRelayAvailable, true);
+    if (mode === 'restart') assert.equal((await manager.downloadAndStageUi()).status, 'ready-to-restart');
+    else assert.equal(await js('electronAPI.hotUpdate.downloadNativeGithub().then(s=>s.nativeTransfer.status)'), 'ready');
+  }
   if (mode === 'install-lock') {
     const entered = Promise.withResolvers();
     const rename = fs.promises.rename, rm = fs.rmSync;
@@ -223,21 +253,28 @@ async function runExitCase(dir, mode) {
     await js('window.round()');
     assert.equal(await js('document.body.innerText'), '6');
   }
-  const action = mode === 'restart' ? 'applyRestart' : 'installNativeMirrorChyan';
+  const action = manual ? mode : mode === 'restart' ? 'hotUpdate.applyRestart' : 'hotUpdate.installNativeMirrorChyan';
   if (mode !== 'install-lock') {
     const rename = fs.promises.rename;
     fs.promises.rename = async (src, dst) => {
       if (dst === target) throw Object.assign(new Error('locked'), { code: 'EACCES' });
       return rename(src, dst);
     };
-    await js(`electronAPI.hotUpdate.${action}()`);
+    const result = await js(`electronAPI.${action}()`);
     fs.promises.rename = rename;
-    const state = manager.getPublicState();
-    assert.match(mode === 'restart' ? state.error : state.nativeTransfer.error, /战报保存失败/);
+    if (manual) {
+      assert.equal(result, false);
+      assert.match(warning, /取消重启/);
+      assert.equal(startup.readStartupPrefs(dir).reason, 'before');
+      assert.equal(startup.readStartupPrefs(dir).preferSafeGpu, safeGpuMode);
+    } else {
+      const state = manager.getPublicState();
+      assert.match(mode === 'restart' ? state.error : state.nativeTransfer.error, /战报保存失败/);
+    }
     assert.equal(JSON.parse(fs.readFileSync(target)).record.report.current, 5);
   }
   // 成功路径会销毁调用者所在的渲染帧；交接时刻与进程结束后分别读盘断言。
-  await js(`void electronAPI.hotUpdate.${action}()`);
+  await js(`void electronAPI.${action}()`);
 }
 
 function patchWorkspace(t) {

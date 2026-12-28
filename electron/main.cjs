@@ -615,15 +615,28 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     return sendLayoutState();
   };
 
-  ipcMain.handle('app-relaunch', (event) => {
-    if (!isTrustedMainSender(event)) return;
-    return relaunchApp();
-  });
-  ipcMain.handle('relaunch-normal-gpu', (event) => {
-    if (!isTrustedMainSender(event)) return false;
-    relaunchNormalGpu();
-    return true;
-  });
+  const manualRelaunch = (() => {
+    let pending = false;
+    return relaunch => async event => {
+      if (!isTrustedMainSender(event) || pending) return false;
+      pending = true;
+      try {
+        if (!await flushReports()) {
+          if (!isQuitting && !mainWindow.isDestroyed()) void dialog.showMessageBox(mainWindow, {
+            type: 'warning', message: '未能确认战报已保存，已取消重启。',
+            detail: '请稍后重试，或检查磁盘空间和目录权限。',
+          });
+          return false;
+        }
+        relaunch();
+        return true;
+      } finally {
+        pending = false;
+      }
+    };
+  })();
+  ipcMain.handle('app-relaunch', manualRelaunch(relaunchApp));
+  ipcMain.handle('relaunch-normal-gpu', manualRelaunch(relaunchNormalGpu));
   ipcMain.handle('set-always-on-top', (event, flag) => {
     if (!isTrustedMainSender(event) || typeof flag !== 'boolean') return false;
     mainWindow.setAlwaysOnTop(flag, 'screen-saver');

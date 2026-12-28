@@ -12,6 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * 手机免 Root 实时抓包对局聚合状态（v3.1）：
@@ -751,6 +752,7 @@ final class BattleCaptureState {
     private static boolean bansConfirmed = false;
     private static final int MAX_LOG_ENTRIES = 240;
     private static final Map<Integer, LinkedHashMap<String, Integer>> spawnPlanByRound = new LinkedHashMap<>();
+    private static List<StrongholdWireDecoder.SpawnPreview> ambiguousSpawnPreviews;
     private static final Map<Integer, RoundLeakRecord> leaksByRound = new LinkedHashMap<>();
     private static final List<EventLogEntry> eventLogs = new ArrayList<>();
     private static final Set<String> seenEventLogKeys = new HashSet<>();
@@ -1195,6 +1197,7 @@ final class BattleCaptureState {
         bannedCovenants.clear();
         bansConfirmed = false;
         spawnPlanByRound.clear();
+        ambiguousSpawnPreviews = null;
         leaksByRound.clear();
         eventLogs.clear();
         seenEventLogKeys.clear();
@@ -1317,7 +1320,9 @@ final class BattleCaptureState {
                         && ev.bannedBonds.isEmpty() && ev.bannedUnitBonds.isEmpty() && ev.bannedUnits.isEmpty()) {
                     teamSource = pendingTeam;
                 }
+                List<StrongholdWireDecoder.SpawnPreview> openingPreviews = ambiguousSpawnPreviews;
                 clearMatch();
+                mergeSpawns(openingPreviews);
                 matchSerial = ++lastMatchSerial;
                 phase = "loading";
                 stageSeed = ev.stageSeed;
@@ -1546,17 +1551,13 @@ final class BattleCaptureState {
             shouldPushOverlay = updateRuntimeMaps(ev, now);
             counterOnly = ev.messageId == 310 && bossRoundNumber == 0 && bossStartMs == 0;
         } else if ("spawn_plan".equals(ev.kind)) {
-            if (currentRound > 1) {
-                boolean hasR1 = false;
-                for (StrongholdWireDecoder.SpawnPreview sp : ev.spawnPreviews) {
-                    if (sp.roundNumber == 1 && sp.actionIndex >= 0) { hasR1 = true; break; }
-                }
-                if (hasR1) {
-                    spawnPlanByRound.clear();
-                    leaksByRound.clear();
-                }
+            // 上行 303 不带局号，含 R1 的全量预告也可能只是本局迟到包。
+            if (currentRound > 1 && !"end".equals(phase) && overlayPresence != OverlayPresence.EXITED
+                    && ev.spawnPreviews.stream().anyMatch(sp -> sp.roundNumber == 1 && sp.actionIndex >= 0)) {
+                ambiguousSpawnPreviews = Collections.unmodifiableList(new ArrayList<>(ev.spawnPreviews));
+            } else {
+                mergeSpawns(ev.spawnPreviews);
             }
-            mergeSpawns(ev.spawnPreviews);
         } else if (currentRound > 0 && ("self_escape".equals(ev.kind) || "help_escape".equals(ev.kind))) {
             RoundLeakRecord rec = leakRecord(currentRound);
             StrongholdWireDecoder.EscapedEnemy enemy = ev.escapedEnemies.get(0);
@@ -1694,8 +1695,19 @@ final class BattleCaptureState {
                     || ev.connStateBySeat.getOrDefault(selfSeat, 0) == 1)) {
             overlayPresence = OverlayPresence.NORMAL;
         }
-        if ("end".equals(phase) || overlayPresence == OverlayPresence.EXITED
-                || currentRound > prevRound || (ev.messageId == 300 && ev.stageSeed != 0)) pendingTeam = null;
+        if ("end".equals(phase) || overlayPresence == OverlayPresence.EXITED) {
+            pendingTeam = null;
+            ambiguousSpawnPreviews = null;
+        } else {
+            if (currentRound > prevRound || (ev.messageId == 300 && ev.stageSeed != 0)) pendingTeam = null;
+            if (ambiguousSpawnPreviews != null && ("phase".equals(ev.kind) || "self_finish".equals(ev.kind)
+                    || "help_finish".equals(ev.kind) || ("preparation".equals(ev.kind) && ev.round >= prevRound))) {
+                // 同局只补空轮，不能覆盖场景或后续单波已确认的预告。
+                mergeSpawns(ambiguousSpawnPreviews.stream().filter(sp -> !spawnPlanByRound.containsKey(sp.roundNumber))
+                        .collect(Collectors.toList()));
+                ambiguousSpawnPreviews = null;
+            }
+        }
         // 重启保留战报；首个活跃流事件即使只是重复的 310，也要刷新实时缓存。
         if (!sessionFresh && running && liveStream && overlayPresence != OverlayPresence.EXITED) {
             sessionFresh = true;
@@ -3111,6 +3123,7 @@ final class BattleCaptureState {
     }
 
     static synchronized void noteGameConnectionClosed() {
+        ambiguousSpawnPreviews = null;
         if (currentRound <= 0 || "idle".equals(phase) || "end".equals(phase)) return;
         phase = "end";
         pendingTeam = null;

@@ -1,9 +1,11 @@
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
+const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { setTimeout: delay } = require('node:timers/promises');
 
 const {
   MAX_STARTUP_LOG_BYTES,
@@ -11,6 +13,7 @@ const {
   SAFE_GPU_RELAUNCH_FLAGS,
   readStartupPrefs,
   readRenderMode,
+  flushReportsForExit,
   installRenderModeIpc,
   writeStartupPrefs,
   isNoSandboxMode,
@@ -67,6 +70,37 @@ test('Windows color/composition preferences never opt into GPU or sandbox rescue
     assert.equal(applyStartupGpuWorkarounds({ ...options, argv: ['app.exe', '--prts-safe-gpu'] }), true);
     assert.ok(switches.includes('disable-gpu') && switches.includes('no-sandbox'));
     assert.ok(!switches.includes('disable-gpu-compositing') && !switches.includes('force-color-profile=srgb'));
+  }
+});
+
+test('exit shares one deadline across the renderer and the disk queue and releases its timers', async t => {
+  const ipcMain = new EventEmitter();
+  const sender = { send(channel, id) {
+    assert.equal(channel, 'render-mode-flush');
+    void delay(20).then(() => ipcMain.emit('render-mode-flushed', { sender }, id, true));
+  } };
+  const timers = t.mock.method(globalThis, 'setTimeout');
+  const cleared = t.mock.method(globalThis, 'clearTimeout');
+  for (const diskMs of [300, 20]) {
+    let started = false, finished = false;
+    const reportStore = { async flush() {
+      started = true;
+      await delay(diskMs);
+      finished = true;
+      return true;
+    } };
+    const start = performance.now();
+    const saved = await flushReportsForExit({
+      ipcMain, sender, isTrustedMainSender: e => e.sender === sender, reportStore, timeoutMs: 80,
+    });
+    const elapsed = performance.now() - start;
+    t.diagnostic(`renderer 20ms + disk ${diskMs}ms: ${elapsed.toFixed(1)}ms, saved=${saved}`);
+    assert.equal(started, true);
+    assert.equal(saved, diskMs === 20);
+    assert.equal(finished, saved);
+    if (!saved) assert.ok(elapsed >= 65 && elapsed < 200, `exit took ${elapsed}ms`);
+    assert.equal(ipcMain.listenerCount('render-mode-flushed'), 0);
+    assert.deepEqual(cleared.mock.calls.map(c => c.arguments[0]), timers.mock.calls.map(c => c.result));
   }
 });
 

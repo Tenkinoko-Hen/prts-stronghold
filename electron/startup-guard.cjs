@@ -144,6 +144,7 @@ function applyStartupGpuWorkarounds({ app, platform = process.platform, argv = p
 
 async function flushReportsForExit({ ipcMain, sender, isTrustedMainSender, reportStore, timeoutMs = 15000 }) {
   if (!sender || sender.isDestroyed?.()) return false;
+  const deadline = Date.now() + timeoutMs;
   const id = randomUUID();
   const { promise, resolve } = Promise.withResolvers();
   const onFlushed = (event, requestId, saved) => {
@@ -159,7 +160,16 @@ async function flushReportsForExit({ ipcMain, sender, isTrustedMainSender, repor
     clearTimeout(timer);
     ipcMain.removeListener('render-mode-flushed', onFlushed);
   }
-  return reportStore.flush();
+  // 渲染回执和主进程写队列共用关窗预算；超时只停止等待，不打断在途写入。
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) return false;
+  let flushTimer;
+  try {
+    const timeout = new Promise(resolve => { flushTimer = setTimeout(() => resolve(false), remaining); });
+    return (await Promise.race([reportStore.flush(), timeout])) === true;
+  } finally {
+    clearTimeout(flushTimer);
+  }
 }
 
 function installRenderModeIpc({

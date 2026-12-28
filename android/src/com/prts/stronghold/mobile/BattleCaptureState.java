@@ -1308,6 +1308,9 @@ final class BattleCaptureState {
                 && ("prep".equals(ev.phase) || "special_prep".equals(ev.phase));
             if (newSeed || openingReset) {
                 if (pendingTeam != null && pendingTeamSeed == stageSeed && pendingTeamSerial == matchSerial
+                        && !"mode_solo_stage".equals(ev.modeId) && !ev.modeId.startsWith("mode_training_")
+                        && !ev.modeId.startsWith("mode_single_")
+                        && (ev.modeId.isEmpty() || pendingTeam.modeId.isEmpty() || pendingTeam.modeId.equals(ev.modeId))
                         && ev.bannedBonds.isEmpty() && ev.bannedUnitBonds.isEmpty() && ev.bannedUnits.isEmpty()) {
                     teamSource = pendingTeam;
                 }
@@ -1665,7 +1668,6 @@ final class BattleCaptureState {
             }
         }
 
-        if (currentRound > prevRound || (ev.messageId == 300 && ev.stageSeed != 0)) pendingTeam = null;
         for (int seat : ev.finishedBySeat.keySet()) runtimeHp.put(seat, ev.hpBySeat.get(seat));
         boolean stateChanged = !playerGameStates.entrySet().containsAll(ev.gameStateBySeat.entrySet())
             || !playerConnStates.entrySet().containsAll(ev.connStateBySeat.entrySet())
@@ -1682,6 +1684,8 @@ final class BattleCaptureState {
                     || ev.connStateBySeat.getOrDefault(selfSeat, 0) == 1)) {
             overlayPresence = OverlayPresence.NORMAL;
         }
+        if ("end".equals(phase) || overlayPresence == OverlayPresence.EXITED
+                || currentRound > prevRound || (ev.messageId == 300 && ev.stageSeed != 0)) pendingTeam = null;
         // 重启保留战报；首个活跃流事件即使只是重复的 310，也要刷新实时缓存。
         if (!sessionFresh && running && liveStream && overlayPresence != OverlayPresence.EXITED) {
             sessionFresh = true;
@@ -3099,6 +3103,7 @@ final class BattleCaptureState {
     static synchronized void noteGameConnectionClosed() {
         if (currentRound <= 0 || "idle".equals(phase) || "end".equals(phase)) return;
         phase = "end";
+        pendingTeam = null;
         overlayPresence = OverlayPresence.NORMAL;
         selfShopGoods = Collections.emptyList();
         stateVersion++;

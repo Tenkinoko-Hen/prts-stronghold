@@ -365,6 +365,8 @@ export default function TelemetryApp({
     let mounted = true;
     let latest: unknown;
     let latestRun: number | undefined;
+    let latestEnded: boolean | undefined;
+    let prevStatus: ReportStatus | undefined;
     const accept = (feed: ReportFeed) => {
       setStatus(feed.status);
       setCaptureTransport(feed.captureTransport);
@@ -375,12 +377,15 @@ export default function TelemetryApp({
       if (feed.clientSource !== undefined) setClientSource(feed.clientSource);
       if (feed.npcapInstalled !== undefined) setNpcapInstalled(feed.npcapInstalled);
       if (feed.npcapInstall !== undefined) setNpcapInstall(feed.npcapInstall);
+      const continuing = prevStatus === 'listening' && !latestEnded && feed.status === 'listening' && !feed.reportEnded;
+      prevStatus = feed.status;
+      latestEnded = feed.reportEnded;
       if (latest === feed.report && latestRun === feed.reportRun) return;
       latest = feed.report;
       latestRun = feed.reportRun;
       try {
         const parsed = feed.report === null ? null : readBattleReport(feed.report, { assumeCurrentSeason: true });
-        setRecords(previous => updateLiveReport(previous, parsed, feed.reportRun, Date.now()));
+        setRecords(previous => updateLiveReport(previous, parsed, feed.reportRun, Date.now(), continuing));
       } catch {
         setStatus('incompatible');
       }

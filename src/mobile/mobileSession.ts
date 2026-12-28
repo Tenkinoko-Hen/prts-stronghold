@@ -199,9 +199,6 @@ export function mobileReducer(state: MobileSession, action: MobileAction): Mobil
       };
     }
     case 'applyCaptureSync': {
-      // 空的未确认 R0 只有序号，没有开局证据。带禁选的 802 仍按原生局号接管。
-      if (state.captureRound && action.round === 0 && !action.bansConfirmed
-        && !action.bannedCovenants.length && !action.bannedOperators?.length) return state;
       const nextMatchSerial = Math.max(1, Math.trunc(action.matchSerial || 1));
       const scanId = `vpn-${nextMatchSerial}`;
       const isNewVpnMatch = state.captureMatchSerial !== undefined

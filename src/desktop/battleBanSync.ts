@@ -132,7 +132,8 @@ export function readLightBattleSyncMeta(rawReport: unknown): LightBattleSyncMeta
   let latestRound: number | null = null;
   let latestRoundSettled = false;
   let matchEnded = capture?.phase === 'end' || capture?.ended === true || capture?.reportEnded === true
-    || root.phase === 'end' || root.ended === true || root.reportEnded === true;
+    || root.phase === 'end' || root.ended === true || root.reportEnded === true
+    || (selfSeat !== null && asObject(root.player_conn_states ?? root.playerConnStates)?.[selfSeat] === 3);
   for (let r = 15; r >= 1; r--) {
     const row = asObject(rounds[r]);
     if (row) {

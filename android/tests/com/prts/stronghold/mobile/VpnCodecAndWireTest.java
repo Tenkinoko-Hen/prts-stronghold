@@ -124,9 +124,13 @@ public final class VpnCodecAndWireTest {
     }
 
     static byte[] buildFrame300(int seed, String[] bannedBonds, int state, int round, String previewEnemy, int previewCnt, int previewRound) throws Exception {
+        return buildFrame300("mode_multi_hard", seed, bannedBonds, state, round, previewEnemy, previewCnt, previewRound);
+    }
+
+    private static byte[] buildFrame300(String mode, int seed, String[] bannedBonds, int state, int round, String previewEnemy, int previewCnt, int previewRound) throws Exception {
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         DataOutputStream out = new DataOutputStream(baos);
-        writeStr(out, "mode_multi_hard");
+        writeStr(out, mode);
         writeStr(out, "stage_01");
         writeStr(out, "boss_1");
         writeStr(out, "boss_2");
@@ -1663,6 +1667,7 @@ public final class VpnCodecAndWireTest {
         testPrepPace();
         testTeamHandoff();
         testMidMatchTeamStatus();
+        testPendingTeamExpiry();
         testPrepReminder();
         testStackOwnership();
         testBoardBondPatches();
@@ -1785,9 +1790,13 @@ public final class VpnCodecAndWireTest {
     }
 
     private static byte[] teamFrame(boolean bans) throws Exception {
+        return teamFrame(bans, "mode_multi");
+    }
+
+    private static byte[] teamFrame(boolean bans, String mode) throws Exception {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         DataOutputStream out = new DataOutputStream(bytes);
-        out.write(new byte[11]); writeStr(out, "mode_multi"); writeStr(out, ""); out.writeShort(0); writeStr(out, "");
+        out.write(new byte[11]); writeStr(out, mode); writeStr(out, ""); out.writeShort(0); writeStr(out, "");
         out.writeShort(1);
         writeStr(out, ""); writeStr(out, "博士A"); out.write(new byte[10]);
         out.writeByte(0); writeStr(out, ""); out.writeByte(0); out.writeShort(0); writeStr(out, "");
@@ -1837,7 +1846,7 @@ public final class VpnCodecAndWireTest {
 
     private static void testMidMatchTeamStatus() throws Exception {
         BattleCaptureState.resetMatch();
-        StrongholdWireDecoder.Event team = singleFrame(1, teamFrame(true));
+        StrongholdWireDecoder.Event team = singleFrame(1, teamFrame(true, "mode_multi_hard"));
         String[] none = new String[0];
         String[] official = {"yanShip"};
         BattleCaptureState.accept(singleFrame(1, buildFrame300(81, official, 3, 1, null, 0, 0)));
@@ -1883,6 +1892,28 @@ public final class VpnCodecAndWireTest {
         serial = snapshot().getInt("matchSerial");
         BattleCaptureState.accept(team);
         check(snapshot().getInt("matchSerial") == serial + 1 && snapshot().getInt("round") == 0, "own exit allows a new team draft");
+        BattleCaptureState.resetMatch();
+    }
+
+    private static void testPendingTeamExpiry() throws Exception {
+        for (String reason : new String[]{"end", "exit", "closed", "reset", "mode_multi_normal",
+                                         "mode_training_2", "mode_solo_stage", "mode_single_1"}) {
+            BattleCaptureState.resetMatch();
+            BattleCaptureState.accept(singleFrame(1, buildFrame300(81, new String[]{"yanShip"}, 3, 8, null, 0, 0)));
+            runtimeAt(2, 3, 1, 3, 1000);
+            String mode = reason.startsWith("mode_") ? reason : "mode_multi_hard";
+            String teamMode = mode.startsWith("mode_multi") ? "mode_multi_hard" : "";
+            BattleCaptureState.accept(singleFrame(1, teamFrame(true, teamMode)));
+            if ("end".equals(reason)) sceneAt(8, 8, 1100);
+            if ("exit".equals(reason)) runtimeAt(2, 3, 3, 3, 1100);
+            if ("closed".equals(reason)) BattleCaptureState.noteGameConnectionClosed();
+            if ("reset".equals(reason)) BattleCaptureState.resetMatch();
+            BattleCaptureState.accept(singleFrame(1, buildFrame300(mode, 82, new String[0], 3, 1, null, 0, 0)));
+            JSONObject next = snapshot();
+            check(next.getInt("round") == 1 && mode.equals(next.getString("mode_id"))
+                    && next.getJSONArray("banned_bonds").length() == 0 && next.getJSONArray("rawBannedUnits").length() == 0,
+                    "discard stale team bans after " + reason);
+        }
         BattleCaptureState.resetMatch();
     }
 

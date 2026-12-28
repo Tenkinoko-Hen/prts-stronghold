@@ -645,6 +645,11 @@ function resumeRecord(previous: ReportRecord, incoming: ReportRecord): ReportRec
     label: previous.label };
 }
 
+export function resumePendingRecord(entry: ReportRecord, loaded: ReportRecord[]): ReportRecord {
+  const previous = loaded.find(item => resumeCandidate(item, entry.report, entry.seenAt));
+  return previous ? resumeRecord(previous, entry) : entry;
+}
+
 export function prepareHistoryRecord(item: ReportRecord, saved?: WeakSet<ReportRecord>): ReportRecord {
   const repaired = repairReportDiyOperators(item.report, { seenAt: item.seenAt });
   const report = withFallbackDeckPool(repaired);
@@ -663,7 +668,10 @@ export function mergePreparedHistory(current: ReportRecords, loaded: ReportRecor
   const seenIds = new Set<string>();
   if (current.live) seenIds.add(recordStorageId(current.live));
   const merged: ReportRecord[] = [];
-  for (const item of [...current.history.map(entry => prepareHistoryRecord(entry)), ...loaded]) {
+  // 历史回传前实时局也可能已经归档，仍须认回磁盘上的同一局。
+  const history = current.history.map(entry => prepareHistoryRecord(
+    entry.report.continuity && !entry.key.startsWith('saved:') ? resumePendingRecord(entry, loaded) : entry));
+  for (const item of [...history, ...loaded]) {
     const id = recordStorageId(item);
     if (seenIds.has(id)) continue;
     seenIds.add(id);
@@ -1039,6 +1047,7 @@ export function isBanOnlyDraft(report: BattleReport): boolean {
 }
 
 export function hasActiveRounds(report: BattleReport): boolean {
+  if (report.self !== null && report.playerConnStates?.[report.self as ReportSeat] === 3) return false;
   return Boolean(report.continuity && report.rounds.length && report.livePhase !== 'end'
     && report.rounds.at(-1)?.phase !== 'end');
 }

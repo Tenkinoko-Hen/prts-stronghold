@@ -57,8 +57,8 @@ def full_plan_frame():
     return frame(303, struct.pack('!H', len(rows)) + b''.join(rows))
 
 
-def team_frame(options):
-    header = bytes(11) + wire_text('mode_multi') + wire_text('') + bytes(2) + wire_text('') + struct.pack('!H', 1)
+def team_frame(options, *, mode='mode_multi'):
+    header = bytes(11) + wire_text(mode) + wire_text('') + bytes(2) + wire_text('') + struct.pack('!H', 1)
     player = wire_text('') + wire_text('博士A') + bytes(10) + bytes(1) + wire_text('') + bytes(3) + wire_text('')
     player += struct.pack('!iBBiiBBH', 1, 0, 1, 0, 0, 0, 2, len(options))
     for option, bond, ids in options:
@@ -175,7 +175,7 @@ class PreparationTelemetryTests(unittest.TestCase):
     def test_reused_earlier_team_socket_can_confirm_a_new_match_but_old_packets_cannot_reclaim_it(self):
         analyzer = Analyzer()
         first = team_frame([(2, 'swiftShip', [88])])
-        later = team_frame([(2, 'yanShip', [7])])
+        later = team_frame([(2, 'yanShip', [7])], mode='mode_multi_hard')
         old_scene = roster_frame(1, {1: 'example'}, seed=42, scene_round=8)
         new_scene = roster_frame(1, {1: 'example'}, seed=43, scene_round=1)
         analyzer.accept(segment(OLD[::-1], 1, first), 'down')
@@ -221,7 +221,7 @@ class PreparationTelemetryTests(unittest.TestCase):
         scene = roster_frame(1, {1: 'example'}, scene_round=8)
         analyzer.accept(segment(OLD[::-1], 1, scene), 'down')
         analyzer.accept(segment(NEW[::-1], 1, scene), 'down')
-        late = boss_scene_frame(9, 3) + scene + team_frame([(2, 'swiftShip', [88])])
+        late = boss_scene_frame(9, 3) + scene + team_frame([(2, 'swiftShip', [88])], mode='mode_multi_hard')
         analyzer.accept(segment(OLD[::-1], 1 + len(scene), late), 'down')
         self.assertEqual((NEW, 8), (analyzer.current[0], analyzer.current[1].model.current_round))
         new = roster_frame(1, {1: 'example'}, seed=43, scene_round=1)
@@ -684,8 +684,8 @@ class AnalyzerTests(unittest.TestCase):
     def event(self, key, event, message_id):
         self.analyzer._record_event(self.analyzer.connections[key], key, message_id, event)
 
-    def send_team(self, key):
-        self.analyzer.accept(segment(key[::-1], 1, team_frame([(2, 'yanShip', [7])])), 'down')
+    def send_team(self, key, mode='mode_multi_hard'):
+        self.analyzer.accept(segment(key[::-1], 1, team_frame([(2, 'yanShip', [7])], mode=mode)), 'down')
 
     def test_same_connection_team_at_settlement_preserves_match_until_new_identity(self):
         self.event(OLD, dict(phase(8, 'settle', seed=20), banned_bonds=['swiftShip'],
@@ -733,6 +733,67 @@ class AnalyzerTests(unittest.TestCase):
         self.send_team(NEW)
         self.assertEqual((3, 0), (self.analyzer.current[1].serial, self.analyzer.current[1].model.current_round))
 
+    def test_pending_team_expires_on_end_self_exit_or_retirement(self):
+        old = roster_frame(1, {1: 'example'}, scene_round=8)
+        team = team_frame([(2, 'swiftShip', [88])], mode='mode_multi_hard')
+        exit_frame = frame(310, struct.pack('!HBBBBhBBBBi', 1, 1, 0, 3, 0, 10, 2, 0, 0, 0, 0))
+        for reason, last in [('end', boss_scene_frame(8, 8)), ('self', exit_frame), ('retire', b'')]:
+            with self.subTest(reason=reason):
+                analyzer = Analyzer()
+                analyzer.accept(segment(OLD[::-1], 1, old + team), 'down')
+                self.assertIsNotNone(analyzer.pending_team)
+                if last:
+                    analyzer.accept(segment(OLD[::-1], 1 + len(old + team), last), 'down')
+                else:
+                    analyzer.retire_connections([OLD])
+                self.assertIsNone(analyzer.pending_team)
+                new = roster_frame(1, {1: 'example'}, scene_round=1, seed=43)
+                analyzer.accept(segment(NEW[::-1], 1, new), 'down')
+                active = analyzer.current[1]
+                self.assertEqual((2, 1, ()), (active.serial, active.model.current_round, active.model.banned_bonds))
+                self.assertNotIn(0, active.model.banned_units)
+
+    def test_pending_team_rejects_other_modes_and_solo_even_with_unspecified_team_mode(self):
+        for mode in ('mode_multi_normal', 'mode_training_2', 'mode_solo_stage', 'mode_single_1'):
+            with self.subTest(mode=mode):
+                analyzer = Analyzer()
+                old = roster_frame(1, {1: 'example'}, scene_round=8)
+                team = team_frame([(2, 'swiftShip', [88])], mode='mode_multi_hard' if mode == 'mode_multi_normal' else '')
+                analyzer.accept(segment(OLD[::-1], 1, old + team), 'down')
+                analyzer._record_event(analyzer.connections[OLD], OLD, 300, dict(phase(1, seed=43), mode_id=mode))
+                self.assertIsNone(analyzer.pending_team)
+                self.assertFalse(analyzer.current[1].model.banned_bonds)
+                self.assertNotIn(0, analyzer.current[1].model.banned_units)
+
+    def test_after_team_draft_only_transport_retirement_allows_first_known_roster_to_resume(self):
+        old = roster_frame(1, {1: 'example'}, seed=42, scene_round=8, banned_bonds=['yanShip'])
+        team = team_frame([(2, 'swiftShip', [88])])
+        third = ((NEW[0][0], 40003), NEW[1])
+        resumed = roster_frame(1, {1: 'example'}, seed=42, scene_round=9, banned_bonds=['yanShip'])
+        for ended in (False, True):
+            with self.subTest(ended=ended):
+                analyzer = Analyzer()
+                analyzer.accept(segment(OLD[::-1], 1, old), 'down')
+                if ended:
+                    analyzer.accept(segment(OLD[::-1], 1 + len(old), boss_scene_frame(8, 8)), 'down')
+                analyzer.retire_connections([OLD])
+                analyzer.accept(segment(NEW[::-1], 1, team), 'down')
+                analyzer.accept(segment(third[::-1], 1, resumed), 'down')
+                key, active = analyzer.current
+                expected = (NEW, 2, 0, ('swiftShip',)) if ended else (third, 1, 9, ('yanShip',))
+                self.assertEqual(expected, (key, active.serial, active.model.current_round, active.model.banned_bonds))
+
+    def test_official_bans_replace_draft_without_losing_forecast_or_serial(self):
+        self.event(OLD, phase(8, 'end', seed=42), 300)
+        team = team_frame([(2, 'swiftShip', [88])])
+        self.analyzer.accept(segment(NEW[::-1], 1, team), 'down')
+        self.analyzer.accept(segment(NEW, 2, full_plan_frame()), 'up')
+        official = roster_frame(1, {1: 'example'}, scene_round=1, seed=43, banned_bonds=['yanShip'])
+        self.analyzer.accept(segment(NEW[::-1], 1 + len(team), official), 'down')
+        active = self.analyzer.current[1]
+        self.assertEqual((2, ('yanShip',), 113), (active.serial, active.model.banned_bonds, len(active.model.spawn_plan)))
+        self.assertNotIn(0, active.model.banned_units)
+
     def test_cross_connection_full_forecast_keeps_all_rows_and_local_details(self):
         self.analyzer.accept(segment(OLD, 2, full_plan_frame()), 'up')
         self.analyzer.accept(segment(NEW, 2, preview_frame('wave_0', count=4)), 'up')
@@ -749,9 +810,25 @@ class AnalyzerTests(unittest.TestCase):
         self.event(OLD, phase(8, seed=20), 300)
         self.analyzer.accept(segment(OLD, 2, full_plan_frame()), 'up')
         active = self.analyzer.current[1]
-        self.assertEqual((1, 8, 113), (active.serial, active.model.current_round, len(active.model.spawn_plan)))
+        self.assertEqual((1, 8, 0), (active.serial, active.model.current_round, len(active.model.spawn_plan)))
         self.assertEqual(1, self.analyzer.plan_303_rollover_blocked)
+        self.event(OLD, phase(9), 302)
+        self.assertEqual((1, 9, 113), (active.serial, active.model.current_round, len(active.model.spawn_plan)))
+        self.assertIsNone(active.ambiguous_plan)
         self.assertEqual(8, active.model.spawn_plan[15, 0, 'wave_14']['seen_round'])
+
+    def test_reused_socket_moves_full_forecast_only_to_the_new_identity(self):
+        self.event(OLD, phase(8, seed=20), 300)
+        active = self.analyzer.current[1]
+        old = active.model
+        self.send_team(OLD)
+        self.analyzer.accept(segment(OLD, 2, full_plan_frame()), 'up')
+        self.assertEqual((1, 8, 0), (active.serial, old.current_round, len(old.spawn_plan)))
+        self.event(OLD, phase(1, seed=21), 300)
+        self.assertIsNone(active.ambiguous_plan)
+        self.assertEqual(0, len(old.spawn_plan))
+        self.assertEqual((2, 1, 113), (active.serial, active.model.current_round, len(active.model.spawn_plan)))
+        self.assertEqual(0, active.model.spawn_plan[15, 0, 'wave_14']['seen_round'])
 
     def test_banned_bonds_locked_within_same_match_and_reset_on_new_match(self):
         cases = (
@@ -1789,9 +1866,11 @@ class LiveCaptureTests(unittest.TestCase):
         early = preview_frame('early', 8) + preview_frame('future', 9)
         late = (preview_frame('late', 1) + preview_frame('', 10, count=0)
                 + preview_frame('bounty', 11, action=-1) + preview_frame('empty', 12, count=0))
+        roster = roster_frame(1, {1: 'PrivateName'}, scene_round=8)
         results = [(segment(OLD, 1, early), 'up'),
-                   (segment(NEW[::-1], 1, roster_frame(1, {1: 'PrivateName'}, scene_round=8)), 'down'),
-                   (segment(NEW, 1, late), 'up')]
+                   (segment(NEW[::-1], 1, roster), 'down'),
+                   (segment(NEW, 1, late), 'up'),
+                   (segment(NEW[::-1], 1 + len(roster), boss_scene_frame(8, 3)), 'down')]
         diagnostics = io.StringIO()
         with redirect_stdout(io.StringIO()), redirect_stderr(diagnostics):
             collect_reports(iter(results), Event(), self.fail, deferred_stats=DeferredStats(65, 1, 63, 1))

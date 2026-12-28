@@ -497,11 +497,16 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
     } catch {}
   }
 
-  function readIndexSync(dir) {
+  function readIndexSync(dir, useCache = true) {
     try { fs.mkdirSync(dir, { recursive: true }); } catch {}
-    const files = listReportFiles(dir);
     let prior = new Map();
-    try { prior = parseIndex(fs.readFileSync(path.join(dir, INDEX_FILENAME), 'utf8')); } catch {}
+    if (useCache) {
+      try { prior = parseIndex(fs.readFileSync(path.join(dir, INDEX_FILENAME), 'utf8')); } catch {}
+    }
+    return scanFilesSync(dir, listReportFiles(dir), prior);
+  }
+
+  function scanFilesSync(dir, files, prior) {
     const entries = [];
     for (const file of files) {
       const fullPath = path.join(dir, file);
@@ -518,10 +523,8 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
     return entries.sort((a, b) => b.seenAt - a.seenAt);
   }
 
-  async function readHistory(dir, generation, inQueue) {
+  async function scanFiles(dir, prior, generation) {
     const files = await listReportFilesAsync(dir);
-    let prior = new Map();
-    try { prior = parseIndex(await fs.promises.readFile(path.join(dir, INDEX_FILENAME), 'utf8')); } catch {}
     const byId = new Map();
     let changed = false;
     async function readEntry(file) {
@@ -542,10 +545,19 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
     // 有界并发覆盖磁盘等待，按目录原顺序合入，保持同时间条目的排序稳定。
     for (let i = 0; i < files.length; i += 6) {
       if (i) await yieldToMain();
-      if (generation !== warmup) return;
+      if (generation && generation !== warmup) return;
       const entries = await Promise.all(files.slice(i, i + 6).map(readEntry));
       for (const entry of entries) if (entry) byId.set(entry.storageId, entry);
     }
+    return { byId, changed };
+  }
+
+  async function readHistory(dir, generation, inQueue) {
+    let prior = new Map();
+    try { prior = parseIndex(await fs.promises.readFile(path.join(dir, INDEX_FILENAME), 'utf8')); } catch {}
+    const scan = await scanFiles(dir, prior, generation);
+    if (!scan) return;
+    const { byId, changed } = scan;
     async function publish() {
       if (generation !== warmup) return;
       // 本轮扫描开始后已提交的最后一次变更优先。null 是删除墓碑，不能随写队列出队。
@@ -586,7 +598,7 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
     warmup = null;
     reportIndex = readIndexSync(dir);
     indexedDir = dir;
-    if (needsTrim) removeFilesSync(dir, excessFiles());
+    if (needsTrim) trimCommittedSync(dir);
     if (reportIndex.length || needsTrim) refreshIndexSync(dir);
     return reportIndex;
   }
@@ -692,8 +704,31 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
     return reportIndex.slice(maxReports).map(item => `${item.storageId}.json`);
   }
 
+  // size/mtime 只能验证文件未改，不能证明索引中的时间正确。永久删除前核对边界和候选正文。
+  function trimCommittedSync(dir) {
+    if (reportIndex.length <= maxReports) return;
+    const candidates = reportIndex.slice(Math.max(0, maxReports - 1));
+    const checked = scanFilesSync(dir, candidates.map(item => `${item.storageId}.json`), new Map());
+    const times = new Map(checked.map(item => [item.storageId, item.seenAt]));
+    if (candidates.some(item => times.get(item.storageId) !== item.seenAt)) {
+      reportIndex = readIndexSync(dir, false);
+    }
+    removeFilesSync(dir, excessFiles());
+  }
+
   async function trimCommitted(dir, op) {
-    if (reportIndex && reportIndex.length > maxReports) await removeFiles(dir, excessFiles(), op);
+    if (!reportIndex || reportIndex.length <= maxReports) return;
+    const index = reportIndex;
+    for (const entry of index.slice(Math.max(0, maxReports - 1))) {
+      const text = await readReportText(dir, entry);
+      if (index !== reportIndex) return;
+      if (text && Math.trunc(decodeStoredRecord(text.rawJson)?.seenAt) === entry.seenAt) continue;
+      const { byId } = await scanFiles(dir, new Map());
+      if (index !== reportIndex) return;
+      reportIndex = [...byId.values()].sort((a, b) => b.seenAt - a.seenAt);
+      break;
+    }
+    await removeFiles(dir, excessFiles(), op);
   }
 
   function success(op, config) {
@@ -708,18 +743,16 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
     if (op.rejected) return op.rejected;
     const dir = activeDir();
     try {
-      let files;
       ensureCacheSync(dir);
       if (op.record) {
         const file = path.join(dir, op.filename);
         atomicWriteJson(file, op.serialized);
         try { op.record.mtimeMs = fs.statSync(file).mtimeMs; } catch {}
         committed(op.filename, op.record, op.serialized);
-        files = excessFiles();
+        trimCommittedSync(dir);
       } else {
-        files = op.clear ? listReportFiles(dir) : [op.filename];
+        removeFilesSync(dir, op.clear ? listReportFiles(dir) : [op.filename]);
       }
-      removeFilesSync(dir, files);
       refreshIndexSync(dir);
       return success(op, getConfig());
     } catch (err) {

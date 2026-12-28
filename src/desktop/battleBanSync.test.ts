@@ -93,6 +93,7 @@ test('禁选接收器在窗口、剪贴板、快捷键、回填和换局竞态�
     import { useBattleBanSync, decideBanSyncAction } from './battleBanSync';
     import { DesktopBanSync } from '../components/DesktopBanSync';
     import HudStripApp from './HudStripApp';
+    import TelemetryApp from './TelemetryApp';
     import { readBattleReport } from './battleReportData';
     import { updateLiveReport } from './battleReports';
     import { useReportPersistence } from './useReportPersistence';
@@ -212,11 +213,19 @@ test('禁选接收器在窗口、剪贴板、快捷键、回填和换局竞态�
         && guide.stage==='detail' && names()==='精准' && ops()==='砾','team 802 replaced active bans');
       await render(combat);
       check(history.length===beforeDraft,'resumed R8 reset guide');
+      const ownExit={report:{...combat.report,player_conn_states:{1:3}}};
+      const stillPlaying=[{player_conn_states:{1:1,2:3}},{player_conn_states:{1:2}},
+        {hp:{1:0},eliminated:{1:8},player_conn_states:{1:1}}];
+      for(const status of stillPlaying) {
+        await render({...combat,report:{...combat.report,...status}});
+        await render({...draft});
+        check(hook.sync.matchKey==='1:44' && hook.sync.liveRound===8 && names()==='精准','false exit on 310');
+      }
       const nextGame=packet(44,1,known);
       nextGame.report.capture.continuity='b'.repeat(32);
       await render(nextGame);
       check(history.at(-1).newMatch && guide.stage==='picker','new continuity reused the old match number');
-      for(const exit of [{report:null},{reportEnded:true},{status:'paused'},
+      for(const exit of [ownExit,{report:null},{reportEnded:true},{status:'paused'},
         {report:{...combat.report,capture:{...combat.report.capture,phase:'end'}}}]) {
         await render(combat);
         await render({...combat,...exit});
@@ -242,6 +251,15 @@ test('禁选接收器在窗口、剪贴板、快捷键、回填和换局竞态�
       label('R08·4本');
       await show({report:draft.report,overlaySession:'overlay-2'});
       label('R08·4本');
+      for(const status of stillPlaying) {
+        await show({report:{...combat.report,...status}});
+        await show({report:draft.report});
+        label('R08·4本');
+      }
+      await show(ownExit);
+      await show({report:draft.report});
+      label('R01·1本');
+      await show({});
       for(const exit of [{report:null},{reportEnded:true},{status:'starting'},
         {report:{...combat.report,capture:{...combat.report.capture,phase:'end'}}}]) {
         await show(exit);
@@ -255,6 +273,21 @@ test('禁选接收器在窗口、剪贴板、快捷键、回填和换局竞态�
       await show({reportRun:4});
       await show({reportRun:5,report:draft.report});
       label('R01·1本');
+
+      let pushLite;
+      const liteApi={getState:async()=>combat,onState:fn=>{pushLite=fn;return ()=>{};}};
+      await act(async()=>root.render(<TelemetryApp previewApi={liteApi} previewRail={false}/>));
+      const lite=next=>act(async()=>pushLite(next));
+      label('记录中 R08');
+      await lite(draft);
+      label('记录中 R08');
+      for(const exit of [{reportEnded:true},{status:'connecting'},ownExit]) {
+        await lite(combat);
+        await lite({...combat,...exit});
+        await lite(draft);
+        label('记录中');
+        check(!document.body.textContent.includes('记录中 R08'),'Lite revived R8 after exit');
+      }
 
       let setRecords, loads=0, flush;
       const writes=[];
@@ -295,7 +328,7 @@ test('禁选接收器在窗口、剪贴板、快捷键、回填和换局竞态�
   try {
     buildSync({
       stdin: { contents: renderer, loader: 'tsx', resolveDir: import.meta.dirname },
-      loader: { '.css': 'empty' },
+      loader: { '.css': 'empty', '.webp': 'file' },
       bundle: true, outfile: join(dir, 'ui.js'), format: 'iife', jsx: 'automatic',
       define: { 'process.env.NODE_ENV': '"development"', 'import.meta': '{"env":{}}' },
     });

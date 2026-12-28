@@ -1,6 +1,6 @@
 // 青逝痕 Tenkinoko 制作
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire, register } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -314,9 +314,17 @@ test('a team-only draft cannot archive live R8 until exit, end or a new run', ()
   const next = { ...report(44, 1, { 1: {} }), continuity: 'b'.repeat(32) };
   assert.equal(updateLiveReport(active, next, 1, 300).live?.report.current, 1);
   const ended = updateLiveReport(active, { ...eighth, livePhase: 'end' }, 1, 300);
+  const runtime = (self: number | null, conn: number, hp = 10) => updateLiveReport(active, readBattleReport({
+    capture: { match: 44, round: 8, self, continuity: eighth.continuity }, players: {}, rounds: { 8: { phase: 'prep' } },
+    player_conn_states: { 1: conn, 2: 3 }, hp: { 1: hp },
+  }), 1, 300);
+  for (const state of [runtime(1, 1), runtime(1, 2), runtime(1, 1, 0)]) {
+    assert.strictEqual(updateLiveReport(state, draft, 1, 400), state);
+  }
   for (const state of [
     updateLiveReport(active, draft, 2, 400),
     updateLiveReport(active, draft, 1, 400, false),
+    updateLiveReport(runtime(1, 3), draft, 1, 400),
     updateLiveReport(ended, { ...draft, match: 44 }, 1, 400),
     updateLiveReport(updateLiveReport(active, null, 1, 300), { ...draft, match: 44 }, 1, 400),
   ]) {
@@ -3676,6 +3684,70 @@ test('failed early directory choice keeps initialization pending until the origi
   assert.equal(state.initializing, false);
   assert.equal(state.dir, 'original');
   assert.match(state.error, /切换/);
+});
+
+test('deferred legacy load resumes R5 as R6 in a full 100-file store without evicting game 1', async t => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: globalThis });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'window', original);
+    else Reflect.deleteProperty(globalThis, 'window');
+  });
+  const { createReportStore } = createRequire(import.meta.url)('../../electron/report-store.cjs');
+  const dir = mkdtempSync(join(tmpdir(), 'prts-deferred-history-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const options = { userDataDir: dir, defaultDir: join(dir, 'reports') };
+  const seed = createReportStore(options);
+  const frame = (match: number, round: number) => readBattleReport({
+    capture: { match, round, continuity: match.toString(16).padStart(32, '0') },
+    players: {}, rounds: { [round]: { phase: 'prep' } },
+  });
+  for (let i = 1; i <= 100; i++) {
+    const entry = updateLiveReport({ history: [] }, frame(i, i === 100 ? 5 : 1), 1, 1000 + i).live!;
+    assert.equal(seed.saveRecord({ ...entry, label: `本地对局 ${i}` }).ok, true);
+  }
+  const disk = createReportStore({ ...options, asyncIo: true });
+  await disk.warmCacheAsync();
+  const { state, persistence } = historyStore([], { load: disk.loadRecordsAsync, save: disk.saveRecord });
+  persistence.start(true);
+  persistence.start(true, true);
+  state.records = updateLiveReport(state.records, frame(100, 6), 1, 31000, true);
+  assert.equal(await persistence.persist([state.records.live!]), true);
+  assert.equal(state.initializing, false);
+  assert.equal(state.records.live?.storageId, 'report-1100-100');
+  const files = readdirSync(options.defaultDir).filter(file => file.startsWith('report-'));
+  assert.equal(files.length, 100);
+  assert.ok(files.includes('report-1001-1.json'));
+  const records: ReportRecord[] = createReportStore(options).loadRecords().records;
+  const matches = records.filter(item => item.report.continuity === state.records.live?.report.continuity);
+  assert.equal(matches.length, 1);
+  assert.deepEqual(matches[0].report.rounds.map(row => row.number), [5, 6]);
+  assert.equal(records.at(-1)?.report.match, 1);
+});
+
+test('a failed restore releases the latest seeded write; local games and unload do not wait', async () => {
+  let reject!: (error: Error) => void;
+  const gate = new Promise<never>((_, fail) => { reject = fail; });
+  const writes: number[] = [];
+  const { state, persistence } = historyStore([], {
+    load: () => gate,
+    save: async entry => { writes.push(entry.report.current!); return { ok: true }; },
+  });
+  const seeded = { ...report(1, 6, { 6: {} }), continuity: 'a'.repeat(32) };
+  state.records = updateLiveReport(state.records, seeded, 1, 1000);
+  const first = persistence.persist([state.records.live!]);
+  const local = updateLiveReport({ history: [] }, report(2, 1, { 1: {} }), 1, 2000);
+  await persistence.persist([local.live!]);
+  assert.deepEqual(writes, [1]);
+  persistence.flushOnUnload(state.records);
+  assert.deepEqual(writes, [1, 6]);
+  state.records = updateLiveReport(state.records, { ...seeded, current: 7 }, 1, 3000);
+  state.records = updateLiveReport(state.records, null, 1, 3100);
+  const archived = persistence.persist(state.records.history);
+  reject(new Error('disk'));
+  assert.deepEqual(await Promise.all([first, archived]), [true, true]);
+  assert.match(state.error, /读取/);
+  assert.deepEqual(writes, [1, 6, 7]);
 });
 
 test('deferred old shell saves live and archived games, unload and restart before merging late history', async t => {

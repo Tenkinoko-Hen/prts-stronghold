@@ -8,6 +8,7 @@ import {
   rememberReportNumbers,
   recordStorageId,
   removeHistoryRecord,
+  resumePendingRecord,
   type ReportRecord,
   type ReportRecords,
   type ReportStoreBridge,
@@ -103,6 +104,8 @@ export class ReportPersistence {
   private saved = new WeakSet<ReportRecord>();
   private fingerprints = new Map<string, string>();
   private pending = new Map<string, ReportRecord>();
+  private awaitingHistory = new Map<string, ReportRecord>();
+  private restoring?: Promise<boolean>;
   private deleted = new Set<string>();
   private writing?: Promise<boolean>;
   private cancelStart?: () => void;
@@ -146,12 +149,33 @@ export class ReportPersistence {
     this.generation++;
     this.hydrated = false;
     this.pending.clear();
+    this.awaitingHistory.clear();
+    this.restoring = undefined;
   }
 
-  async restore(action: DirectoryAction, previous: ReportRecord[] = []): Promise<void> {
+  async restore(action: DirectoryAction, previous: ReportRecord[] = []): Promise<boolean> {
     const wasReady = this.hydrated;
     // 延迟读取期间已经可能有本局写入。只有切库或卸载才作废旧目录的队列。
     if (action !== 'load') this.cancel();
+    else if (this.restoring) return this.restoring;
+    const gen = this.generation;
+    const prepared: ReportRecord[] = [];
+    const restoring = this.loadHistory(action, previous, wasReady, prepared).then(() => {
+      if (gen !== this.generation) return false;
+      if (!this.awaitingHistory.size) return true;
+      // React 的 setRecords 不保证同步提交，首写也要直接用本次读取的正文认回旧 ID。
+      const loaded = prepared.filter(item => !this.deleted.has(recordStorageId(item)));
+      const entries = [...this.awaitingHistory.values()].map(entry => resumePendingRecord(entry, loaded));
+      this.awaitingHistory.clear();
+      return this.persist(entries);
+    });
+    this.restoring = restoring;
+    const saved = await restoring;
+    if (this.restoring === restoring) this.restoring = undefined;
+    return saved;
+  }
+
+  private async loadHistory(action: DirectoryAction, previous: ReportRecord[], wasReady: boolean, prepared: ReportRecord[]) {
     this.cancelStart?.();
     this.cancelStart = undefined;
     this.started = true;
@@ -178,7 +202,6 @@ export class ReportPersistence {
         this.deleted.clear();
       }
       const saved = this.saved;
-      const prepared: ReportRecord[] = [];
       let published = 0;
       let yields = 0;
       const publish = () => {
@@ -249,7 +272,7 @@ export class ReportPersistence {
       if (gen !== this.generation) return;
       this.setError(action === 'choose' ? '切换保存路径失败，请确认目标文件夹可写入。'
         : action === 'reset' ? '恢复默认路径失败。' : '读取本地战报失败。');
-      if (action !== 'load' && !wasReady) await this.restore('load');
+      if (action !== 'load' && !wasReady) await this.loadHistory('load', [], false, prepared);
     } finally {
       if (gen === this.generation) {
         this.hydrated = true;
@@ -264,6 +287,7 @@ export class ReportPersistence {
     const gen = this.generation;
     this.deleted.add(id);
     this.pending.delete(id);
+    this.awaitingHistory.delete(id);
     this.fingerprints.delete(id);
     this.setRecords(prev => removeHistoryRecord(prev, entry.key));
     const result = await this.store.remove(id).catch(() => ({ ok: false, config: undefined }));
@@ -278,14 +302,21 @@ export class ReportPersistence {
   }
 
   persist(entries: ReportRecord[]): Promise<boolean> {
+    let waitForHistory = false;
     for (const entry of entries) {
-      // 首批历史仍可能重编号；本会话 live 和已归档对局不依赖历史就绪。
       if (!this.hydrated && entry.key.startsWith('saved:')) continue;
       if (this.saved.has(entry) || !isPersistable(entry)) continue;
       const id = recordStorageId(entry);
-      if (!this.deleted.has(id)) this.pending.set(id, entry);
+      if (this.deleted.has(id)) continue;
+      if (!this.hydrated && entry.report.continuity) {
+        this.awaitingHistory.set(id, entry);
+        waitForHistory = true;
+      } else this.pending.set(id, entry);
     }
     if (!this.writing) this.writing = Promise.resolve().then(() => this.writePending());
+    if (waitForHistory) {
+      return Promise.all([this.writing, this.restore('load')]).then(([immediate, resumed]) => immediate && resumed);
+    }
     return this.writing;
   }
 

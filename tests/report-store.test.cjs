@@ -389,6 +389,25 @@ test('index hits skip report reads, size and mtime invalidate individually and a
   assert.deepEqual(JSON.parse(fs.readFileSync(indexFile)).entries, resized);
 });
 
+for (const asyncIo of [false, true]) {
+  test(`${asyncIo ? 'async' : 'sync'} rotation verifies a corrupt seenAt before deleting a report`, async t => {
+    const env = { ...makeTempEnv(t), asyncIo, maxReports: 3 };
+    const store = createReportStore(env);
+    for (let n = 1; n <= 3; n++) assert.equal((await store.saveRecord(sampleRecord(n, 100 + n))).ok, true);
+    const file = path.join(env.defaultDir, '.prts-report-index.json');
+    const index = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.equal(index.entries[0].seenAt, 103);
+    index.entries[0].seenAt = 100;
+    fs.writeFileSync(file, JSON.stringify(index));
+    const reopened = createReportStore(env);
+    if (asyncIo) await reopened.warmCacheAsync();
+    else reopened.loadRecords();
+    assert.equal((await reopened.saveRecord(sampleRecord(4, 104))).ok, true);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).entries.map(item => item.seenAt), [104, 103, 102]);
+    await assertReopened(env, reopened, [4, 3, 2]);
+  });
+}
+
 test('failed index replacement never rejects a report or revives an old file after a delete', async t => {
   const env = seededHistory(t, 2);
   const store = createReportStore(env);

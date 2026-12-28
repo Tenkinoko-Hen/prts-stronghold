@@ -884,12 +884,16 @@ export interface BanPickState {
 export interface CompBanEvaluation {
   comp: MetaCompGuide;
   score: number; // 0 to 100
+  /** 静态攻略占位不参与禁选评分，只有实际评分结果保证带计数。 */
+  unverifiedSubstituteCount?: number;
   status: 'optimal' | 'viable' | 'blocked';
   statusLabel: string;
   blockedReasons: string[];
   safeHighlights: string[];
   pivotAdvice: string;
 }
+
+type ScoredCompBanEvaluation = CompBanEvaluation & { unverifiedSubstituteCount: number };
 
 /**
  * Exact preset from User Image 3 (/assets/aistudio/e540b6bc8f2cdd41866ef02d4a9d7c33_263d6fd8.png):
@@ -1166,7 +1170,7 @@ const COMP_BAN_PROFILES: Record<string, CompBanRuleProfile> = {
 export function evaluateCompUnderBans(
   comp: MetaCompGuide,
   banState: BanPickState
-): CompBanEvaluation {
+): ScoredCompBanEvaluation {
   const confirmed = banState.confirmed === true;
   // 老调用方未传确认位时保留历史禁选预估。显式 false 只禁用替代，不改变刚需判定。
   const legacy = banState.confirmed === undefined;
@@ -1216,6 +1220,7 @@ export function evaluateCompUnderBans(
   }
 
   let score = profile.setupCheck ? 80 : 100;
+  const replaceable = new Set<string>();
   const blockedReasons: string[] = [];
   const safeHighlights: string[] = [];
   let coreUnavailable = false;
@@ -1510,7 +1515,6 @@ export function evaluateCompUnderBans(
     const occupied = new Set(terminalNames);
     for (const op of terminalPhase?.benchOperators ?? []) occupied.add(normalizeBanOperatorName(op.name));
     const level = terminalPhase && terminalShopLevel(terminalPhase.shopTier);
-    const replaceable = new Set<string>();
     const accountAlternative = (name: string, clean: string) => {
       if (!confirmed || !terminalNames.has(clean)) return false;
       if (!level) {
@@ -1710,7 +1714,9 @@ export function evaluateCompUnderBans(
 
   if (score >= 82) {
     status = 'optimal';
-    statusLabel = score === 100 ? '适配100分 · 核心仍需看发牌' : `适配${score}分 · 优先考虑`;
+    statusLabel = replaceable.size > 0
+      ? `适配${score}分 · 含${replaceable.size}核未验替代`
+      : score === 100 ? '适配100分 · 核心仍需看发牌' : `适配${score}分 · 优先考虑`;
   } else if (score >= 50) {
     status = 'viable';
     statusLabel = `适配${score}分 · 需调整组件`;
@@ -1746,6 +1752,7 @@ export function evaluateCompUnderBans(
   return {
     comp,
     score,
+    unverifiedSubstituteCount: replaceable.size,
     status,
     statusLabel: missing ? `资料不足：${missing}` : statusLabel,
     blockedReasons,
@@ -1757,7 +1764,7 @@ export function evaluateCompUnderBans(
 export function rankCompsByBanState(
   comps: MetaCompGuide[],
   banState: BanPickState
-): CompBanEvaluation[] {
+): ScoredCompBanEvaluation[] {
   const evaluations = comps.map((c) => evaluateCompUnderBans(c, banState));
   return evaluations.sort((a, b) => b.score - a.score);
 }

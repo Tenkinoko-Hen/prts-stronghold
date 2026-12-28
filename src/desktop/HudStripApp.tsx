@@ -2264,6 +2264,9 @@ export default function HudStripApp({
       }),
     [isLiteBrand, isLiveHudReport, parsed, poolAlertTargetKeys, ribbonBans],
   );
+  const [showAllPoolAlerts, setShowAllPoolAlerts] = useState(false);
+  const hasMorePoolAlerts = deckPoolAlerts.length > 2;
+  useEffect(() => setShowAllPoolAlerts(false), [matchKey, hasMorePoolAlerts]);
 
   const showRibbonSummary = isRibbonV2 && !ribbonExpanded && !isLiveBossRibbon && !isLiveCombatLeakRibbon
     && !prepReminders.length && !prepReadyState?.soloBottleneckSeat && !deckPoolAlerts.length;
@@ -4124,7 +4127,7 @@ export default function HudStripApp({
                   role="status"
                 >
                   <div className="d-hud-v2-pool-alert-rows">
-                    {deckPoolAlerts.slice(0, 2).map((alert) => (
+                    {(showAllPoolAlerts ? deckPoolAlerts : deckPoolAlerts.slice(0, 2)).map((alert) => (
                       <div key={`pool-alert-${alert.charId}-${alert.tier}`} className={`d-hud-v2-pool-alert-row is-${alert.severity}`}>
                         <span className="d-hud-v2-pool-alert-tag">
                           {alert.severity === 'empty' ? '库空' : '告急'}
@@ -4135,8 +4138,15 @@ export default function HudStripApp({
                       </div>
                     ))}
                   </div>
-                  {deckPoolAlerts.length > 2 && (
-                    <span className="d-hud-v2-pool-alert-more">+{deckPoolAlerts.length - 2}</span>
+                  {hasMorePoolAlerts && (
+                    <button
+                      type="button"
+                      className="d-hud-v2-pool-alert-more"
+                      aria-expanded={showAllPoolAlerts}
+                      onClick={() => setShowAllPoolAlerts(all => !all)}
+                    >
+                      {showAllPoolAlerts ? '收起' : `+${deckPoolAlerts.length - 2} 全部`}
+                    </button>
                   )}
                 </div>
               )}

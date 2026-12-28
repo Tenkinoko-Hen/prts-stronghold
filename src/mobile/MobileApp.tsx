@@ -39,7 +39,7 @@ import {
   rankCompsByBanState,
   VISIBLE_BAN_OPERATORS,
 } from '../utils/tacticalLogic';
-import { MOBILE_FAVORITES_KEY, MOBILE_SESSION_KEY, mobileReducer, restoreFavorites, restoreSession, toggleFavoriteId, type OperatorOwnership } from './mobileSession';
+import { MOBILE_FAVORITES_KEY, MOBILE_SESSION_KEY, isVpnConflictError, mobileReducer, restoreFavorites, restoreSession, toggleFavoriteId, type OperatorOwnership } from './mobileSession';
 import { useCovenantScanner } from './CovenantScanner';
 import type { CovenantScan } from './covenantScan';
 import {
@@ -229,6 +229,8 @@ function revealActiveHorizontalItem(el: HTMLElement | null) {
 
 type MobileStep = 'ban' | 'plans' | 'guide' | 'report' | 'library';
 type PlanPoolTab = 's1' | 's0' | 'local';
+const OV_PICKER_PAGE_SIZE = 30;
+const OV_PICKER_LABELS: Record<PlanPoolTab, string> = { s1: '序列 I 阵容', local: '本地阵容', s0: '序列 0 阵容' };
 type OverlayDrawerTab = 'round' | 'roster' | 'equip' | 'board' | 'deck' | 'telem';
 interface PrtsOverlayHudV2Bridge extends AndroidHudBridge {
   getCurrentRound?(): number;
@@ -427,6 +429,8 @@ function MobileWorkspace(props: MobileAppProps) {
   const [ovPickerOpen, setOvPickerOpen] = useState(() => Boolean(props?.initialOvPickerOpen));
   const [ovPickerPool, setOvPickerPool] = useState<PlanPoolTab>(() => props?.initialOvPickerPool ?? 's1');
   const [ovPickerQuery, setOvPickerQuery] = useState('');
+  const [ovPickerExpanded, setOvPickerExpanded] = useState(false);
+  useEffect(() => setOvPickerExpanded(false), [ovPickerPool, ovPickerQuery, ovPickerOpen]);
   const [confirmReset, setConfirmReset] = useState<ReturnType<typeof resetConfirmation> | null>(null);
   const ovSearchInputRef = useRef<HTMLInputElement>(null);
   const handleSelectTheme = useCallback((next: DesktopThemeId) => {
@@ -714,6 +718,8 @@ function MobileWorkspace(props: MobileAppProps) {
     if (!q) return ovPickerSourcePool;
     return ovPickerSourcePool.filter(item => matchesPlanSearch(item.comp.id, q));
   }, [ovPickerSourcePool, ovPickerQuery, matchesPlanSearch]);
+  const ovVisibleComps = ovPickerOpen && !ovPickerExpanded ? ovFilteredComps.slice(0, OV_PICKER_PAGE_SIZE) : ovFilteredComps;
+  const ovPickerRemaining = ovFilteredComps.length - ovVisibleComps.length;
   const blocked = useMemo(() => ranked.filter(item => {
     if (item.status !== 'blocked') return false;
     if (planPool === 'local') {
@@ -1427,8 +1433,8 @@ function MobileWorkspace(props: MobileAppProps) {
         )}
 
         {showOvCaptureBanner && (() => {
-          const capErr = captureSync.capture?.status === 'error' ? captureSync.capture.message : '';
-          const isVpnConflict = Boolean(capErr && /加速器|其他 VPN|梯子/.test(capErr));
+          const isVpnConflict = isVpnConflictError(capture);
+          const capErr = capture?.status === 'error' ? capture.message || (isVpnConflict ? '检测到系统正在使用其他 VPN' : '本机抓包启动失败') : '';
           return (
             <div className={`m-ov-capture-banner${capErr ? ' is-error' : ''}`} role={capErr ? 'alert' : 'status'}>
               <span className="m-ov-capture-banner-text">
@@ -1482,8 +1488,8 @@ function MobileWorkspace(props: MobileAppProps) {
                   ref={ovSearchInputRef}
                   type="search"
                   className="m-ov-picker-input"
-                  aria-label="搜索序列 I 阵容或干员名"
-                  placeholder="搜序列 I 阵容 / 干员名（支持拼音外号）…"
+                  aria-label={`搜索${OV_PICKER_LABELS[ovPickerPool]}或干员名`}
+                  placeholder={`搜${OV_PICKER_LABELS[ovPickerPool]} / 干员名（支持拼音外号）…`}
                   value={ovPickerQuery}
                   onChange={e => setOvPickerQuery(e.target.value)}
                 />
@@ -1527,8 +1533,8 @@ function MobileWorkspace(props: MobileAppProps) {
                 </button>
               </div>
             </div>
-            <div className="m-ov-picker-list">
-              {ovFilteredComps.length > 0 ? ovFilteredComps.slice(0, 30).map(({ comp: item, score, status, statusLabel, blockedReasons }) => {
+            <div className="m-ov-picker-list" key={`${ovPickerPool}:${ovPickerQuery}`}>
+              {ovVisibleComps.length > 0 ? ovVisibleComps.map(({ comp: item, score, status, statusLabel, blockedReasons }) => {
                 const isCur = item.id === session.compId;
                 const isFav = favSet.has(item.id);
                 const mainOps = item.phases[item.phases.length - 1]?.fieldOperators?.slice(0, 4).map(o => canonicalOpName(o.name)).join('/') || '';
@@ -1541,7 +1547,8 @@ function MobileWorkspace(props: MobileAppProps) {
                   >
                     <div className="m-ov-picker-item-main">
                       <strong>{isFav ? '★ ' : ''}{item.title}</strong>
-                      <small>{item.difficulty}{blockedReasons.length > 0 ? ` · ${summarizeBlockedReasons(blockedReasons, statusLabel)}` : ''}{mainOps ? ` · ${mainOps}` : ''}</small>
+                      <small>{item.difficulty}{mainOps ? ` · 主力：${mainOps}` : ''}</small>
+                      {blockedReasons.length > 0 && <small>{summarizeBlockedReasons(blockedReasons, statusLabel)}</small>}
                     </div>
                     <span className={`m-score-badge is-${resolveCompScoreTier(score, status)}`}>{score}分</span>
                     <span className="m-ov-picker-item-action">{isCur ? '当前' : '切换'}</span>
@@ -1555,6 +1562,11 @@ function MobileWorkspace(props: MobileAppProps) {
                       ? '暂无本地导入阵容，可点右上「分享码」导入。'
                       : '当前序列暂无可用推荐阵容，可点「禁选」核对受限项。'}
                 </div>
+              )}
+              {ovPickerRemaining > 0 && (
+                <button type="button" className="m-ov-picker-more" onClick={() => setOvPickerExpanded(true)}>
+                  展开剩余 {ovPickerRemaining} 套（共 {ovFilteredComps.length} 套）<ChevronDown size={14} aria-hidden="true" />
+                </button>
               )}
             </div>
           </section>

@@ -170,6 +170,54 @@ test('computeDeckPoolAlerts enforces total silence when all targets have remaini
   assert.deepEqual(alerts, []);
 });
 
+test('当局同盟约备选优先同阶和余量，排除他席、未解锁、禁选与容量待核的牌', () => {
+  const target = { char_id: 'char_274_astesi', name: '星极', tier: 2, bonds: ['lethaniaShip', 'arcaneShip'],
+    total_copies: 14, taken_total: 14, remaining: 0, taken_by: { 2: 2 } };
+  const candidate = { tier: 2, bonds: ['arcaneShip'], total_copies: 14, taken_total: 0, remaining: 14 };
+  const report = makeDeckAlertReport({ shopLevel: 3, operators: [
+    target,
+    { ...candidate, char_id: 'peer', name: '他席', personal_seat: 2 },
+    { ...candidate, char_id: 'banned', name: '已禁' },
+    { ...candidate, char_id: 'held', name: '留牌' },
+    { ...candidate, char_id: 'locked', name: '未解锁', tier: 4 },
+    { ...candidate, char_id: 'unknown', name: '容量待核', capacity_unverified: true },
+    { ...candidate, char_id: 'same', name: '同阶', taken_total: 12, remaining: 2, personal_seat: 1 },
+    { ...candidate, char_id: 'less', name: '少量', tier: 3, taken_total: 11, remaining: 3 },
+    { ...candidate, char_id: 'more', name: '充裕', tier: 3, bonds: ['lethaniaShip'], taken_total: 10, remaining: 4 },
+  ] });
+  report.bannedCharIds = ['banned'];
+  const input = { report, live: true, targetKeys: ['星极', 'exclude:held'] };
+  const [alert] = computeDeckPoolAlerts(input);
+  assert.deepEqual(alert.substitutes, [
+    { charId: 'same', name: '同阶', tier: 2, remaining: 2 },
+    { charId: 'more', name: '充裕', tier: 3, remaining: 4 },
+  ]);
+  assert.match(alert.detailLabel, /队友持有 队友A×2 · 建议停 D，可转留同盟约备选 同阶\(余2\)、充裕\(余4\)/);
+  report.lineups[1].shopLevel = null;
+  assert.deepEqual(computeDeckPoolAlerts({ ...input, report: { ...report, shopLevels: { 2: 6 },
+    lineups: { ...report.lineups, 2: { ...report.lineups[1], shopLevel: 6 } } } })[0].substitutes, []);
+});
+
+test('共享盟约已禁或只余一张时仅提示停 D；无牌池不推测', () => {
+  const report = makeDeckAlertReport({ operators: [
+    { char_id: 'char_274_astesi', name: '星极', tier: 2, bonds: ['lethaniaShip', 'arcaneShip'], total_copies: 14, taken_total: 13, remaining: 1 },
+    { char_id: 'only-banned', name: '仅共享禁选', tier: 2, bonds: ['lethaniaShip', 'swiftShip'], total_copies: 14, remaining: 14 },
+    { char_id: 'scarce', name: '也告急', tier: 2, bonds: ['arcaneShip'], total_copies: 14, taken_total: 13, remaining: 1 },
+  ] });
+  const input = { report, live: true, targetKeys: ['星极'] };
+  for (const bans of [
+    { report: { ...report, bannedCovenants: ['莱塔尼亚'] } },
+    { bannedCovenants: ['莱塔尼亚'] },
+    { targetKeys: ['星极', 'exclude-covenant:莱塔尼亚'] },
+  ]) {
+    const [alert] = computeDeckPoolAlerts({ ...input, ...bans });
+    assert.deepEqual(alert.substitutes, []);
+    assert.match(alert.detailLabel, /建议停 D$/);
+    assert.doesNotMatch(alert.detailLabel, /备选/);
+  }
+  assert.deepEqual(computeDeckPoolAlerts({ ...input, report: { ...report, deckPool: null } }), []);
+});
+
 test('computeDeckPoolAlerts reports empty (0/M) with peer names & scarce (1/M) with exact computeOperatorOdds probabilities', () => {
   const report = makeDeckAlertReport({
     shopLevel: 6,
@@ -221,7 +269,7 @@ test('computeDeckPoolAlerts reports empty (0/M) with peer names & scarce (1/M) w
   assert.equal(scarceAlert.ribbonLabel, `⚠ 维什戴尔 告急(余1/5 · ${expPct}%)`);
   assert.equal(
     scarceAlert.detailLabel,
-    `维什戴尔 牌池告急 (余1/5 · 单刷 ${expPct}% / 5刷 ${expFivePct}%) · 队友持有 队友B×2 · 注意防抢完`,
+    `维什戴尔 牌池告急 (余1/5 · 单刷 ${expPct}% / 5刷 ${expFivePct}%) · 队友持有 队友B×2 · 建议停 D`,
   );
 });
 

@@ -60,6 +60,7 @@ import {
 } from '../utils/tacticalLogic';
 import { matchesOperatorQuery } from '../data/operatorSearchAlias';
 import {
+  DEFAULT_SOURCE_FILTER,
   filterAndSortEvaluations,
   loadFavoriteCompIds,
   resolveCompSourceKind,
@@ -1129,6 +1130,8 @@ export function PlazaApp() {
   }, [evaluations]);
 
   const activeHomeSequence: CompSequenceId = heroSequenceManual ?? CURRENT_SEQUENCE_ID;
+  const homeSequenceLabel = activeHomeSequence === 'seq1' ? '序列 I' : '序列 0';
+  const otherHomeSequence = SEQUENCE_OPTIONS.find(opt => opt.id !== activeHomeSequence)!;
 
   const homeSeqEvaluations = useMemo(
     () => evaluations.filter(ev => resolveCompSequence(ev.comp.seasonId) === activeHomeSequence),
@@ -1211,19 +1214,22 @@ export function PlazaApp() {
 
   const mobileFilterSummary = useMemo(() => {
     const seqLabel = sequence === 'seq1' ? '序列I' : '序列0';
-    const srcLabel = sourceFilter.tags[0] === 'local'
+    const srcLabel = sourceFilter.all ? '全部' : sourceFilter.tags[0] === 'local'
       ? '本地'
       : sourceFilter.tags[0] === 'favorite'
         ? '收藏'
         : '线上';
     const diffLabel = difficulty === '全部' ? '' : `·${difficulty.slice(0, 2)}`;
     return `${seqLabel}·${srcLabel}${diffLabel}`;
-  }, [difficulty, sequence, sourceFilter.tags]);
+  }, [difficulty, sequence, sourceFilter]);
   const mobileSecondaryFilterActive = sequence !== CURRENT_SEQUENCE_ID
     || sourceFilter.tags[0] !== 'online'
     || difficulty !== '全部';
 
-  const homeQuickPicks = useMemo(() => homeSeqEvaluations.slice(0, 3), [homeSeqEvaluations]);
+  const homeQuickPicks = useMemo(() => (
+    totalBanCount > 0 ? homeSeqEvaluations.filter(ev => ev.status !== 'blocked') : homeSeqEvaluations
+  ).slice(0, 3), [homeSeqEvaluations, totalBanCount]);
+  const allHomePicksBlocked = homeSeqEvaluations.length > 0 && homeQuickPicks.length === 0;
 
   const homeSeqPlazaCount = useMemo(
     () => homeSeqEvaluations.filter(ev => resolveCompSourceKind(ev.comp) === 'plaza').length,
@@ -2256,15 +2262,20 @@ export function PlazaApp() {
                       <div className="wp-qf-results">
                         <div className="wp-qf-res-head">
                           <strong>
-                            {totalBanCount > 0
-                              ? `${activeHomeSequence === 'seq1' ? '序列 I' : '序列 0'} 禁选下最稳推荐（Top 3）`
-                              : `${activeHomeSequence === 'seq1' ? '序列 I' : '序列 0'} 首选阵容（Top 3）`}
+                            {homeSequenceLabel} {totalBanCount > 0 ? '禁选下最稳推荐' : '首选阵容'}（Top 3）
                           </strong>
                           <button
                             type="button"
                             className="d-text-button"
                             onClick={() => {
                               setSequence(activeHomeSequence);
+                              if (allHomePicksBlocked) {
+                                setSourceFilter(DEFAULT_SOURCE_FILTER);
+                                setSearchQuery('');
+                                setCoreCovFilter('');
+                                setDifficulty('全部');
+                                setSortMode('fit');
+                              }
                               navigate('/plaza', { resetScroll: true });
                             }}
                           >
@@ -2310,10 +2321,12 @@ export function PlazaApp() {
                             })
                           ) : (
                             <div className="wp-qf-empty">
-                              <span>当前「序列 I」暂无已录入阵容，可套用默认模板创作或切回「序列 0」查阅经典公式。</span>
+                              <span>{allHomePicksBlocked
+                                ? '当前禁选下暂无稳妥推荐（均命中核心禁选），可点击「完整排序」查看受限详情或切换序列。'
+                                : `当前「${homeSequenceLabel}」暂无已录入阵容。`}</span>
                               <div className="d-inline">
-                                <button type="button" className="d-button d-small" onClick={() => setHeroSequenceManual('seq0')}>
-                                  看序列 0 ({sequenceCounts.seq0})
+                                <button type="button" className="d-button d-small" onClick={() => setHeroSequenceManual(otherHomeSequence.id)}>
+                                  看{otherHomeSequence.label} ({sequenceCounts[otherHomeSequence.id]})
                                 </button>
                                 {isDesktopViewport && (
                                   <button type="button" className="d-button d-small d-primary" onClick={handleOpenWorkshopWithDefaultTemplate}>
@@ -2361,13 +2374,13 @@ export function PlazaApp() {
 
             <div className="wp-home-body">
               {/* 1. 5-Column Stats Ribbon */}
-              <PlazaStatsRibbon catalog={seasonCatalog} totalCompsCount={sequenceCounts.seq1 > 0 ? sequenceCounts.seq1 : 57} />
+              <PlazaStatsRibbon catalog={seasonCatalog} totalCompsCount={sequenceCounts.seq1} />
 
               {/* 2. 5-Channel Features Showcase */}
               <PlazaFeaturesShowcase
                 catalog={seasonCatalog}
                 motionEnabled={motionEnabled}
-                compsCount={sequenceCounts.seq1 > 0 ? sequenceCounts.seq1 : 57}
+                compsCount={sequenceCounts.seq1}
                 onNavigate={navigate}
                 onOpenImport={handleOpenImportFromShowcase}
                 onOpenDownload={handleOpenDownloadFromShowcase}
@@ -2413,7 +2426,7 @@ export function PlazaApp() {
                         navigate('/plaza', { resetScroll: true });
                       }}
                     >
-                      全部 {activeHomeSequence === 'seq1' ? (sequenceCounts.seq1 || 57) : sequenceCounts.seq0} 套{activeHomeSequence === 'seq1' ? '序列 I ' : '序列 0 '}阵容 <ArrowRight size={12} />
+                      全部 {sequenceCounts[activeHomeSequence]} 套{homeSequenceLabel} 阵容 <ArrowRight size={12} />
                     </button>
                   </div>
                 </div>
@@ -2434,13 +2447,11 @@ export function PlazaApp() {
                   ))}
                   {!homeSpotlightComps.length && (
                     <div className="d-panel wp-empty">
-                      <p>当前筛选下「{activeHomeSequence === 'seq1' ? '序列 I' : '序列 0'}」暂无匹配阵容。</p>
+                      <p>当前筛选下「{homeSequenceLabel}」暂无匹配阵容。</p>
                       <div className="d-inline">
-                        {activeHomeSequence === 'seq1' && (
-                          <button type="button" className="d-button d-small" onClick={() => setHeroSequenceManual('seq0')}>
-                            查看序列 0 历史经典阵容 ({sequenceCounts.seq0} 套)
-                          </button>
-                        )}
+                        <button type="button" className="d-button d-small" onClick={() => setHeroSequenceManual(otherHomeSequence.id)}>
+                          查看{otherHomeSequence.label}阵容 ({sequenceCounts[otherHomeSequence.id]} 套)
+                        </button>
                         {isDesktopViewport && (
                           <button type="button" className="d-button d-primary d-small" onClick={handleOpenWorkshopWithDefaultTemplate}>
                             <Sparkles size={13} />套用官方默认模板创作序列 I 阵容

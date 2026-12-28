@@ -4946,7 +4946,7 @@ html.prts-hud-safe-gpu #root {
 }
 
 /* 4. Wave warning shares the ribbon's height budget with prep and the drawer. */
-.d-hud-v2-shell.is-expanded:has(.d-hud-flying-alert) {
+.d-hud-v2-shell.is-expanded:has(.d-hud-flying-alert, .d-hud-v2-pool-alert-bar) {
   box-sizing: border-box;
   max-height: 494px;
 }
@@ -4954,7 +4954,8 @@ html.prts-hud-safe-gpu #root {
 .d-hud-flying-alert ~ .d-hud-v2-card .d-hud-v2-body {
   min-height: 0;
 }
-.d-hud-flying-alert ~ .d-hud-v2-card .d-hud-v2-body {
+.d-hud-flying-alert ~ .d-hud-v2-card .d-hud-v2-body,
+.d-hud-v2-card:has(.d-hud-v2-pool-alert-bar) .d-hud-v2-body {
   overflow-y: auto;
 }
 .d-hud-flying-alert {
@@ -5472,6 +5473,7 @@ html.prts-hud-safe-gpu #root {
 }
 
 .d-hud-v2-pool-alert-bar {
+  flex: none;
   width: 100%;
   box-sizing: border-box;
   display: flex;
@@ -5496,6 +5498,9 @@ html.prts-hud-safe-gpu #root {
 .d-hud-v2-pool-alert-rows {
   flex: 1 1 auto;
   min-width: 0;
+  max-height: 148px;
+  overflow-y: auto;
+  scrollbar-width: thin;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -5538,15 +5543,21 @@ html.prts-hud-safe-gpu #root {
 
 .d-hud-v2-pool-alert-more {
   flex: none;
-  padding: 1px 5px;
+  cursor: pointer;
+  padding: 4px 6px;
   border-radius: 2px;
   border: 1px solid var(--hud2-line);
   background: var(--hud2-track-bg);
-  color: var(--hud2-muted);
+  color: var(--hud2-text);
   font-family: var(--font-mono, "MiSans", monospace);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   white-space: nowrap;
+}
+
+.d-hud-v2-pool-alert-more:is(:hover, :focus-visible) {
+  border-color: var(--hud2-accent);
+  color: var(--hud2-accent);
 }
 
 /* HUD v2 Stacks Dual-Layer Area Tab */

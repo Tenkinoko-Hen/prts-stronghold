@@ -20,7 +20,7 @@ import { isOverlayRuntime, readBestNativeLiveRound, resetRoundSync, takeScannedR
 import { consumeHomeAction, homeBridge } from './homeAction';
 import { listenForDrawerWake } from './useAndroidHudPrefs';
 import { CollapsedFrameControls } from './CollapsedFrameControls';
-import { emptySession, MOBILE_SESSION_KEY, mobileReducer, nextOwnershipState, restoreFavorites, restoreSession, toggleFavoriteId } from './mobileSession';
+import { emptySession, isVpnConflictError, MOBILE_SESSION_KEY, mobileReducer, nextOwnershipState, restoreFavorites, restoreSession, toggleFavoriteId } from './mobileSession';
 
 const assetHook = `
 const ASSET_EXTS = ['.css', '.webp', '.png', '.jpg', '.jpeg', '.svg', '.woff2'];
@@ -266,6 +266,24 @@ function liveCapture(): MobileCaptureState {
       shopLevel: 3, leaked: 0, assisted: 0, covered: 0, escaped: 0 }],
   };
 }
+
+test('接管仅限停抓错误；结构化冲突标志与错误码优先于旧桥提示', async () => {
+  const { readMobileCapturePoll } = await import('./MobileCapturePanel');
+  const error = { ...liveCapture(), running: false, status: 'error', message: '检测到系统已开启加速器/梯子或其他 VPN：为防明日方舟掉线已暂停接管。' };
+  const conflict = (fields: Record<string, unknown>) => isVpnConflictError(readMobileCapturePoll({
+    getState: () => JSON.stringify({ ...error, ...fields }),
+    isRunning: () => false, start() {}, stop() {}, reset() {},
+  }).state);
+  assert.equal(conflict({}), true);
+  assert.equal(conflict({ message: '网络通道已占用', vpnConflict: true }), true);
+  assert.equal(conflict({ message: '', errorCode: 'VPN_CONFLICT' }), true);
+  assert.equal(conflict({ vpnConflict: false, errorCode: 'VPN_CONFLICT' }), false);
+  assert.equal(conflict({ errorCode: 'PERMISSION_DENIED' }), false);
+  assert.equal(conflict({ message: '未授权' }), false);
+  assert.equal(conflict({ status: 'idle', vpnConflict: true }), false);
+  assert.equal(conflict({ running: true, vpnConflict: true }), false);
+  assert.equal(isVpnConflictError(null), false);
+});
 
 test('阵容重置读实时快照：结算、观战、选禁、疑似断线和读取失败均保留 Ban，离局不回灌', async () => {
   const { readMobileCapturePoll, shouldResetBans, shouldEmitMobileAutoSync } = await import('./MobileCapturePanel');
@@ -1282,6 +1300,18 @@ test('悬浮抽屉移除扫盟约入口、禁选红标激活、分档评分胶�
   assert.doesNotMatch(runningHtml, /m-ov-picker-chip is-ban-active/);
   assert.doesNotMatch(runningHtml, /m-ov-capture-banner/);
   assert.doesNotMatch(runningHtml, /m-ov-tabs|m-ov-body|自定义描框库/);
+  assert.match(runningHtml, /aria-label="搜索序列 0 阵容或干员名" placeholder="搜序列 0 阵容/);
+  const total = Number(runningHtml.match(/序列0 \((\d+)\)/)?.[1]);
+  assert.ok(total > 30);
+  assert.equal(runningHtml.match(/class="m-ov-picker-item(?: is-cur)?"/g)?.length, 30);
+  assert.ok(runningHtml.includes(`展开剩余 ${total - 30} 套（共 ${total} 套）`));
+  for (const [pool, label] of [['s1', '序列 I 阵容'], ['local', '本地阵容']] as const) {
+    const html = withOverlayEnv(makeCaptureBridge(true), emptySession(), () =>
+      renderToStaticMarkup(createElement(MobileApp, { initialOvPickerOpen: true, initialOvPickerPool: pool })),
+    );
+    assert.ok(html.includes(`aria-label="搜索${label}或干员名" placeholder="搜${label}`));
+    assert.doesNotMatch(html, /m-ov-picker-more/);
+  }
   const guideHtml = withOverlayEnv(makeCaptureBridge(true), emptySession(), () =>
     renderToStaticMarkup(createElement(MobileApp, {})),
   );

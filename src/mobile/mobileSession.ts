@@ -6,6 +6,18 @@ import {
   type BanPickState,
 } from '../utils/tacticalLogic';
 import { parseCovenantScan, type CovenantScan } from './covenantScan';
+import type { MobileCaptureState } from './MobileCapturePanel';
+
+export function isVpnConflictError(capture: (Pick<MobileCaptureState, 'running' | 'status' | 'message'> & {
+  vpnConflict?: boolean;
+  errorCode?: string;
+}) | null): boolean {
+  if (capture?.status !== 'error' || capture.running) return false;
+  if (capture.vpnConflict !== undefined) return capture.vpnConflict === true;
+  if (capture.errorCode !== undefined) return capture.errorCode === 'VPN_CONFLICT' || capture.errorCode === 'vpn_conflict';
+  // 旧版抓包桥只传状态和提示文字。
+  return /加速器|其他 VPN|梯子/.test(capture.message);
+}
 
 export type MobileStep = 'ban' | 'plans' | 'guide' | 'report' | 'library';
 export type OperatorOwnership = 'owned' | 'elite';

@@ -1,6 +1,7 @@
 // 青逝痕 Tenkinoko 制作
 import { REPORT_SEATS, type BattleReport } from './battleReportData';
 import { isArchivedBattleReport } from './battleReports';
+import type { DeckPoolOperator } from './combatTelemetry';
 import { normalizeOperatorName } from './covenantBonds';
 import { computeOperatorOdds, getOperatorUpgradeNum } from './deckPoolMath';
 import { isOperatorBlockedByBans, type ShopTargetEntry } from './shopTargetStore';
@@ -25,6 +26,7 @@ export interface DeckPoolAlertItem {
   expectedRolls: number | null;
   selfOwned: number;
   peers: DeckPoolAlertPeer[];
+  substitutes: Array<{ charId: string; name: string; tier: number; remaining: number }>;
   reason: 'chase-gold' | 'target';
   ribbonLabel: string;
   detailLabel: string;
@@ -169,7 +171,25 @@ export function resolveShopAlertKeys(report: BattleReport, keys: Iterable<string
       cid || name, covenants, excluded, bonds?.length ? bonds : slot?.covenants,
     ));
   }
-  return { excluded, targets, isBlocked };
+  return { excluded, targets, isBlocked, bannedCovenants: covenants };
+}
+
+function findPoolSubstitutes(
+  target: DeckPoolOperator, operators: DeckPoolOperator[], selfSeat: number | null,
+  shopLevel: number, { bannedCovenants, isBlocked }: ReturnType<typeof resolveShopAlertKeys>,
+): DeckPoolAlertItem['substitutes'] {
+  const bonds = target.covenants.filter(bond => !bannedCovenants.has(bond));
+  if (!shopLevel || !bonds.length) return [];
+
+  const candidates: DeckPoolAlertItem['substitutes'] = [];
+  for (const { charId, name, tier, remaining, personalSeat, covenants } of operators) {
+    if (charId === target.charId || tier > shopLevel || (personalSeat != null && personalSeat !== selfSeat)) continue;
+    if (remaining === null || remaining < 2 || name === charId) continue;
+    if (!covenants.some(bond => bonds.includes(bond)) || isBlocked(charId, normalizeOperatorName(name), covenants)) continue;
+    candidates.push({ charId, name, tier, remaining });
+  }
+  const priority = (tier: number) => tier === target.tier ? 0 : tier <= target.tier + 1 ? 1 : 2;
+  return candidates.sort((a, b) => priority(a.tier) - priority(b.tier) || b.remaining - a.remaining).slice(0, 2);
 }
 
 /**
@@ -197,15 +217,13 @@ export function computeDeckPoolAlerts(input: {
 
   const selfSeat = resolveSelfSeat(report);
   const selfLineup = selfSeat !== null ? report.lineups[selfSeat] : undefined;
-  const liveShopLevel = (selfSeat !== null
-    ? (Math.max(selfLineup?.shopLevel ?? 0, report.shopLevels?.[selfSeat] ?? 0) || undefined)
-    : undefined)
-    ?? Object.values(report.lineups ?? {}).find(l => l.shopLevel)?.shopLevel
-    ?? 1;
+  const selfShopLevel = selfSeat !== null ? Math.max(selfLineup?.shopLevel ?? 0, report.shopLevels?.[selfSeat] ?? 0) : 0;
+  const liveShopLevel = selfShopLevel || Object.values(report.lineups ?? {}).find(l => l.shopLevel)?.shopLevel || 1;
 
   const { byChar, byName, ownedGolden } = collectBoardNormalMaps(report);
   const { chaseGold } = collectChaseGoldTargets(report);
-  const { isBlocked, targets: normalizedTargets } = resolveShopAlertKeys(report, targetKeys, isLiteBrand, input.bannedCovenants);
+  const alertKeys = resolveShopAlertKeys(report, targetKeys, isLiteBrand, input.bannedCovenants);
+  const { isBlocked, targets: normalizedTargets } = alertKeys;
 
   const alerts: DeckPoolAlertItem[] = [];
 
@@ -255,9 +273,13 @@ export function computeDeckPoolAlerts(input: {
       ? `✕ ${op.name} 库空(0/${op.totalCopies})`
       : `⚠ ${op.name} 告急(余1/${op.totalCopies}${pct ? ` · ${pct}` : ''})`;
 
-    const detailLabel = severity === 'empty'
-      ? `${op.name} ${op.personalSeat ? '个人' : '公共'}池已空 (0/${op.totalCopies})${peersText ? ` · 队友持有 ${peersText}` : ''} · 建议停 D`
-      : `${op.name} 牌池告急 (余1/${op.totalCopies}${pct ? ` · 单刷 ${pct} / 5刷 ${fivePct}` : ''})${peersText ? ` · 队友持有 ${peersText}` : ''}${op.personalSeat ? '' : ' · 注意防抢完'}`;
+    // 备选必须在本人当前商店可刷，不能借队友本数推断。
+    const substitutes = findPoolSubstitutes(op, report.deckPool.operators, selfSeat, selfShopLevel, alertKeys);
+    const stock = severity === 'empty'
+      ? `${op.name} ${op.personalSeat ? '个人' : '公共'}池已空 (0/${op.totalCopies})`
+      : `${op.name} 牌池告急 (余1/${op.totalCopies}${pct ? ` · 单刷 ${pct} / 5刷 ${fivePct}` : ''})`;
+    const options = substitutes.map(item => `${item.name}(余${item.remaining})`).join('、');
+    const detailLabel = `${stock}${peersText ? ` · 队友持有 ${peersText}` : ''} · 建议停 D${options ? `，可转留同盟约备选 ${options}` : ''}`;
 
     alerts.push({
       charId: op.charId,
@@ -271,6 +293,7 @@ export function computeDeckPoolAlerts(input: {
       expectedRolls: odds.expectedRolls,
       selfOwned,
       peers,
+      substitutes,
       reason: isChaseGold ? 'chase-gold' : 'target',
       ribbonLabel,
       detailLabel,

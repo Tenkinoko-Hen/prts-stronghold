@@ -196,6 +196,7 @@ test('buildHudMiniSummary covers Boss, Leak, Intel, and Idle stages with priorit
     expectedRolls: null,
     selfOwned: 2,
     peers: [],
+    substitutes: [],
     reason: 'chase-gold' as const,
     ribbonLabel: '✕ 黑键 库空(0/5)',
     detailLabel: '黑键 公共池已空 (0/5) · 建议停 D',
@@ -251,7 +252,7 @@ test('buildHudMiniSummary covers Boss, Leak, Intel, and Idle stages with priorit
       severity: 'scarce',
       remaining: 1,
       ribbonLabel: '⚠ 维什戴尔 告急(余1/5 · 7.4%)',
-      detailLabel: '维什戴尔 牌池告急 (余1/5 · 单刷 7.4% / 5刷 31.9%) · 注意防抢完',
+      detailLabel: '维什戴尔 牌池告急 (余1/5 · 单刷 7.4% / 5刷 31.9%) · 建议停 D',
     }],
   });
   assert.equal(intelScarce.segments[1].key, 'pool');
@@ -3102,7 +3103,7 @@ test('HudStripApp v2 renders deck-pool alert chip & bar only in prep when empty/
   assert.doesNotMatch(healthyFolded, /hud-v2-pool-alert-chip|hud-v2-pool-alert-bar|库空|告急/);
   assert.doesNotMatch(healthyExpanded, /hud-v2-pool-alert-chip|hud-v2-pool-alert-bar|库空|告急/);
 
-  // 2. Empty + Scarce in prep -> ribbon chip + expanded bar (capped at 2 detail rows + overflow badge)
+  // 2. Empty + Scarce in prep -> two initial rows and an accessible expand button.
   const alertReport = makePoolReport('prep', [
     { char_id: 'char_4046_ebnhlz', name: '黑键', tier: 6, bonds: [], total_copies: 5, taken_total: 5, remaining: 0, taken_by: { 1: 2, 2: 3 }, in_shop_seats: [] },
     { char_id: 'char_1035_wisdel', name: '维什戴尔', tier: 6, bonds: [], total_copies: 5, taken_total: 4, remaining: 1, taken_by: { 3: 4 }, in_shop_seats: [] },
@@ -3138,7 +3139,7 @@ test('HudStripApp v2 renders deck-pool alert chip & bar only in prep when empty/
   assert.match(barSlice, /黑键 公共池已空 \(0\/5\) · 队友持有 队友甲×3 · 建议停 D/);
   assert.match(barSlice, /维什戴尔 牌池告急 \(余1\/5/);
   assert.doesNotMatch(barSlice, /艾丽妮 牌池告急/);
-  assert.match(barSlice, /d-hud-v2-pool-alert-more">\+1</);
+  assert.match(barSlice, /<button type="button" class="d-hud-v2-pool-alert-more" aria-expanded="false">\+1 全部<\/button>/);
 
   // 3. Entering combat clears both chip and bar immediately
   const combatReport = makePoolReport('combat', [

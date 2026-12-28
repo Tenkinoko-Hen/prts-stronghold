@@ -105,12 +105,15 @@ test('候选只来自同盟约未占用存活池；本数不猜，缺确认不�
   const comp = project(l);
   const one = score(comp, ['玛恩纳']);
   assert.equal(one.score, 95);
+  assert.equal(one.unverifiedSubstituteCount, 1);
+  assert.equal(one.statusLabel, '适配95分 · 含1核未验替代');
   assert.deepEqual(one.blockedReasons, ['【玛恩纳】被禁 → 可选替代【野鬃】（同池存活 1 人，未验证）']);
   assert.match(summarizeBlockedReasons(one.blockedReasons, ''), /可选替代·未验证.*野鬃/);
   for (const ev of [score(comp, ['玛恩纳'], [], false),
     evaluateCompUnderBans(comp, { bannedOperators: ['玛恩纳'], bannedCovenants: [] }),
     score(comp, ['玛恩纳', '野鬃']), score(project({ ...l, prepZone: ['野鬃'] }), ['玛恩纳'])]) {
     assert.equal(ev.score, 92);
+    assert.equal(ev.unverifiedSubstituteCount, 0);
     assert.doesNotMatch(ev.blockedReasons.join(''), /可选替代/);
   }
   const phase = comp.phases.at(-1)!;
@@ -131,6 +134,8 @@ test('四人有候选也只扣 15，不触发多数阵亡；无替代保留主�
   const result = score(comp, names);
   assert.equal(result.score, 85);
   assert.equal(result.status, 'optimal');
+  assert.equal(result.unverifiedSubstituteCount, 4);
+  assert.equal(result.statusLabel, '适配85分 · 含4核未验替代');
   assert.equal(result.blockedReasons.filter(r => r.includes('可选替代')).length, 4);
   const noPool = VISIBLE_BAN_OPERATORS.map(op => op.name);
   const isolated = { ...comp, covenants: ['1调和（刚需）'] };
@@ -234,6 +239,8 @@ if (backup) test('官方备份全量：四来源 × 禁选三态', async t => {
         return false;
       });
       const count = ops.length - noPool.length;
+      assert.equal(ev.unverifiedSubstituteCount, count);
+      assert.equal(unknown.unverifiedSubstituteCount, 0);
       assert.doesNotMatch(unknown.blockedReasons.join(''), /可选替代/);
       assert.ok(unknown.score <= ev.score, `${row.id} ${ops}`);
       const residual = noPool.length ? evaluate(noPool, [], false).score : base.score;

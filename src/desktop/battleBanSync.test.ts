@@ -86,12 +86,16 @@ test('同一识别请求的通知与回执只消费一次，重置、抢占与�
 });
 
 // 离屏真实 React。仅注入合成协议和 OCR 桥，不访问系统剪贴板、游戏窗口或真实战报。
-test('禁选接收器在窗口、剪贴板、快捷键、回填和换局竞态下保持同一生效结果', () => {
+test('禁选接收器在窗口、剪贴板、快捷键、回填和换局竞态下保持同一生效结果，旧壳 HUD 和保存同步', () => {
   const renderer = String.raw`
     import React, { act } from 'react';
     import { createRoot } from 'react-dom/client';
     import { useBattleBanSync, decideBanSyncAction } from './battleBanSync';
     import { DesktopBanSync } from '../components/DesktopBanSync';
+    import HudStripApp from './HudStripApp';
+    import { readBattleReport } from './battleReportData';
+    import { updateLiveReport } from './battleReports';
+    import { useReportPersistence } from './useReportPersistence';
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     window.run = async () => {
       let pending, hydrate, listener, hook, feed = null, replies = 0;
@@ -193,6 +197,94 @@ test('禁选接收器在窗口、剪贴板、快捷键、回填和换局竞态�
       const n=history.length;
       await emit(scan('fallback','manual',{requestSeq:5}));
       check(history.length===n && replies>=6,'reply and event applied twice');
+      const combat = packet(44,8,known);
+      combat.report.capture.continuity='a'.repeat(32);
+      combat.report.shop_levels={1:4};
+      const draft = packet(55,0,{banned_bonds:['yanShip'],raw_banned_units:['空弦']});
+      draft.report.rounds={};
+      await render(combat);
+      guide.stage='detail';
+      guide.currentRound=8;
+      const beforeDraft=history.length;
+      await render(draft);
+      await render({...draft});
+      check(history.length===beforeDraft && hook.sync.matchKey==='1:44' && hook.sync.liveRound===8
+        && guide.stage==='detail' && names()==='精准' && ops()==='砾','team 802 replaced active bans');
+      await render(combat);
+      check(history.length===beforeDraft,'resumed R8 reset guide');
+      const nextGame=packet(44,1,known);
+      nextGame.report.capture.continuity='b'.repeat(32);
+      await render(nextGame);
+      check(history.at(-1).newMatch && guide.stage==='picker','new continuity reused the old match number');
+      for(const exit of [{report:null},{reportEnded:true},{status:'paused'},
+        {report:{...combat.report,capture:{...combat.report.capture,phase:'end'}}}]) {
+        await render(combat);
+        await render({...combat,...exit});
+        guide.stage='detail';
+        await render({...draft});
+        check(history.at(-1).newMatch && guide.stage==='picker' && names()==='炎','draft after exit');
+        guide.stage='detail';
+        guide.currentRound=1;
+        await render(packet(55,1,known));
+        check(!history.at(-1).newMatch && guide.stage==='detail','R0 to R1 handoff');
+      }
+      await render(combat);
+      await render({...draft,reportRun:2});
+      check(history.at(-1).newMatch && guide.stage==='picker','draft after worker restart');
+
+      let pushHud;
+      const hud={open:true,locked:false,status:'listening',guide:{round:1},report:combat.report};
+      window.electronAPI.hud={onState:fn=>{pushHud=fn;return ()=>{};},getState:async()=>hud,
+        setDock:async()=>hud,setPassthrough:async()=>({ok:true,passthrough:false})};
+      await act(async()=>root.render(<HudStripApp/>));
+      const show=patch=>act(async()=>pushHud({...hud,...patch}));
+      const label=value=>check(document.body.textContent.includes(value),'HUD expected '+value+' got '+document.body.textContent.slice(0,120));
+      label('R08·4本');
+      await show({report:draft.report,overlaySession:'overlay-2'});
+      label('R08·4本');
+      for(const exit of [{report:null},{reportEnded:true},{status:'starting'},
+        {report:{...combat.report,capture:{...combat.report.capture,phase:'end'}}}]) {
+        await show(exit);
+        label('待开局');
+        await show({report:draft.report});
+        label('R01·1本');
+        await show({});
+      }
+      await show({report:nextGame.report});
+      label('R01·1本');
+      await show({reportRun:4});
+      await show({reportRun:5,report:draft.report});
+      label('R01·1本');
+
+      let setRecords, loads=0, flush;
+      const writes=[];
+      window.electronAPI.reportStore={
+        load:async()=>{ loads++; return {config:{dir:'reports'},records:[]}; },
+        save:async entry=>{ writes.push(entry.report.current); return {ok:true}; },
+      };
+      window.electronAPI.renderCompatibility={onFlushReports:fn=>{flush=fn;return ()=>{};}};
+      function Reports({defer}) {
+        const [records,set]=React.useState({history:[]});
+        setRecords=set;
+        useReportPersistence({records,setRecords:set,deferInitialLoad:defer});
+        return null;
+      }
+      await act(async()=>root.render(<Reports defer/>));
+      const live=async round=>act(async()=>setRecords(prev=>updateLiveReport(prev,
+        readBattleReport(packet(44,round,known).report),1,100+round)));
+      await live(8);
+      await act(async()=>{ await new Promise(resolve=>setTimeout(resolve,1300)); });
+      check(!loads && writes.join()==='8','old shell live timer waited for history');
+      await live(9);
+      window.dispatchEvent(new Event('beforeunload'));
+      check(!loads && writes.join()==='8,9','old shell unload skipped live');
+      await live(10);
+      check(await flush() && writes.at(-1)===10,'old shell restart skipped live');
+      await live(11);
+      await act(async()=>setRecords(prev=>updateLiveReport(prev,null,1,200)));
+      check(!loads && writes.at(-1)===11,'old shell archive waited for history');
+      await act(async()=>root.render(<Reports defer={false}/>));
+      check(loads===1,'reports page did not trigger old shell restore');
       await act(async()=>root.unmount());
       return 'ban-sync-ok';
     };
@@ -203,8 +295,9 @@ test('禁选接收器在窗口、剪贴板、快捷键、回填和换局竞态�
   try {
     buildSync({
       stdin: { contents: renderer, loader: 'tsx', resolveDir: import.meta.dirname },
+      loader: { '.css': 'empty' },
       bundle: true, outfile: join(dir, 'ui.js'), format: 'iife', jsx: 'automatic',
-      define: { 'process.env.NODE_ENV': '"development"', 'import.meta.env': '{}' },
+      define: { 'process.env.NODE_ENV': '"development"', 'import.meta': '{"env":{}}' },
     });
     writeFileSync(join(dir, 'index.html'), '<meta charset="utf-8"><div id="app"></div><script src="ui.js"></script>');
     const main = join(dir, 'run.cjs');
@@ -221,6 +314,7 @@ test('禁选接收器在窗口、剪贴板、快捷键、回填和换局竞态�
         win.webContents.on('console-message',(_,d)=>{ if(d.level==='error') console.error(d.message); });
         await win.loadFile(path.join(__dirname,'index.html'));
         console.log(await win.webContents.executeJavaScript('window.run()'));
+        win.destroy();
         app.exit(0);
       }).catch(error=>{ console.error(error);app.exit(1); });
     `);

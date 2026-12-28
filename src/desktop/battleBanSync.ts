@@ -11,6 +11,8 @@ import type { BanPickState } from '../utils/tacticalLogic';
 
 export interface LightBattleSyncMeta {
   match: number | null;
+  continuity?: string;
+  banOnlyDraft?: boolean;
   current: number | null;
   latestRound: number | null;
   latestRoundSettled?: boolean;
@@ -87,6 +89,8 @@ export function catchUpGuideRoundOnExpand(
 
 export interface PacketSyncDecision {
   matchKey: string;
+  continuity?: string;
+  banOnlyDraft?: boolean;
   packetBans: string[];
   packetBannedOperators: string[];
   hasPacketBans: boolean;
@@ -109,6 +113,7 @@ export function readLightBattleSyncMeta(rawReport: unknown): LightBattleSyncMeta
 
   const capture = asObject(root.capture);
   const config = asObject(root.battle_config);
+  const continuity = typeof capture?.continuity === 'string' ? capture.continuity : '';
   const match = typeof capture?.match === 'number' && Number.isFinite(capture.match) && capture.match >= 0
     ? capture.match
     : null;
@@ -122,11 +127,12 @@ export function readLightBattleSyncMeta(rawReport: unknown): LightBattleSyncMeta
     : null;
   const mode = typeof config?.mode_id === 'string' ? config.mode_id.slice(0, 200) : '';
   const bannedCovenants = mapBannedBondsToCovenants(config?.banned_bonds);
-  const { bannedOperators } = extractRawBannedOperators(root, selfSeat);
+  const { bannedOperators, bannedCharIds } = extractRawBannedOperators(root, selfSeat);
 
   let latestRound: number | null = null;
   let latestRoundSettled = false;
-  let matchEnded = false;
+  let matchEnded = capture?.phase === 'end' || capture?.ended === true || capture?.reportEnded === true
+    || root.phase === 'end' || root.ended === true || root.reportEnded === true;
   for (let r = 15; r >= 1; r--) {
     const row = asObject(rounds[r]);
     if (row) {
@@ -135,7 +141,7 @@ export function readLightBattleSyncMeta(rawReport: unknown): LightBattleSyncMeta
       const hasSelfFinish = (typeof row.self_leaks === 'number' && Number.isSafeInteger(row.self_leaks) && row.self_leaks >= 0)
         || (typeof row.unassigned_self_leaks === 'number' && Number.isSafeInteger(row.unassigned_self_leaks) && row.unassigned_self_leaks >= 0);
       const hasHelpFinish = row.assists_status === 'reported';
-      matchEnded = phase === 'end';
+      matchEnded ||= phase === 'end';
       latestRoundSettled = !matchEnded && (hasSelfFinish || hasHelpFinish);
       break;
     }
@@ -159,29 +165,18 @@ export function readLightBattleSyncMeta(rawReport: unknown): LightBattleSyncMeta
     || (telemetryRounds !== null && Object.keys(telemetryRounds).length > 0)
   );
 
-  if (
-    latestRound === null
-    && config?.bans_confirmed !== true
-    && !hasSpawnPlan
-    && !mode
-    && bannedCovenants.length === 0
-    && bannedOperators.length === 0
-    && !hasTelemetry
-    && !hasLineups
-    && !hasDeckPool
-  ) {
-    return null;
-  }
-
-  const hasMatchActivity = config?.bans_confirmed === true || current !== null
-    || latestRound !== null
-    || bannedCovenants.length > 0
-    || bannedOperators.length > 0
-    || hasLineups
-    || hasTelemetry;
+  const hasBans = config?.bans_confirmed === true || bannedCovenants.length > 0 || bannedOperators.length > 0
+    || bannedCharIds.length > 0 || [config?.banned_bonds, config?.banned_units, config?.raw_banned_units]
+      .some(items => Array.isArray(items) && items.length > 0);
+  const combat = Boolean(continuity) || current !== null || latestRound !== null || hasLineups || hasTelemetry;
+  const banOnlyDraft = hasBans && !combat && !hasSpawnPlan;
+  const hasMatchActivity = combat || hasBans;
+  if (!hasMatchActivity && !hasSpawnPlan && !mode && !hasDeckPool) return null;
 
   return {
     match,
+    ...(continuity ? { continuity } : {}),
+    ...(banOnlyDraft ? { banOnlyDraft } : {}),
     current,
     latestRound,
     ...(latestRoundSettled ? { latestRoundSettled: true } : {}),
@@ -205,38 +200,31 @@ export function resolvePacketSyncSnapshot(
   let banFields: PacketBanFields = {};
   let liveRound: number | null = null;
   let liveRoundConfirmed = false;
-  let hasMatchActivity = false;
-  let matchEnded = false;
-
-  if (feed.report) {
-    const meta = readLightBattleSyncMeta(feed.report);
-    if (meta) {
-      matchKey = `${feed.reportRun}:${meta.match ?? 'live'}`;
-      packetBans = meta.bannedCovenants;
-      packetBannedOperators = meta.bannedOperators;
-      banFields = reportBanFields(feed.report, meta);
-      hasDownlink = Boolean(banFields.confirmed) || meta.current !== null || Boolean(meta.mode) || packetBans.length > 0 || packetBannedOperators.length > 0;
-      hasMatchActivity = meta.hasMatchActivity;
-      matchEnded = Boolean(meta.matchEnded);
-      if (meta.current !== null && meta.current >= 1 && meta.current <= 15) {
-        liveRound = meta.current;
-        liveRoundConfirmed = true;
-      } else if (meta.latestRound !== null && meta.latestRound >= 1 && meta.latestRound <= 15) {
-        const modeMax = maxRoundForMode(meta.mode);
-        liveRound = meta.latestRoundSettled && meta.latestRound < modeMax
-          ? meta.latestRound + 1
-          : meta.latestRound;
-      }
+  const meta = readLightBattleSyncMeta(feed.report);
+  if (meta) {
+    matchKey = `${feed.reportRun}:${meta.match ?? 'live'}`;
+    packetBans = meta.bannedCovenants;
+    packetBannedOperators = meta.bannedOperators;
+    banFields = reportBanFields(feed.report, meta);
+    hasDownlink = Boolean(banFields.confirmed) || meta.current !== null || Boolean(meta.mode) || packetBans.length > 0 || packetBannedOperators.length > 0;
+    if (meta.current !== null) {
+      liveRound = meta.current;
+      liveRoundConfirmed = true;
+    } else if (meta.latestRound !== null) {
+      const modeMax = maxRoundForMode(meta.mode);
+      liveRound = meta.latestRoundSettled && meta.latestRound < modeMax
+        ? meta.latestRound + 1
+        : meta.latestRound;
     }
   }
 
-  const isLiveMatch = Boolean(matchKey && !matchEnded && !feed.reportEnded && feed.status === 'listening');
+  const isLiveMatch = Boolean(matchKey && !meta?.matchEnded && !feed.reportEnded && feed.status === 'listening');
   const hasPacketBans = Boolean(isLiveMatch && (packetBans.length > 0 || packetBannedOperators.length > 0));
   const hasLivePacketMatch = Boolean(
     isLiveMatch && (
-      hasPacketBans
+      meta?.continuity || hasPacketBans
       || (liveRound !== null && liveRound >= 1)
-      || (hasDownlink && hasMatchActivity)
+      || (hasDownlink && meta?.hasMatchActivity)
     ),
   );
   const sameMatchKeptPaused = Boolean(isLiveMatch && wasAutoPollPaused && samePacketSession(previousMatchKey, matchKey));
@@ -246,6 +234,8 @@ export function resolvePacketSyncSnapshot(
 
   return {
     matchKey: isLiveMatch ? matchKey : '',
+    ...(isLiveMatch && meta?.continuity ? { continuity: meta.continuity } : {}),
+    ...(isLiveMatch && meta?.banOnlyDraft ? { banOnlyDraft: true } : {}),
     packetBans: isLiveMatch ? packetBans : [],
     packetBannedOperators: isLiveMatch ? packetBannedOperators : [],
     hasPacketBans,
@@ -997,6 +987,7 @@ export function useBattleBanSync(
   const wasLivePacketMatchRef = useRef(false);
   const autoPollPausedRef = useRef(false);
   const lastPacketMatchKeyRef = useRef('');
+  const lastContinuityRef = useRef<string | undefined>(undefined);
   const prevOcrStatusRef = useRef<CovenantOcrState['status']>('idle');
   const lastStableOcrRef = useRef<CovenantOcrState | null>(null);
   const prevSyncSourceRef = useRef<'packet' | 'ocr' | null>(null);
@@ -1024,7 +1015,12 @@ export function useBattleBanSync(
     const previous = lastPacketMatchKeyRef.current;
     const decision = resolvePacketSyncSnapshot(feed, autoPollPausedRef.current, previous);
     const { matchKey, liveRound, shouldPauseAutoPoll } = decision;
-    const sameSession = samePacketSession(previous, matchKey);
+    const sameRun = previous.startsWith(`${feed.reportRun}:`);
+    // 旧采集器会临时切到队伍连接。802 的局号不是换局证据，也不能合入当局禁选。
+    if (sameRun && decision.banOnlyDraft && (lastRoundRef.current !== null || lastContinuityRef.current)) return;
+    const sameSession = decision.continuity && lastContinuityRef.current
+      ? sameRun && decision.continuity === lastContinuityRef.current
+      : samePacketSession(previous, matchKey);
     const active = decision.hasLivePacketMatch || (sameSession && wasLivePacketMatchRef.current);
     const matchEndedOrLeft = wasLivePacketMatchRef.current && !matchKey;
     const matchKeySwitched = Boolean(previous && matchKey && !sameSession);
@@ -1053,6 +1049,7 @@ export function useBattleBanSync(
     if (active) enteredAfterExitRef.current = false;
     wasLivePacketMatchRef.current = packetActiveRef.current = active;
     lastRoundRef.current = liveRound;
+    lastContinuityRef.current = decision.continuity ?? (sameSession ? lastContinuityRef.current : undefined);
     // Do not downgrade an already-known numbered match for a transient :live frame.
     lastPacketMatchKeyRef.current = sameSession && /:(live|0)$/.test(matchKey) ? previous : matchKey;
     if (autoPollPausedRef.current !== shouldPauseAutoPoll) {
@@ -1416,6 +1413,7 @@ export function useBattleBanSync(
     wasLivePacketMatchRef.current = false;
     autoPollPausedRef.current = false;
     lastPacketMatchKeyRef.current = '';
+    lastContinuityRef.current = undefined;
     prevOcrStatusRef.current = 'idle';
     prevSyncSourceRef.current = null;
     prevOcrCompleteRef.current = false;

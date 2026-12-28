@@ -690,7 +690,10 @@ export default function App() {
       return { history: [] };
     }
   });
-  const reportStorage = useReportPersistence({ records, setRecords, disabled: isMumuDemo });
+  const reportStorage = useReportPersistence({
+    records, setRecords, disabled: isMumuDemo,
+    deferInitialLoad: activeDomain !== 'reports' && windowMode !== 'mumu-drawer',
+  });
   useMetaTelemetryReporter({ records, disabled: isMumuDemo });
 
   useEffect(() => {
@@ -724,6 +727,7 @@ export default function App() {
         || feed.npcapInstall !== undefined;
       const reportChanged = latestReport !== feed.report || latestRun !== feed.reportRun;
       if (!metaChanged && !reportChanged) return;
+      const continuing = prevStatus === 'listening' && !latestEnded && feed.status === 'listening' && !feed.reportEnded;
       prevStatus = feed.status;
       latestEnded = feed.reportEnded;
       prevClientSource = feed.clientSource;
@@ -743,7 +747,7 @@ export default function App() {
       latestRun = feed.reportRun;
       try {
         const parsed = feed.report === null ? null : readBattleReport(feed.report, { assumeCurrentSeason: true });
-        setRecords(previous => updateLiveReport(previous, parsed, feed.reportRun, Date.now()));
+        setRecords(previous => updateLiveReport(previous, parsed, feed.reportRun, Date.now(), continuing));
       } catch {
         setReportStatus('incompatible');
       }

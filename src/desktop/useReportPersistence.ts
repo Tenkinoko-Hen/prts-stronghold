@@ -1,6 +1,7 @@
 // 青逝痕 Tenkinoko 制作
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import {
+  MAX_REPORT_HISTORY,
   mergeLoadedHistory,
   mergePreparedHistory,
   prepareHistoryRecord,
@@ -49,6 +50,7 @@ function fingerprintRecord(entry: ReportRecord): string {
     entry.report.continuity ?? '',
     entry.report.catalogVersion ?? '',
     entry.report.current ?? 0,
+    JSON.stringify(entry.report.preview),
     rounds.length,
     lastRound?.phase ?? '',
     lastRound?.leaksStatus ?? '',
@@ -70,9 +72,33 @@ function fingerprintRecord(entry: ReportRecord): string {
 
 type DirectoryAction = 'load' | 'choose' | 'reset';
 
+// 对齐 report-store.cjs 的 parseStoredRecordPayload。磁盘上已经是 BattleReport，不是采集器原报。
+function prepareStoredText(storageId: string, rawJson: string, saved: WeakSet<ReportRecord>): ReportRecord | null {
+  try {
+    const payload = JSON.parse(rawJson);
+    const rec = payload?.record ?? payload;
+    const seenAt = Number(rec?.seenAt);
+    if (!rec?.report || typeof rec.report !== 'object' || !Number.isFinite(seenAt) || seenAt <= 0) return null;
+    return prepareHistoryRecord({
+      key: `saved:${storageId}`, storageId,
+      label: typeof rec.label === 'string' && rec.label.trim() ? rec.label : '本地战报',
+      seenAt: Math.trunc(seenAt),
+      report: rec.report,
+      ...(rec.manualNames && typeof rec.manualNames === 'object' ? { manualNames: rec.manualNames } : {}),
+      ...(typeof rec.manualSelfSeat === 'number' ? { manualSelfSeat: rec.manualSelfSeat } : {}),
+    }, saved);
+  } catch {
+    // 单个损坏的磁盘文件不阻断其余历史。
+    return null;
+  }
+}
+
+const yieldToPage = (ms = 0) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
 // 同一目录只保留最新待写快照；目录更换、卸载后忽略上一代 IPC 回执。
 export class ReportPersistence {
   private generation = 0;
+  private started = false;
   private hydrated = false;
   private saved = new WeakSet<ReportRecord>();
   private fingerprints = new Map<string, string>();
@@ -91,9 +117,18 @@ export class ReportPersistence {
     private setBusy: (busy: boolean) => void,
   ) {}
 
-  start() {
-    // 首帧先交给首页和输入事件。最小化启动时 rAF 可能暂停，仍要恢复战报。
+  start(deferInitialLoad = false, playing = false) {
+    if (this.started) return;
+    const pendingStart = this.cancelStart;
+    pendingStart?.();
     const load = () => { void this.restore('load'); };
+    if (deferInitialLoad && !this.store.loadTextBatch) {
+      const timer = playing ? undefined : window.setTimeout(load, 15000);
+      this.cancelStart = () => window.clearTimeout(timer);
+      return;
+    }
+    if (pendingStart) return load();
+    // 首帧先交给首页和输入事件。最小化启动时 rAF 可能暂停，仍要恢复战报。
     const timer = window.setTimeout(load, 500);
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(load);
@@ -107,6 +142,7 @@ export class ReportPersistence {
   cancel() {
     this.cancelStart?.();
     this.cancelStart = undefined;
+    this.started = false;
     this.generation++;
     this.hydrated = false;
     this.pending.clear();
@@ -114,7 +150,11 @@ export class ReportPersistence {
 
   async restore(action: DirectoryAction, previous: ReportRecord[] = []): Promise<void> {
     const wasReady = this.hydrated;
-    this.cancel();
+    // 延迟读取期间已经可能有本局写入。只有切库或卸载才作废旧目录的队列。
+    if (action !== 'load') this.cancel();
+    this.cancelStart?.();
+    this.cancelStart = undefined;
+    this.started = true;
     const gen = this.generation;
     this.setHydrated(false);
     if (action !== 'load') {
@@ -123,38 +163,82 @@ export class ReportPersistence {
       this.setNotice('');
     }
     const before = new Set(previous.filter(item => this.saved.has(item) || item.key.startsWith('saved:')));
-    const deleted = this.deleted = new Set<string>();
     const started = performance.now();
     try {
       const choice = action === 'choose' ? await this.store.chooseDir({ migrate: true }) : null;
-      const result = choice ?? await (action === 'reset' ? this.store.resetDir() : this.store.load());
+      const directory = choice ?? (action === 'reset' ? await this.store.resetDir() : null);
       if (gen !== this.generation) return;
       const switched = action !== 'load' && !choice?.canceled && !choice?.error;
       if (choice?.error) this.setError(choice.error);
       if (!switched && wasReady) return;
-      const saved = new WeakSet<ReportRecord>();
-      const prepared: ReportRecord[] = [];
-      let sliceStart = performance.now();
-      let yields = 0;
-      for (const item of result.records) {
-        if (performance.now() - sliceStart >= 8 || (prepared.length && prepared.length % 6 === 0)) {
-          await new Promise<void>(resolve => setTimeout(resolve, 0));
-          if (gen !== this.generation) return;
-          sliceStart = performance.now();
-          yields++;
-        }
-        prepared.push(prepareHistoryRecord(item, saved));
+      if (switched) {
+        this.saved = new WeakSet<ReportRecord>();
+        this.fingerprints.clear();
+        this.deleted.clear();
       }
-      this.saved = saved;
-      this.fingerprints.clear();
-      this.setConfig(result.config);
-      this.setRecords(prev => {
-        if (gen !== this.generation) return prev;
-        const history = switched ? prev.history.filter(item => !before.has(item)) : prev.history;
-        const loaded = prepared.filter(item => !deleted.has(recordStorageId(item)));
-        return mergePreparedHistory({ live: prev.live, history }, loaded);
-      });
-      if (action === 'reset') this.setNotice(`已恢复默认战报路径：${result.config.dir}`);
+      const saved = this.saved;
+      const prepared: ReportRecord[] = [];
+      let published = 0;
+      let yields = 0;
+      const publish = () => {
+        const first = published === 0;
+        const batch = prepared.slice(published);
+        published = prepared.length;
+        this.setRecords(prev => {
+          if (gen !== this.generation) return prev;
+          const history = switched && first ? prev.history.filter(item => !before.has(item)) : prev.history;
+          const loaded = batch.filter(item => !this.deleted.has(recordStorageId(item)));
+          return mergePreparedHistory({ live: prev.live, history }, loaded);
+        });
+      };
+      if (this.store.loadTextBatch && !directory?.records) {
+        let offset = 0;
+        let total = MAX_REPORT_HISTORY;
+        while (offset < total) {
+          const limit = Math.min(offset === 0 ? 2 : 8, total - offset);
+          const batch = await this.store.loadTextBatch({ offset, limit });
+          if (gen !== this.generation) return;
+          if (!batch) throw new Error('战报目录不可用');
+          total = Math.min(batch.total, MAX_REPORT_HISTORY);
+          let sliceStart = performance.now();
+          for (const { storageId, rawJson } of batch.items.slice(0, limit)) {
+            const entry = prepareStoredText(storageId, rawJson, saved);
+            if (entry) prepared.push(entry);
+            if (performance.now() - sliceStart >= 6) {
+              await yieldToPage();
+              if (gen !== this.generation) return;
+              sliceStart = performance.now();
+              yields++;
+            }
+          }
+          if (!offset) {
+            this.setConfig(batch.config);
+            publish();
+          }
+          await yieldToPage();
+          if (gen !== this.generation) return;
+          yields++;
+          if (!batch.items.length) break;
+          offset += batch.items.length;
+        }
+        if (prepared.length > published) publish();
+      } else {
+        const result = directory?.records ? { config: directory.config, records: directory.records } : await this.store.load();
+        if (gen !== this.generation) return;
+        let sliceStart = performance.now();
+        for (const item of result.records) {
+          if (performance.now() - sliceStart >= 6 || (prepared.length && prepared.length % 6 === 0)) {
+            await yieldToPage();
+            if (gen !== this.generation) return;
+            sliceStart = performance.now();
+            yields++;
+          }
+          prepared.push(prepareHistoryRecord(item, saved));
+        }
+        this.setConfig(result.config);
+        publish();
+      }
+      if (action === 'reset' && directory) this.setNotice(`已恢复默认战报路径：${directory.config.dir}`);
       if (switched && choice) this.setNotice(choice.migratedCount > 0
         ? `已切换保存路径，并自动迁移 ${choice.migratedCount} 局本地战报。`
         : '已切换本地战报保存路径。');
@@ -163,7 +247,7 @@ export class ReportPersistence {
       if (gen !== this.generation) return;
       this.setError(action === 'choose' ? '切换保存路径失败，请确认目标文件夹可写入。'
         : action === 'reset' ? '恢复默认路径失败。' : '读取本地战报失败。');
-      if (action !== 'load' && !wasReady) return this.restore('load');
+      if (action !== 'load' && !wasReady) await this.restore('load');
     } finally {
       if (gen === this.generation) {
         this.hydrated = true;
@@ -192,8 +276,9 @@ export class ReportPersistence {
   }
 
   persist(entries: ReportRecord[]): Promise<boolean> {
-    if (!this.hydrated) return Promise.resolve(false);
     for (const entry of entries) {
+      // 首批历史仍可能重编号；本会话 live 和已归档对局不依赖历史就绪。
+      if (!this.hydrated && entry.key.startsWith('saved:')) continue;
       if (this.saved.has(entry) || !isPersistable(entry)) continue;
       const id = recordStorageId(entry);
       if (!this.deleted.has(id)) this.pending.set(id, entry);
@@ -223,6 +308,7 @@ export class ReportPersistence {
         this.saved.add(entry);
         if (res.config) this.setConfig(res.config);
       }
+      if (entry.key.startsWith('saved:') && this.pending.size) await yieldToPage(25);
     }
     this.writing = undefined;
     return saved;
@@ -230,7 +316,9 @@ export class ReportPersistence {
 
   async flushForRestart(latest: () => ReportRecords) {
     const gen = this.generation;
-    if (!await this.persist(latest().history) || gen !== this.generation) return false;
+    const initial = latest();
+    if (!this.hydrated && !initial.history.length && !isPersistable(initial.live)) return false;
+    if (!await this.persist(initial.history) || gen !== this.generation) return false;
     const { live } = latest();
     if (!isPersistable(live)) return true;
     // 节流指纹没有覆盖所有战斗字段。切档只在确认后强制补一次完整尾帧。
@@ -242,8 +330,16 @@ export class ReportPersistence {
 
   async flushLive(entry: ReportRecord) {
     const id = recordStorageId(entry);
+    this.pending.delete(id);
     if (this.deleted.has(id) || this.fingerprints.get(id) === fingerprintRecord(entry)) return true;
     return this.store.save({ ...entry, storageId: id }).then(result => result.ok, () => false);
+  }
+
+  flushOnUnload(records: ReportRecords) {
+    for (const entry of records.history) {
+      if (!entry.key.startsWith('saved:') && !this.saved.has(entry) && isPersistable(entry)) void this.flushLive(entry);
+    }
+    if (isPersistable(records.live)) void this.flushLive(records.live);
   }
 }
 
@@ -283,10 +379,12 @@ export function useReportPersistence({
   records,
   setRecords,
   disabled = false,
+  deferInitialLoad = false,
 }: {
   records: ReportRecords;
   setRecords: Dispatch<SetStateAction<ReportRecords>>;
   disabled?: boolean;
+  deferInitialLoad?: boolean;
 }): ReportStorageController {
   const storeApi = typeof window !== 'undefined' ? window.electronAPI?.reportStore : undefined;
   const [config, setConfig] = useState<ReportStoreConfig | null>(null);
@@ -311,28 +409,29 @@ export function useReportPersistence({
       setBusy(false);
       return;
     }
-    if (persistence) {
-      persistence.start();
-      return () => persistence.cancel();
-    } else {
-      setHydrated(true);
-      const localSaved = loadFallbackRecords();
-      if (localSaved.length > 0) {
-        setRecords(prev => mergeLoadedHistory(prev, localSaved));
-      }
+    if (persistence) return () => persistence.cancel();
+    setHydrated(true);
+    const localSaved = loadFallbackRecords();
+    if (localSaved.length > 0) {
+      setRecords(prev => mergeLoadedHistory(prev, localSaved));
     }
   }, [disabled, setRecords, persistence]);
+  const defer = deferInitialLoad && !storeApi?.loadTextBatch;
+  const playing = defer && !!records.live && records.live.report.livePhase !== 'end';
+  useEffect(() => {
+    persistence?.start(defer, playing);
+  }, [persistence, defer, playing]);
 
   // 2. 历史归档 / 手动改名 / 席位确认立刻落盘（仅监听 records.history，避免 4Hz live 包触发全量扫描）
   useEffect(() => {
-    if (disabled || !hydrated) return;
+    if (disabled || (!persistence && !hydrated)) return;
     if (persistence) void persistence.persist(records.history);
     else saveFallbackRecords(latestRecordsRef.current);
   }, [disabled, hydrated, persistence, records.history]);
 
   // 3. 实时对局节流落盘（1.2s）+ 退出前兜底刷盘
   useEffect(() => {
-    if (disabled || !hydrated || !isPersistable(records.live)) return;
+    if (disabled || (!persistence && !hydrated) || !isPersistable(records.live)) return;
     // A trailing debounce never fires while snapshots arrive every 250ms.
     const timer = window.setInterval(() => {
       const target = latestRecordsRef.current.live;
@@ -354,7 +453,7 @@ export function useReportPersistence({
     const onUnload = () => {
       const cur = latestRecordsRef.current;
       if (!persistence) saveFallbackRecords(cur);
-      else if (isPersistable(cur.live)) void persistence.flushLive(cur.live);
+      else persistence.flushOnUnload(cur);
     };
     window.addEventListener('beforeunload', onUnload);
     return () => window.removeEventListener('beforeunload', onUnload);

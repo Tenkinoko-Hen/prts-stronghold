@@ -1,6 +1,9 @@
 // 青逝痕 Tenkinoko 制作
 import assert from 'node:assert/strict';
-import { register } from 'node:module';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createRequire, register } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -296,6 +299,31 @@ test('disconnect archives the old live report once and a new local match starts 
   state = updateLiveReport(state, report(2, 0, { 1: { self_leaks: 0 } }), 1, 103);
   assert.deepEqual(state.live?.report.rounds.map(row => row.number), [1]);
   assert.deepEqual(state.history.map(entry => entry.report), [first]);
+});
+
+test('a team-only draft cannot archive live R8 until exit, end or a new run', () => {
+  const eighth = { ...report(44, 8, { 8: { phase: 'prep' } }), continuity: 'a'.repeat(32), shopLevels: { 1: 4 } };
+  const draft = readBattleReport({ capture: { match: 55, round: 0 }, players: {}, rounds: {},
+    battle_config: { banned_bonds: ['yanShip'], raw_banned_units: ['空弦'] } });
+  const active = updateLiveReport({ history: [] }, eighth, 1, 100);
+  for (const now of [200, 71000]) assert.strictEqual(updateLiveReport(active, draft, 1, now), active);
+  assert.equal(isArchivedBattleReport(eighth), false);
+  const resumed = updateLiveReport(active, eighth, 1, 72000);
+  assert.equal(resumed.history.length, 0);
+  assert.equal(resumed.live?.report.shopLevels?.[1], 4);
+  const next = { ...report(44, 1, { 1: {} }), continuity: 'b'.repeat(32) };
+  assert.equal(updateLiveReport(active, next, 1, 300).live?.report.current, 1);
+  const ended = updateLiveReport(active, { ...eighth, livePhase: 'end' }, 1, 300);
+  for (const state of [
+    updateLiveReport(active, draft, 2, 400),
+    updateLiveReport(active, draft, 1, 400, false),
+    updateLiveReport(ended, { ...draft, match: 44 }, 1, 400),
+    updateLiveReport(updateLiveReport(active, null, 1, 300), { ...draft, match: 44 }, 1, 400),
+  ]) {
+    assert.equal(state.history.length, 1);
+    assert.equal(state.live?.report.rounds.length, 0);
+    assert.deepEqual(state.live?.report.bannedCovenants, ['炎']);
+  }
 });
 
 test('a new match in the same capture session replaces R9 and previews while archiving the previous match', () => {
@@ -3519,6 +3547,213 @@ function historyStore(records: ReportRecord[], overrides: Partial<ReportStoreBri
 }
 
 const nextTask = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+
+test('text bridge round-trips an actual saveRecord file without reparsing the wire format', async t => {
+  const { createReportStore } = createRequire(import.meta.url)('../../electron/report-store.cjs');
+  const dir = mkdtempSync(join(tmpdir(), 'prts-text-history-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const options = { userDataDir: dir, defaultDir: join(dir, 'reports'), asyncIo: true };
+  const disk = createReportStore(options);
+  const sample = heavyReportHistory()[0];
+  sample.report.self = null;
+  sample.manualNames = { 1: '补录' };
+  sample.manualSelfSeat = 3;
+  const saved = await disk.saveRecord(sample);
+  assert.equal(saved.ok, true);
+  const rawJson = readFileSync(join(options.defaultDir, `${saved.storageId}.json`), 'utf8');
+  const expected = (await createReportStore(options).loadRecordsAsync()).records[0];
+  assert.deepEqual(expected, JSON.parse(rawJson).record);
+  const direct = { ...expected, label: ' ', seenAt: String(sample.seenAt - 1) };
+  const items = [
+    { storageId: saved.storageId, rawJson },
+    { storageId: 'direct', rawJson: JSON.stringify(direct) },
+    { storageId: 'broken', rawJson: '{' },
+    { storageId: 'invalid', rawJson: JSON.stringify({ report: {}, seenAt: -1 }) },
+  ];
+  const { persistence, state } = historyStore([], {
+    load: async () => assert.fail('deep load'),
+    loadTextBatch: async ({ offset = 0, limit = 8 } = {}) => ({
+      config: saved.config, total: items.length, items: items.slice(offset, offset + limit),
+    }),
+  });
+  await persistence.restore('load');
+  assert.equal(state.error, '');
+  assert.deepEqual(state.records.history, [
+    expected,
+    { ...expected, key: 'saved:direct', storageId: 'direct', label: '本地战报', seenAt: sample.seenAt - 1 },
+  ]);
+});
+
+test('text batches expose the first two early, respect deletions, and never request more than 60', async () => {
+  const config = { dir: 'batched', defaultDir: 'default', isCustom: true, count: 100, maxCount: 100 };
+  const items = Array.from({ length: 100 }, (_, i) => ({
+    storageId: `report-${1000 - i}-${i}`,
+    rawJson: JSON.stringify({ report: report(i, 1, { 1: {} }), seenAt: 1000 - i }),
+  }));
+  const requests: number[][] = [];
+  const { persistence, state } = historyStore([], {
+    textBatchLoadSupported: true,
+    load: async () => assert.fail('deep load'),
+    loadTextBatch: async ({ offset = 0, limit = 8 } = {}) => {
+      requests.push([offset, limit]);
+      if (offset === 2) {
+        assert.equal(state.dir, config.dir);
+        assert.equal(state.initializing, true);
+        assert.equal(state.records.history.length, 2);
+        await persistence.remove(state.records.history[0]);
+        state.records = updateLiveReport(state.records, report(123, 7, { 7: {} }), 1, 2000);
+      }
+      return { config, total: 100, items: items.slice(offset, offset + limit) };
+    },
+  });
+  await persistence.restore('load');
+  assert.equal(state.error, '');
+  assert.equal(state.initializing, false);
+  assert.deepEqual(requests, [[0, 2], [2, 8], [10, 8], [18, 8], [26, 8], [34, 8], [42, 8], [50, 8], [58, 2]]);
+  assert.equal(state.records.live?.report.current, 7);
+  assert.deepEqual(state.records.history.map(row => row.storageId), items.slice(1, 60).map(item => item.storageId));
+});
+
+test('directory changes can load text without inline records; a stale batch cannot replace the new directory', async () => {
+  const config = { dir: 'new', defaultDir: 'new', count: 1, maxCount: 100, isCustom: false };
+  const item = { storageId: 'new', rawJson: JSON.stringify({ report: report(4, 1, { 1: {} }), seenAt: 10 }) };
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let requests = 0;
+  const { persistence, state } = historyStore([], {
+    load: async () => assert.fail('deep load'),
+    resetDir: async () => ({ config }),
+    chooseDir: async () => ({ config, canceled: false, migratedCount: 1 }),
+    loadTextBatch: async () => {
+      if (++requests === 1) {
+        await gate;
+        return { config: { ...config, dir: 'old' }, total: 0, items: [] };
+      }
+      return { config, total: 1, items: [item] };
+    },
+  });
+  const stale = persistence.restore('load');
+  await persistence.restore('choose');
+  release();
+  await stale;
+  assert.equal(state.dir, 'new');
+  assert.equal(state.records.history[0].key, 'saved:new');
+  await persistence.restore('reset', state.records.history);
+  assert.equal(requests, 3);
+  assert.equal(state.error, '');
+  assert.equal(state.records.history.length, 1);
+});
+
+test('failed early directory choice keeps initialization pending until the original directory loads', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const { persistence, state } = historyStore([], {
+    chooseDir: async () => { throw new Error('IPC closed'); },
+    load: async () => {
+      await gate;
+      return { config: { dir: 'original', defaultDir: 'original', count: 0, maxCount: 100, isCustom: false }, records: [] };
+    },
+  });
+  const choosing = persistence.restore('choose');
+  await nextTask();
+  assert.equal(state.initializing, true);
+  release();
+  await choosing;
+  assert.equal(state.initializing, false);
+  assert.equal(state.dir, 'original');
+  assert.match(state.error, /切换/);
+});
+
+test('deferred old shell saves live and archived games, unload and restart before merging late history', async t => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: globalThis });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'window', original);
+    else Reflect.deleteProperty(globalThis, 'window');
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const past = { key: 'saved:past', storageId: 'past', seenAt: 50, label: '本地对局 7', report: report(4, 1, { 1: {} }) };
+  const writes: ReportRecord[] = [];
+  let loads = 0;
+  const { persistence, state } = historyStore([], {
+    load: async () => {
+      loads++;
+      return {
+        config: { dir: 'default', defaultDir: 'default', count: 2, maxCount: 100, isCustom: false },
+        records: [past, { ...writes[0], key: `saved:${writes[0].storageId}` }],
+      };
+    },
+    save: async entry => { writes.push(entry); return { ok: true }; },
+  });
+  persistence.start(true);
+  t.mock.timers.tick(14999);
+  assert.equal(loads, 0);
+  state.records = updateLiveReport(state.records, report(1, 8, { 8: {} }), 1, 100);
+  persistence.start(true, true);
+  t.mock.timers.tick(15001);
+  assert.equal(loads, 0);
+  await persistence.persist([state.records.live!]);
+  state.records = updateLiveReport(state.records, report(1, 15, { 15: { phase: 'end' } }), 1, 150);
+  state.records = updateLiveReport(state.records, null, 1, 160);
+  await persistence.persist(state.records.history);
+  state.records = updateLiveReport(state.records, report(2, 1, { 1: {} }), 1, 200);
+  persistence.flushOnUnload(state.records);
+  assert.equal(await persistence.flushForRestart(() => state.records), true);
+  assert.deepEqual(writes.map(entry => entry.report.current), [8, 15, 1, 1]);
+  assert.equal(state.initializing, true);
+  state.records = updateLiveReport(state.records, report(2, 2, { 2: {} }), 1, 220);
+  const saving = persistence.persist([state.records.live!]);
+  persistence.start(false);
+  await saving;
+  assert.equal(writes.at(-1)?.report.current, 2);
+  assert.equal(loads, 1);
+  assert.equal(state.initializing, false);
+  assert.deepEqual(state.records.history.map(entry => entry.report.current), [15, 1]);
+  assert.equal(state.records.live?.report.current, 2);
+  assert.equal(state.records.live?.label, '本地对局 9');
+  persistence.start(true);
+  t.mock.timers.tick(15000);
+  assert.equal(loads, 1);
+  const idle = historyStore([], { load: async () => {
+    loads++;
+    return { config: { dir: 'idle', defaultDir: 'idle', count: 0, maxCount: 100, isCustom: false }, records: [] };
+  } });
+  idle.persistence.start(true);
+  t.mock.timers.tick(15000);
+  assert.equal(loads, 2);
+});
+
+test('preview 113 -> 2 keeps future waves, distinguishes sources and saves corrections without adding counts', async () => {
+  const full = readBattleReport({
+    capture: { match: 1, round: 8 }, players: {}, rounds: { 8: { phase: 'prep' } },
+    spawn_plan: Array.from({ length: 113 }, (_, i) => ({
+      round: i % 15 + 1, action: Math.floor(i / 15), enemy_id: 'unit', count: 3,
+    })),
+  });
+  const current = full.preview.filter(item => item.round === 8);
+  const short = { ...full, preview: [{ ...current[0], count: 7 }, current[1]] };
+  const before = updateLiveReport({ history: [] }, full, 1, 100);
+  const after = updateLiveReport(before, short, 1, 200);
+  const combined = after.live!.report.preview;
+  assert.equal(combined.length, 113);
+  assert.deepEqual(combined.map(item => item.round), full.preview.map(item => item.round));
+  assert.deepEqual(combined.filter(item => item.round === 8 && item.action === 0).map(item => item.count), [7]);
+  assert.strictEqual(updateLiveReport(after, { ...full, preview: [] }, 1, 300).live!.report.preview, combined);
+  assert.strictEqual(updateLiveReport(after, full, 1, 300).live!.report.preview, full.preview);
+  const otherSources = { ...short, preview: [
+    { ...current[0], kind: 'battle' as const }, { ...current[0], action: -1 },
+  ] };
+  assert.equal(updateLiveReport(after, otherSources, 1, 300).live!.report.preview.length, 115);
+  const writes: ReportRecord[] = [];
+  const { persistence } = historyStore([], { save: async entry => { writes.push(entry); return { ok: true }; } });
+  await persistence.restore('load');
+  await persistence.persist([{ ...before.live!, report: short }]);
+  await persistence.persist([before.live!]);
+  await persistence.persist([after.live!]);
+  await persistence.persist([{ ...after.live! }]);
+  assert.deepEqual(writes.map(item => item.report.preview.length), [2, 113, 113]);
+  assert.equal(writes[2].report.preview.find(item => item.round === 8)?.count, 7);
+});
 
 test('restart waits for the writing queue, reads the latest live frame and rejects a failed disk or IPC reply', async () => {
   let resume!: () => void;

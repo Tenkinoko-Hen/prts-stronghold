@@ -191,6 +191,23 @@ test('本机 VPN 抓包自动同步 26 项 Ban 选、回合推进与新局自动
   assert.deepEqual({}, session.rounds);
 });
 
+test('局中未确认空 R0 不因序号变化清阵，真实草稿和新局仍接管', () => {
+  const packet = { type: 'applyCaptureSync' as const, matchSerial: 4, round: 8, bansConfirmed: true,
+    bannedCovenants: ['炎'], bannedOperators: ['空弦'] };
+  const picked = { type: 'choose' as const, id: META_COMPS[0].id };
+  const active = mobileReducer(mobileReducer(emptySession(), packet), picked);
+  const empty = { ...packet, matchSerial: 5, round: 0, bansConfirmed: false, bannedCovenants: [], bannedOperators: [] };
+  assert.strictEqual(mobileReducer(active, empty), active);
+  assert.equal(mobileReducer(active, { ...empty, round: 1 }).compId, null);
+  assert.equal(mobileReducer(active, { ...empty, bannedOperators: ['空弦'] }).compId, null);
+  const draft = mobileReducer(active, { ...empty, bansConfirmed: true, bannedCovenants: ['精准'] });
+  assert.equal(draft.compId, null);
+  assert.deepEqual(draft.bans.bannedCovenants, ['精准']);
+  const opening = mobileReducer(mobileReducer(draft, picked), { ...packet, matchSerial: 5, round: 1 });
+  assert.equal(opening.compId, picked.id);
+  assert.equal(opening.captureRound, 1);
+});
+
 test('局内误扫不清阵容，明确零可替换旧禁选，缺字段与本局人工增删仍保留', () => {
   const cid = META_COMPS[0].id;
   const packet = { type: 'applyCaptureSync' as const, matchSerial: 4, round: 3, bansConfirmed: true,

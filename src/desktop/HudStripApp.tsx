@@ -29,6 +29,7 @@ import {
   readBattleReport,
   reportBossRounds,
   reportLeader,
+  type BattleReport,
 } from './battleReportData';
 import { metricText } from './battleRoundOutcome';
 import { buildDeckMatchKey, readPersistedWishlist, WISHLIST_STORAGE_PREFIX } from './BattleReportDeckPool';
@@ -98,6 +99,8 @@ import {
 } from './prtsChartKit';
 import {
   emulatorShortLabel,
+  hasActiveRounds,
+  isBanOnlyDraft,
   isEmulatorClientSource,
   writeHudAutoPassthrough,
   type HudOverlayState,
@@ -1388,7 +1391,7 @@ export default function HudStripApp({
     }
   };
 
-  const parsed = useMemo(() => {
+  const incomingReport = useMemo(() => {
     if (!state.report || state.reportEnded || (!previewState && state.status !== 'listening')) return null;
     try {
       const report = readBattleReport(state.report, { assumeCurrentSeason: true });
@@ -1400,6 +1403,15 @@ export default function HudStripApp({
       return null;
     }
   }, [previewState, state.report, state.reportEnded, state.status]);
+  // 旧 HUD 不转发 reportRun，采集重启必经空报或 starting。overlaySession 会随队伍临时报变化。
+  const lastCombat = useRef<{ run?: number; report: BattleReport } | null>(null);
+  const previous = lastCombat.current;
+  const parsed = !previewState && previous && previous.run === state.reportRun && incomingReport && isBanOnlyDraft(incomingReport)
+    ? previous.report : incomingReport;
+  useLayoutEffect(() => {
+    lastCombat.current = !previewState && parsed && hasActiveRounds(parsed)
+      ? { run: state.reportRun, report: parsed } : null;
+  }, [parsed, previewState, state.reportRun]);
   const isLiveHudReport = parsed !== null;
 
   const latestReportRound = parsed?.rounds.at(-1);

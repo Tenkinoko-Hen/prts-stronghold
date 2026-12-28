@@ -91,23 +91,33 @@ export interface ReportStoreConfig {
   maxCount: number;
 }
 
-export interface ReportStoreLoadResult {
+interface ReportStoreDirectoryResult {
   config: ReportStoreConfig;
+  records?: ReportRecord[];
+}
+
+export interface ReportStoreLoadResult extends ReportStoreDirectoryResult {
   records: ReportRecord[];
 }
 
-export interface ReportStoreChooseResult extends ReportStoreLoadResult {
+export interface ReportStoreChooseResult extends ReportStoreDirectoryResult {
   canceled: boolean;
   migratedCount: number;
   error?: string;
 }
 
 export interface ReportStoreBridge {
+  textBatchLoadSupported?: boolean;
+  loadTextBatch?(options?: { offset?: number; limit?: number }): Promise<{
+    config: ReportStoreConfig;
+    total: number;
+    items: Array<{ storageId: string; rawJson: string }>;
+  } | null>;
   load(): Promise<ReportStoreLoadResult>;
   save(record: ReportRecord): Promise<{ ok: boolean; storageId?: string; config?: ReportStoreConfig; error?: string }>;
   remove(keyOrId: string): Promise<{ ok: boolean; config?: ReportStoreConfig }>;
   chooseDir(options?: { migrate?: boolean }): Promise<ReportStoreChooseResult>;
-  resetDir(): Promise<ReportStoreLoadResult>;
+  resetDir(): Promise<ReportStoreDirectoryResult>;
   openDir(): Promise<boolean>;
   loadCareerLedger?(): Promise<{ dir?: string; entries?: unknown[] } | null>;
   upsertCareerEntries?(entries: unknown): Promise<{ ok: boolean; count?: number; dir?: string }>;
@@ -157,6 +167,7 @@ export interface HudOverlayAction {
 
 export interface HudOverlayState {
   overlaySession?: string;
+  reportRun?: number;
   open: boolean;
   reportEnded?: boolean;
   locked: boolean;
@@ -725,12 +736,25 @@ export function reportWithPlayerNames(entry: ReportRecord): BattleReport {
 const hasAssistResult = (row: BattleRound) => (row.assistsStatus !== '' && row.assistsStatus !== 'unknown')
   || row.assistPairs.length > 0 || row.unattributedAssists > 0 || Object.keys(row.assists).length > 0;
 
+type Preview = BattleReport['preview'];
+
+function mergePreview(previous: Preview, incoming: Preview): Preview {
+  if (!previous.length) return incoming;
+  if (!incoming.length) return previous;
+  // 同一批次的数量是修正值。保留新报自身的多条同键记录，不叠加旧数量。
+  const key = (row: Preview[number]) => `${row.round}:${row.kind}:${row.action}:${row.id}`;
+  const covered = new Set(incoming.map(key));
+  const missing = previous.filter(row => !covered.has(key(row)));
+  return missing.length ? [...incoming, ...missing].sort((a, b) => a.round - b.round) : incoming;
+}
+
 function mergeSameMatch(previous: BattleReport, incoming: BattleReport): BattleReport {
   // These are cumulative snapshots. Keep records when omitted, not in addition to a
   // newer settlement (including an explicit zero). Seat attribution can still change.
   const rounds = new Map(incoming.rounds.map(row => [row.number, row]));
   const names = { ...incoming.names };
-  let changed = false;
+  const preview = mergePreview(previous.preview, incoming.preview);
+  let changed = preview !== incoming.preview;
   let self = incoming.self;
   let selfBySettlement = incoming.selfBySettlement;
   // Once the local player's seat is confirmed (not settlement-inferred), prevent spectator or corrupt frames from drifting it.
@@ -998,6 +1022,7 @@ function mergeSameMatch(previous: BattleReport, incoming: BattleReport): BattleR
     bannedOperators,
     bannedCharIds,
     defeatedBossRounds,
+    preview,
     lineups,
     deckPool,
     telemetry,
@@ -1005,17 +1030,31 @@ function mergeSameMatch(previous: BattleReport, incoming: BattleReport): BattleR
   });
 }
 
-export function updateLiveReport(records: ReportRecords, report: BattleReport | null, run: number, now: number): ReportRecords {
+export function isBanOnlyDraft(report: BattleReport): boolean {
+  return !report.continuity && report.current === null && !report.rounds.length && !report.preview.length
+    && !report.telemetry && !Object.keys(report.lineups).length && report.livePhase !== 'end'
+    && Boolean(report.bannedBonds?.length || report.bannedCovenants.length
+      || report.bannedOperators.length || report.bannedCharIds.length);
+}
+
+export function hasActiveRounds(report: BattleReport): boolean {
+  return Boolean(report.continuity && report.rounds.length && report.livePhase !== 'end'
+    && report.rounds.at(-1)?.phase !== 'end');
+}
+
+export function updateLiveReport(records: ReportRecords, report: BattleReport | null, run: number, now: number, continuing = true): ReportRecords {
   const { live, history } = records;
   if (!report) {
     if (!live) return records;
     archivedHistoryReports.add(live.report);
     return { history: [live, ...history.filter(entry => entry.key !== live.key)].slice(0, MAX_REPORT_HISTORY) };
   }
+  const draft = isBanOnlyDraft(report);
+  if (draft && continuing && live?.key.startsWith(`${run}:`) && hasActiveRounds(live.report)) return records;
   const base = `${run}:${report.match ?? 'unknown'}`;
   const key = report.continuity ? `${base}:${report.continuity}` : base;
-  const compatible = (entry: ReportRecord) => (!entry.report.continuity || !report.continuity
-    || entry.report.continuity === report.continuity);
+  const compatible = (entry: ReportRecord) => !(draft && entry.report.rounds.length)
+    && (!entry.report.continuity || !report.continuity || entry.report.continuity === report.continuity);
   const matches = (entry: ReportRecord) => ((entry.key === key || entry.key === base || entry.key.startsWith(`${base}:`)) && compatible(entry)) || resumeCandidate(entry, report, now);
   const sameLive = live && matches(live) ? live : undefined;
   const previous = sameLive ?? history.find(matches);

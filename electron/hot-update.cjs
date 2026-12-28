@@ -444,7 +444,7 @@ function waitAbortable(ms, signal) {
 }
 
 function createHotUpdateManager({
-  app, shell, configOverride,
+  app, shell, configOverride, flushReports,
   product, userDataDir, builtinDistDir, nativeVersion, publicKeyPem,
   manifestUrl = DEFAULT_MANIFEST_URL, ossManifestBaseUrl, fetchImpl = globalThis.fetch, directFetchImpl = null,
   retryDelayMs = 800, stallTimeoutMs = 15_000, openExternal,
@@ -498,7 +498,7 @@ function createHotUpdateManager({
 
   let relay = null;
   const mirrorChyan = createMirrorChyan({ product, userDataDir, nativeVersion, getActiveUiDir, configOverride,
-    fetchImpl, allowLocalhost, app, shell, publish, getTarget: source => source === 'github' ? relay : update.nativeUpdate });
+    fetchImpl, allowLocalhost, app, shell, publish, flushReports, getTarget: source => source === 'github' ? relay : update.nativeUpdate });
 
   let cachedPreviousUiKey = null;
   let cachedPreviousUiValid = false;
@@ -1097,11 +1097,20 @@ function createHotUpdateManager({
     return getPublicState();
   }
 
-  function applyAndRestart() {
-    if (current.activeKind !== 'pending' && validSlot(state.pendingUi, slotsDir, product.id, nativeVersion, builtinBuildId, builtinMinUiVersion)) return relaunchApp();
+  function withReportFlush(action) {
+    if (!flushReports) return action;
+    return async () => {
+      if (await flushReports()) return action();
+      update.error = '战报保存失败，已取消重启。请检查磁盘空间和目录权限。';
+      publish();
+    };
   }
 
-  function rollbackToPrevious() {
+  const applyAndRestart = withReportFlush(() => {
+    if (current.activeKind !== 'pending' && validSlot(state.pendingUi, slotsDir, product.id, nativeVersion, builtinBuildId, builtinMinUiVersion)) return relaunchApp();
+  });
+
+  const rollbackToPrevious = withReportFlush(() => {
     if (current.activeKind === 'pending') return rollbackPending('manual-rollback-previous');
     const previousRoot = validSlot(state.previousUi, slotsDir, product.id, nativeVersion, builtinBuildId, builtinMinUiVersion);
     if (!previousRoot) return rollbackToBuiltin();
@@ -1115,7 +1124,7 @@ function createHotUpdateManager({
     update.status = update.availableUi || update.nativeUpdate ? 'available' : 'idle';
     publish();
     return relaunchApp();
-  }
+  });
 
   function rollbackToBuiltin() {
     if (current.stateWriteFailed) return getPublicState();
@@ -1229,7 +1238,7 @@ function createHotUpdateManager({
     getUiRoot: () => current.uiRoot, getActiveUiDir, getPublicState, checkForUpdates, downloadAndStageUi,
     // checking 也会下载数据包；整包安装校验期间公开状态仍可为 ready。
     isDownloadActive: () => update.status === 'downloading' || downloadingData || mirrorChyan.isDownloadActive(),
-    applyAndRestart, confirmHealthy, handleRendererGone, rollbackToPrevious, rollbackToBuiltin,
+    applyAndRestart, confirmHealthy, handleRendererGone, rollbackToPrevious, rollbackToBuiltin: withReportFlush(rollbackToBuiltin),
     openNativeDownload, installHotUpdateIpc,
     dispose() {
       clearTimeout(watchdog);

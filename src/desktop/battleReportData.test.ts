@@ -3725,29 +3725,37 @@ test('deferred legacy load resumes R5 as R6 in a full 100-file store without evi
   assert.equal(records.at(-1)?.report.match, 1);
 });
 
-test('a failed restore releases the latest seeded write; local games and unload do not wait', async () => {
+test('unload never writes a provisional ID on failed history; retry resumes the latest archive', async () => {
   let reject!: (error: Error) => void;
   const gate = new Promise<never>((_, fail) => { reject = fail; });
-  const writes: number[] = [];
-  const { state, persistence } = historyStore([], {
-    load: () => gate,
-    save: async entry => { writes.push(entry.report.current!); return { ok: true }; },
-  });
+  const writes: ReportRecord[] = [];
   const seeded = { ...report(1, 6, { 6: {} }), continuity: 'a'.repeat(32) };
+  let retry = false;
+  const { state, persistence } = historyStore([], {
+    load: async () => retry ? {
+      config: { dir: 'd', defaultDir: 'd', count: 1, maxCount: 100, isCustom: false },
+      records: [{ key: 'saved:old', storageId: 'old', seenAt: 900, label: '旧局', report: { ...seeded, current: 5 } }],
+    } : gate,
+    save: async entry => { writes.push(entry); return { ok: true }; },
+  });
   state.records = updateLiveReport(state.records, seeded, 1, 1000);
   const first = persistence.persist([state.records.live!]);
   const local = updateLiveReport({ history: [] }, report(2, 1, { 1: {} }), 1, 2000);
   await persistence.persist([local.live!]);
-  assert.deepEqual(writes, [1]);
+  assert.deepEqual(writes.map(e => e.report.current), [1]);
   persistence.flushOnUnload(state.records);
-  assert.deepEqual(writes, [1, 6]);
+  assert.equal(writes.length, 1);
   state.records = updateLiveReport(state.records, { ...seeded, current: 7 }, 1, 3000);
   state.records = updateLiveReport(state.records, null, 1, 3100);
   const archived = persistence.persist(state.records.history);
   reject(new Error('disk'));
-  assert.deepEqual(await Promise.all([first, archived]), [true, true]);
+  assert.deepEqual(await Promise.all([first, archived]), [false, false]);
   assert.match(state.error, /读取/);
-  assert.deepEqual(writes, [1, 6, 7]);
+  assert.equal(writes.length, 1);
+  retry = true;
+  assert.equal(await persistence.flushForRestart(() => state.records), true);
+  assert.deepEqual(writes.map(e => e.report.current), [1, 7]);
+  assert.equal(writes[1].storageId, 'old');
 });
 
 test('deferred old shell saves live and archived games, unload and restart before merging late history', async t => {

@@ -1235,6 +1235,11 @@ final class BattleCaptureState {
         bansConfirmed = confirmed;
     }
 
+    private static boolean acceptsTeamMode(String teamMode, String mode) {
+        return !"mode_solo_stage".equals(mode) && !mode.startsWith("mode_training_") && !mode.startsWith("mode_single_")
+            && (mode.isEmpty() || teamMode.isEmpty() || teamMode.equals(mode));
+    }
+
     private static void assignSelfSeat(int seat) {
         if (seat < 1 || seat > 4) return;
         if (selfSeat == seat) return;
@@ -1308,9 +1313,7 @@ final class BattleCaptureState {
                 && ("prep".equals(ev.phase) || "special_prep".equals(ev.phase));
             if (newSeed || openingReset) {
                 if (pendingTeam != null && pendingTeamSeed == stageSeed && pendingTeamSerial == matchSerial
-                        && !"mode_solo_stage".equals(ev.modeId) && !ev.modeId.startsWith("mode_training_")
-                        && !ev.modeId.startsWith("mode_single_")
-                        && (ev.modeId.isEmpty() || pendingTeam.modeId.isEmpty() || pendingTeam.modeId.equals(ev.modeId))
+                        && acceptsTeamMode(pendingTeam.modeId, ev.modeId)
                         && ev.bannedBonds.isEmpty() && ev.bannedUnitBonds.isEmpty() && ev.bannedUnits.isEmpty()) {
                     teamSource = pendingTeam;
                 }
@@ -1320,6 +1323,13 @@ final class BattleCaptureState {
                 stageSeed = ev.stageSeed;
                 appendLog("match:" + matchSerial, now, 1, "match", 0, 0, "", 0, "新对局开始 · 抓包同步已就绪");
             } else if (ev.stageSeed != 0 && stageSeed == 0) {
+                // 退场后的 802 和无模式 R1 都可能先建立草稿，首个正式场景才确定兼容性。
+                if ((!teamBans.isEmpty() || !teamBanIds.isEmpty()) && !acceptsTeamMode(modeId, ev.modeId)) {
+                    teamBans.clear();
+                    teamBanIds.clear();
+                    rawBans.clear();
+                    replaceCovenantBans(teamBanIds, false);
+                }
                 stageSeed = ev.stageSeed;
                 if (matchSerial == 0) matchSerial = ++lastMatchSerial;
                 appendLog("match:" + matchSerial, now, Math.max(1, ev.round), "match", 0, 0, "", 0, "对局已连接 · 实时抓包同步中");

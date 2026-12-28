@@ -59,10 +59,12 @@ class PendingTeam:
     round_number: int
     event: dict
 
-    def accepts_mode(self, mode: str) -> bool:
-        team_mode = self.event['mode_id']
-        return (mode != 'mode_solo_stage' and not mode.startswith(('mode_training_', 'mode_single_'))
-                and (not mode or not team_mode or mode == team_mode))
+
+def accepts_team_bans(team_mode: str, scene: dict) -> bool:
+    mode = scene.get('mode_id', '')
+    return (mode != 'mode_solo_stage' and not mode.startswith(('mode_training_', 'mode_single_'))
+            and (not mode or not team_mode or mode == team_mode)
+            and not scene.get('banned_bonds') and not any(scene.get('banned_units', {}).values()))
 
 
 class Analyzer:
@@ -306,10 +308,10 @@ class Analyzer:
         if event['mode_id']:
             conn.model.battle_config['mode_id'] = event['mode_id']
 
-    def _adopt_draft(self, conn: Connection, draft: Connection) -> None:
+    def _adopt_draft(self, conn: Connection, draft: Connection, scene: dict) -> None:
         conn.serial = draft.serial
-        conn.model.banned_bonds = draft.model.banned_bonds
-        if 0 in draft.model.banned_units:
+        if 0 in draft.model.banned_units and accepts_team_bans(draft.model.battle_config.get('mode_id', ''), scene):
+            conn.model.banned_bonds = draft.model.banned_bonds
             conn.model.banned_units[0] = draft.model.banned_units[0]
         if draft.model.spawn_plan or draft.pending_plan:
             # 只合入预告，保留新连接的数量、类型及两端最早的可见轮次和来源。
@@ -363,8 +365,9 @@ class Analyzer:
                 staged_plans = [(*conn.pending_plan, 0)] if conn.pending_plan else []
                 # Earlier stages deliberately held forecasts until a round boundary.
                 # Retain this local evidence across a reset but reattribute only R1 rows.
-                conn.pending_plan = None
+                ambiguous = conn.ambiguous_plan
                 self._reset_match(conn)
+                conn.ambiguous_plan = ambiguous
                 for previews, source, seen_round in staged_plans:
                     conn.model.add_spawn_plan((preview for preview in previews if preview.round_number == 1),
                                               source, seen_round)
@@ -377,16 +380,15 @@ class Analyzer:
                 and conn.serial is None
                 and (not active.model.banned_bonds or not event.get('banned_bonds')
                      or set(active.model.banned_bonds) == set(event['banned_bonds']))):
-            self._adopt_draft(conn, active)
+            self._adopt_draft(conn, active, event)
         if pending and message_id == 300 and conn.match_key is not None:
             if (new_identity and conn.match_key != pending.match_key
-                    and pending.accepts_mode(event.get('mode_id', ''))
-                    and not event.get('banned_bonds') and not any(event.get('banned_units', {}).values())):
+                    and accepts_team_bans(pending.event['mode_id'], event)):
                 self._apply_team_bans(conn, pending.event)
             self.pending_team = None
         previous_round = conn.model.current_round
         self._apply(conn, event, timestamp)
-        if conn.ambiguous_plan:
+        if conn.ambiguous_plan and conn.match_key is not None:
             previews, source, round_hint = conn.ambiguous_plan
             if (event['kind'] in ('phase', 'self_finish', 'help_finish')
                     or conn.model.current_round > previous_round):
@@ -397,13 +399,16 @@ class Analyzer:
                 conn.ambiguous_plan = None
         if conn.match_key is not None and conn.explicitly_ended():
             self.ended_matches.add(conn.match_key)
-        if self.pending_team and conn is active and (
-                not conn.in_progress() or conn.serial != pending.serial
-                or max(conn.model.rounds, default=0) > pending.round_number):
-            self.pending_team = None
         if conn.serial is None and (conn.model.rounds or conn.model.spawn_plan or conn.model.battle_config or conn.model.banned_bonds or conn.model.banned_units):
             self.match_serial += 1
             conn.serial = self.match_serial
+        if self.pending_team and conn is active:
+            if opening_scene and opening and conn.in_progress() and conn.match_key is None:
+                # 无种子 R1 只确定新局序号，候选禁选仍要等正式 300 确认模式。
+                self.pending_team = PendingTeam(None, conn.serial, 1, pending.event)
+            elif (not conn.in_progress() or conn.serial != pending.serial
+                  or max(conn.model.rounds, default=0) > pending.round_number):
+                self.pending_team = None
         if event['kind'] == 'phase' and conn.match_key is not None:
             self.matches[conn.match_key] = (conn.model, conn.serial, conn.generation)
         if self.shop_recorder:
@@ -462,7 +467,9 @@ class Analyzer:
             return True
         game = (event.get('stage_id'), event['stage_seed'], tuple(sorted(event['players'].items())))
         same_game = conn.match_key is not None and conn.match_key[:3] == game
-        reset_partial = (conn.match_key is None and event['phase'] == 'loading'
+        opening_draft = conn.match_key is None and max(conn.model.rounds, default=0) <= 1 and (
+            0 in conn.model.banned_units or conn.ambiguous_plan is not None)
+        reset_partial = (conn.match_key is None and not opening_draft and event['phase'] == 'loading'
                          and event['round'] == 0 and bool(conn.model.rounds))
         if uid not in range(1, 5):
             uid = conn.player if same_game or (conn.match_key is None and not reset_partial) else None
@@ -504,11 +511,10 @@ class Analyzer:
             # to an older run. Keep only evidence compatible with the confirmed round.
             number = event['round']
             provisional = conn.model
-            team_draft = 0 in provisional.banned_units and not provisional.rounds
-            if team_draft and (event.get('banned_bonds') or any(event.get('banned_units', {}).values())):
+            if 0 in provisional.banned_units and not accepts_team_bans(provisional.battle_config.get('mode_id', ''), event):
                 provisional.banned_bonds = ()
                 del provisional.banned_units[0]
-            if not team_draft and (provisional.rounds or provisional.spawn_plan or provisional.battle_config):
+            if not opening_draft and (provisional.rounds or provisional.spawn_plan or provisional.battle_config):
                 model = MatchStats()
                 model.rounds = {round_number: row for round_number, row in provisional.rounds.items()
                                 if round_number <= number}

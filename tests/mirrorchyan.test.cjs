@@ -477,6 +477,20 @@ for(const code of [403,410])test('refresh once on '+code+' then verify before la
   assert.equal(f.calls.length,4);assert.doesNotMatch(JSON.stringify(s),/signature|fresh|secret_key/);
   await f.client.install();assert.deepEqual(f.opened,['opened','unlock',0]);
 });
+test('Mirror installer refuses an unflushed report and retries without fetching a second ticket', async t => {
+  let saved = false;
+  const f = fixture(t, { flushReports: async () => saved });
+  f.api();
+  await f.client.setCdk('fixture');
+  f.queue.push(new Response(exe));
+  await f.client.download();
+  assert.match((await f.client.install()).error, /战报保存失败/);
+  assert.deepEqual(f.opened, []);
+  saved = true;
+  await f.client.install();
+  assert.deepEqual(f.opened, ['opened', 'unlock', 0]);
+  assert.equal(f.calls.length, 2);
+});
 test('failed integrity, missing hash, retry cap and business error block launch',async t=>{
   const f=fixture(t);
   f.api({...data,sha256:null});assert.equal((await f.client.check()).canDownload,false);

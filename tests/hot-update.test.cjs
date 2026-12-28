@@ -8,6 +8,19 @@ const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { test } = require('node:test');
 const { runInNewContext } = require('node:vm');
+if (process.versions.electron) {
+  const { app } = require('electron');
+  const dir = process.argv[2];
+  const fail = error => { console.error(error); app.exit(1); };
+  app.setPath('userData', dir);
+  app.setPath('sessionData', dir);
+  app.setPath('downloads', dir);
+  app.disableHardwareAcceleration();
+  process.on('uncaughtException', fail);
+  process.on('unhandledRejection', fail);
+  app.whenReady().then(() => runExitCase(dir, process.argv[3])).catch(fail);
+  return;
+}
 const {
   buildNoSandboxRelaunchArgs, buildSafeGpuRelaunchArgs, isNoSandboxMode, isSafeGpuMode, resolveRenderProcessGoneAction,
 } = require('../electron/startup-guard.cjs');
@@ -58,6 +71,173 @@ function signEntry(kind, version, bytes, product = productId) {
   };
   const payload = buildCanonicalSignPayload(entry);
   return { ...entry, signature: crypto.sign(null, Buffer.from(payload), keys.privateKey).toString('base64') };
+}
+
+test('real Electron: close during hydration, installer and UI restart preserve the last report', {
+  skip: process.platform !== 'win32',
+}, t => {
+  fs.mkdirSync(path.resolve(__dirname, '../work'), { recursive: true });
+  const root = fs.mkdtempSync(path.resolve(__dirname, '../work/exit-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10 }));
+  const env = { ...process.env };
+  for (const key of ['ELECTRON_RUN_AS_NODE', 'PORTABLE_EXECUTABLE_DIR', 'PORTABLE_EXECUTABLE_FILE',
+    'PRTS_HOT_UPDATE_MANIFEST_URL', 'PRTS_MIRRORCHYAN_RID']) delete env[key];
+  require('esbuild').buildSync({
+    stdin: { resolveDir: path.resolve(__dirname, '../src/desktop'), loader: 'tsx', contents: `
+      import React, {useState} from 'react';
+      import {createRoot} from 'react-dom/client';
+      import {flushSync} from 'react-dom';
+      import {useReportPersistence} from './useReportPersistence';
+      import {readBattleReport} from './battleReportData';
+      import {updateLiveReport} from './battleReports';
+      const frame = (match, round) => readBattleReport({
+        capture:{match, round, continuity:match.toString(16).padStart(32,'0')},
+        players:{}, rounds:{[round]:{phase:'prep'}}
+      });
+      window.seed = Array.from({length:100}, (_, n) =>
+        updateLiveReport({history:[]},frame(n+1,n===99?5:1),1,1001+n,true).live);
+      function Panel() {
+        const [records,setRecords] = useState({history:[]});
+        const storage = useReportPersistence({records,setRecords});
+        window.ready = !storage.initializing;
+        window.error = storage.error;
+        window.round = () => flushSync(() => setRecords(prev => updateLiveReport(prev,frame(100,6),1,31000,true)));
+        return <div>{records.live?.report.current}</div>;
+      }
+      const root = createRoot(document.querySelector('main'));
+      flushSync(() => root.render(<Panel/>));
+    ` },
+    bundle: true, outfile: path.join(root, 'panel.js'),
+    define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env.DEV': 'false', __PRODUCT_MODE__: '"full"' },
+  });
+  fs.writeFileSync(path.join(root, 'panel.html'), '<main></main><script src="panel.js"></script>');
+  const zip = createZipBuffer([{ name: 'index.html', data: 'test' }, { name: 'product.json', data: '{"id":"stronghold"}' }]);
+  fs.writeFileSync(path.join(root, 'ui.zip'), zip);
+  fs.writeFileSync(path.join(root, 'patch.json'), JSON.stringify({ publicKeyPem, ui: signEntry('ui', '2.1.0-p1', zip, 'stronghold') }));
+  for (const mode of ['early', 'early-fail', 'install-live', 'install-lock', 'restart']) {
+    const dir = path.join(root, mode);
+    fs.mkdirSync(dir);
+    const output = execFileSync(require('electron'), [__filename, dir, mode, `--user-data-dir=${dir}`],
+      { env, windowsHide: true, encoding: 'utf8', timeout: 60000 });
+    const reports = path.join(dir, 'reports');
+    const files = fs.readdirSync(reports).filter(name => /^report-.*\.json$/.test(name));
+    assert.equal(files.length, 100, mode);
+    assert.ok(files.includes('report-1001-1.json'), mode);
+    assert.deepEqual(files.filter(name => name.endsWith('-100.json')), ['report-1100-100.json'], mode);
+    const { report } = JSON.parse(fs.readFileSync(path.join(reports, 'report-1100-100.json'))).record;
+    assert.equal(report.current, mode === 'install-lock' ? 15 : mode === 'early-fail' ? 5 : 6, `${mode}: ${output}`);
+    if (mode === 'early-fail') assert.deepEqual(report.rounds.map(r => r.number), [5]);
+    else if (mode !== 'install-lock') assert.deepEqual(report.rounds.map(r => r.number), [5, 6]);
+    if (!mode.startsWith('early')) assert.match(output, /handoff verified/);
+  }
+});
+
+async function runExitCase(dir, mode) {
+  const { app, BrowserWindow, ipcMain } = require('electron');
+  const { installReportStore } = require('../electron/report-store.cjs');
+  const { flushReportsForExit } = require('../electron/startup-guard.cjs');
+  const { createHotUpdateManager } = require('../electron/hot-update.cjs');
+  const mainWindow = new BrowserWindow({ show: false, width: 300, height: 200, webPreferences: {
+    offscreen: true, sandbox: true, contextIsolation: true, backgroundThrottling: mode === 'early',
+    preload: path.resolve(__dirname, '../electron/preload.cjs'),
+    additionalArguments: ['--prts-mode=full', '--prts-render-mode=default'],
+  } });
+  const sender = mainWindow.webContents;
+  const isTrustedMainSender = e => e.sender === sender && e.senderFrame === sender.mainFrame;
+  const reports = path.join(dir, 'reports');
+  const product = { id: 'stronghold' };
+  const first = Promise.withResolvers(), release = Promise.withResolvers();
+  const failLoad = mode === 'early-fail';
+  const handle = ipcMain.handle.bind(ipcMain);
+  ipcMain.handle = (name, fn) => handle(name, async (event, ...args) => {
+    if (name === 'report-store-load-text-batch') { first.resolve(); await release.promise; }
+    if (name === 'report-store-load' && failLoad) return null;
+    return fn(event, ...args);
+  });
+  const reportStore = installReportStore({ app, ipcMain, mainWindow, product, defaultDirOverride: reports, isTrustedSender: isTrustedMainSender });
+  mainWindow.on('closed', () => reportStore.dispose());
+  const js = expr => sender.executeJavaScript(expr);
+  await mainWindow.loadFile(path.join(dir, '../panel.html'));
+  await first.promise;
+  const seed = await js('window.seed');
+  fs.mkdirSync(reports, { recursive: true });
+  for (const record of seed) fs.writeFileSync(path.join(reports, `report-${record.seenAt}-${record.report.match}.json`),
+    JSON.stringify({ schemaVersion: 1, record }));
+  await reportStore.resetDirectoryAsync({ omitRecords: true });
+  if (mode.startsWith('early')) {
+    await js('window.round()');
+    assert.equal(await js('window.ready'), false);
+    assert.equal(await js('document.body.innerText'), '6');
+    mainWindow.close();
+    return;
+  }
+  release.resolve();
+  while (!await js('window.ready')) await delay(10);
+  const bytes = Buffer.from('inert installation fixture');
+  const patch = JSON.parse(fs.readFileSync(path.join(dir, '../patch.json')));
+  const manifest = { schemaVersion: 1, product: product.id, platform: 'win', channel: 'stable', ui: patch.ui, native: {
+    version: '2.2.0', size: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex'),
+    downloadUrl: 'https://github.com/Tenkinoko-Hen/prts-stronghold/releases/download/v2.2.0/PRTS-Stronghold-Full-2.2.0-Win64.exe',
+  } };
+  const target = path.join(reports, 'report-1100-100.json');
+  const verify = () => {
+    assert.equal(reportStore.hasPendingWrites(), false);
+    assert.equal(JSON.parse(fs.readFileSync(target)).record.report.current, mode === 'install-lock' ? 15 : 6);
+    console.log('handoff verified', mode, process.versions.electron);
+  };
+  const manager = createHotUpdateManager({
+    product, userDataDir: dir, builtinDistDir: path.join(dir, 'unused'), nativeVersion: '2.1.0', publicKeyPem: patch.publicKeyPem,
+    manifestUrl: 'http://127.0.0.1:1/manifest', allowLocalhost: true, retryDelayMs: 0,
+    app, shell: { openPath: async file => { assert.deepEqual(fs.readFileSync(file), bytes); verify(); return ''; } },
+    flushReports: () => flushReportsForExit({ ipcMain, sender, isTrustedMainSender, reportStore }),
+    relaunchApp: () => { verify(); app.exit(0); },
+    fetchImpl: async raw => {
+      const route = new URL(raw).pathname;
+      if (route === '/manifest') return Response.json(manifest);
+      return new Response(route.startsWith('/ui/') ? fs.readFileSync(path.join(dir, '../ui.zip')) : bytes);
+    },
+  });
+  manager.installHotUpdateIpc(ipcMain, isTrustedMainSender);
+  assert.equal((await manager.checkForUpdates()).githubRelayAvailable, true);
+  if (mode === 'restart') assert.equal((await manager.downloadAndStageUi()).status, 'ready-to-restart');
+  else assert.equal(await js('electronAPI.hotUpdate.downloadNativeGithub().then(s=>s.nativeTransfer.status)'), 'ready');
+  if (mode === 'install-lock') {
+    const entered = Promise.withResolvers();
+    const rename = fs.promises.rename, rm = fs.rmSync;
+    fs.promises.rename = async (src, dst) => {
+      if (dst === target) {
+        fs.rmSync = (file, options) => {
+          if (file === src) throw Object.assign(new Error('locked'), { code: 'EACCES' });
+          return rm(file, options);
+        };
+        entered.resolve();
+        await delay(350);
+      }
+      return rename(src, dst);
+    };
+    const last = seed.at(-1);
+    last.report.current = 15;
+    void reportStore.saveRecord(last);
+    await entered.promise;
+  } else {
+    await js('window.round()');
+    assert.equal(await js('document.body.innerText'), '6');
+  }
+  const action = mode === 'restart' ? 'applyRestart' : 'installNativeMirrorChyan';
+  if (mode !== 'install-lock') {
+    const rename = fs.promises.rename;
+    fs.promises.rename = async (src, dst) => {
+      if (dst === target) throw Object.assign(new Error('locked'), { code: 'EACCES' });
+      return rename(src, dst);
+    };
+    await js(`electronAPI.hotUpdate.${action}()`);
+    fs.promises.rename = rename;
+    const state = manager.getPublicState();
+    assert.match(mode === 'restart' ? state.error : state.nativeTransfer.error, /战报保存失败/);
+    assert.equal(JSON.parse(fs.readFileSync(target)).record.report.current, 5);
+  }
+  // 成功路径会销毁调用者所在的渲染帧；交接时刻与进程结束后分别读盘断言。
+  await js(`void electronAPI.hotUpdate.${action}()`);
 }
 
 function patchWorkspace(t) {

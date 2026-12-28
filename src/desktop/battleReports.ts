@@ -114,6 +114,7 @@ export interface ReportStoreBridge {
     nextOffset?: number;
     items: Array<{ storageId: string; rawJson: string }>;
   } | null>;
+  onFlushReports?(save: () => Promise<boolean>): () => void;
   load(): Promise<ReportStoreLoadResult>;
   save(record: ReportRecord): Promise<{ ok: boolean; storageId?: string; config?: ReportStoreConfig; error?: string }>;
   remove(keyOrId: string): Promise<{ ok: boolean; config?: ReportStoreConfig }>;

@@ -296,6 +296,60 @@ public final class HotUpdateManagerTest {
             "exhaust each encoded source exactly once: " + calls);
     }
 
+    private static void rollbackDuringMirrorCheck(File root) throws Exception {
+        com.sun.net.httpserver.HttpServer api = com.sun.net.httpserver.HttpServer.create(
+            new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        api.setExecutor(pool);
+        CountDownLatch first = new CountDownLatch(1), second = new CountDownLatch(1);
+        CountDownLatch finishOld = new CountDownLatch(1), finishNew = new CountDownLatch(1);
+        AtomicInteger requests = new AtomicInteger(), manifests = new AtomicInteger();
+        Thread[] old = new Thread[1];
+        api.createContext("/", exchange -> {
+            boolean previous = requests.incrementAndGet() == 1;
+            (previous ? first : second).countDown();
+            try {
+                if (!(previous ? finishOld : finishNew).await(8, TimeUnit.SECONDS)) throw new IOException("timeout");
+                byte[] body = utf(previous ? "{\"code\":7003}" : "{\"code\":0,\"data\":{\"version_name\":\"2.4.0\"}}");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            } catch (InterruptedException e) { throw new IOException(e); }
+            finally { exchange.close(); }
+        });
+        api.start();
+        try {
+            HotUpdateManager m = new HotUpdateManager(root, "fixture", "2.4.0", API + "manifest", PEM,
+                (url, limit, progress, deadline) -> {
+                    if (manifests.incrementAndGet() == 1) old[0] = Thread.currentThread();
+                    return utf("{\"schemaVersion\":1,\"product\":\"fixture\",\"platform\":\"android\"}");
+                }, () -> {});
+            MirrorChyanClient mirror = new MirrorChyanClient(
+                () -> new JSONObject().put("android", new JSONObject().put("rid", "fixture")),
+                new MirrorChyanClient.Secret() { public String get() { return ""; } public void set(String value) {} },
+                url -> (HttpURLConnection) url.openConnection(java.net.Proxy.NO_PROXY), root, "fixture", "2.4.0",
+                "http://127.0.0.1:" + api.getAddress().getPort(), true, (file, version) -> { throw new AssertionError(); });
+            m.bindMirror(mirror);
+            m.checkForUpdates(true);
+            check(first.await(3, TimeUnit.SECONDS) && mirror.active(), "first HTTP check blocked");
+            m.rollbackToBuiltin();
+            check(!mirror.active() && "idle".equals(state(m).getString("status")), "rollback detaches both owners");
+            m.checkForUpdates(true);
+            check(second.await(3, TimeUnit.SECONDS), "retry reaches Mirror before old response");
+            finishOld.countDown();
+            old[0].join(3000);
+            check(!old[0].isAlive() && mirror.active() && "checking".equals(mirror.snapshot().getString("status"))
+                && mirror.snapshot().isNull("error"), "old error and finally cannot mutate the new check");
+            finishNew.countDown();
+            check("up-to-date".equals(settled(m).getString("status")) && "up-to-date".equals(mirror.snapshot().getString("status"))
+                && !mirror.active() && manifests.get() == 2 && requests.get() == 2, "only retry publishes terminal state");
+        } finally {
+            finishOld.countDown();
+            finishNew.countDown();
+            api.stop(0);
+            pool.shutdownNow();
+        }
+    }
+
     private static void pendingCrashCancelsData(File root) throws Exception {
         Fixture fixture = new Fixture(root);
         fixture.manifest.remove("data");
@@ -963,6 +1017,7 @@ public final class HotUpdateManagerTest {
             terminalHandoff(new File(root, "handoff"));
             encodedSources(new File(root, "encoded"));
             pendingCrashCancelsData(new File(root, "pending-crash"));
+            rollbackDuringMirrorCheck(new File(root, "mirror-rollback"));
             rangeAndGzip();
             largeSlotAndLazyVerification(new File(root, "large-slot"));
             deltaAndManifest(new File(root, "delta"));

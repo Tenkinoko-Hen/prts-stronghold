@@ -41,7 +41,7 @@ final class MirrorChyanClient {
                       NativeApk.Verify verify) {
         this.verify = verify;
         this.config=config; this.secret=secret; this.transport=transport; this.dir=dir; this.nativeVersion=nativeVersion;
-        this.apiBase=apiBase; this.local=local; this.product=product; refresh(); restoreStagedFromDisk();
+        this.apiBase=apiBase; this.local=local; this.product=product; applyConfig(readConfig()); restoreStagedFromDisk();
     }
     volatile Runnable onStateChanged;
     private synchronized void put(String key,Object value) {
@@ -139,11 +139,10 @@ final class MirrorChyanClient {
         try { URI u=new URI(value); if ("https".equalsIgnoreCase(u.getScheme()) && u.getHost()!=null && u.getUserInfo()==null) return u.toString(); }
         catch(Exception ignored) {} return null;
     }
-    private void refresh() {
+    private JSONObject readConfig() {
         JSONObject root=null;
         try { root=config.read(); } catch(Exception ignored) {}
-        if(root==null) root=new JSONObject();
-        applyConfig(root);
+        return root == null ? new JSONObject() : root;
     }
     private synchronized void applyConfig(JSONObject root) {
         String key=root.toString(), value=secret.get().trim();
@@ -225,7 +224,7 @@ final class MirrorChyanClient {
         String trimmed = value == null ? "" : value.trim();
         if (busy) return;
         secret.set(trimmed);
-        refresh();
+        applyConfig(readConfig());
     }
     synchronized File stagedFile() throws IOException {
         if (staged == null) return null;
@@ -568,16 +567,33 @@ final class MirrorChyanClient {
             }
         }, "native-install").start();
     }
+    synchronized void cancelCheck(Thread worker) {
+        // 中断与撤销所有权同锁，旧请求不能抢在解绑前发布中断错误。
+        worker.interrupt();
+        if (owner != worker) return;
+        HttpURLConnection http = connection;
+        release();
+        put("status", "idle");
+        if (http != null) new Thread(http::disconnect, "mirror-check-disconnect").start();
+    }
     void check() {
         synchronized(this){
-            if(busy)return;
+            if(busy || Thread.currentThread().isInterrupted())return;
             busy=true;
             owner=Thread.currentThread();
             if (transfer != null && "error".equals(transfer.optString("status"))) transfer=null;
         }
-        try { refresh(); latest(); }
+        try {
+            JSONObject root = readConfig();
+            synchronized (this) {
+                checkOwner();
+                applyConfig(root);
+            }
+            latest();
+        }
         catch(Exception e){
             synchronized(this) {
+                if (owner != Thread.currentThread()) return;
                 boolean hasValidStaged = staged != null && staged.isFile()
                     && stagedVersion != null && !stagedVersion.isEmpty()
                     && compareSemver(stagedVersion, nativeVersion) > 0;
@@ -597,6 +613,10 @@ final class MirrorChyanClient {
                 }
             }
         }
-        finally{synchronized(this){release();}}
+        finally {
+            synchronized (this) {
+                if (owner == Thread.currentThread()) release();
+            }
+        }
     }
 }

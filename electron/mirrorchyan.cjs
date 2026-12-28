@@ -65,7 +65,7 @@ function githubTarget(manifest, product, nativeVersion) {
   return url && { url, version, size, hash: sha256.toLowerCase(), backup: `https://api.arknightsprts.ggff.net${route}` };
 }
 function createMirrorChyan({product, userDataDir, nativeVersion, getActiveUiDir, configOverride, fetchImpl = fetch,
-  allowLocalhost = false, app, shell, publish = () => {}, getTarget, checkTimeout = 12000, downloadTimeout = 30000}) {
+  allowLocalhost = false, app, shell, publish = () => {}, getTarget, flushReports, checkTimeout = 12000, downloadTimeout = 30000}) {
   const secrets = path.join(userDataDir,'hot-update','mirrorchyan-secret.json');
   const stagedMeta = path.join(userDataDir, 'hot-update', 'staged-native.json');
   let cdk = String(readJson(secrets).cdk || '').trim(), ticket, staged, activeTask = null, configKey;
@@ -388,7 +388,12 @@ function createMirrorChyan({product, userDataDir, nativeVersion, getActiveUiDir,
       if(snapshot().configured) await checkInternal();
     }),
     install:()=>run(async()=>{
-      if (!staged || !await revalidate()) return;
+      if (!staged) return;
+      if (flushReports && !await flushReports()) {
+        transfer.error = '战报保存失败，已取消安装。请检查磁盘空间和目录权限。';
+        return;
+      }
+      if (!await revalidate()) return;
       const targetPath = staged.dest;
       const record = await prepareCleanup({ product, userDataDir, nativeVersion, targetPath, targetVersion: staged.version });
       try {

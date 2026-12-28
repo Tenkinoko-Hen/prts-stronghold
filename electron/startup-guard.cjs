@@ -142,6 +142,26 @@ function applyStartupGpuWorkarounds({ app, platform = process.platform, argv = p
   return safeGpuMode;
 }
 
+async function flushReportsForExit({ ipcMain, sender, isTrustedMainSender, reportStore, timeoutMs = 15000 }) {
+  if (!sender || sender.isDestroyed?.()) return false;
+  const id = randomUUID();
+  const { promise, resolve } = Promise.withResolvers();
+  const onFlushed = (event, requestId, saved) => {
+    if (requestId === id && isTrustedMainSender(event)) resolve(saved === true);
+  };
+  // 窗口重载或旧界面未响应时，不能默认尾帧已落盘。
+  const timer = setTimeout(() => resolve(false), timeoutMs);
+  ipcMain.on('render-mode-flushed', onFlushed);
+  try {
+    sender.send('render-mode-flush', id);
+    if (!await promise) return false;
+  } finally {
+    clearTimeout(timer);
+    ipcMain.removeListener('render-mode-flushed', onFlushed);
+  }
+  return reportStore.flush();
+}
+
 function installRenderModeIpc({
   app, ipcMain, dialog, mainWindow, isTrustedMainSender, userDataDir, startupPrefs,
   reportStore, storageManager, hotUpdate, isQuitting, argv = process.argv,
@@ -155,24 +175,6 @@ function installRenderModeIpc({
       return '请先完成更新，再切换渲染模式。';
     }
     return '';
-  }
-
-  async function flushRenderer(sender) {
-    const id = randomUUID();
-    const { promise, resolve } = Promise.withResolvers();
-    const onFlushed = (event, requestId, saved) => {
-      if (requestId === id && isTrustedMainSender(event)) resolve(saved === true);
-    };
-    // 窗口重载或旧界面未响应时，不能默认尾帧已落盘。
-    const timer = setTimeout(() => resolve(false), 15000);
-    ipcMain.on('render-mode-flushed', onFlushed);
-    try {
-      sender.send('render-mode-flush', id);
-      return await promise;
-    } finally {
-      clearTimeout(timer);
-      ipcMain.removeListener('render-mode-flushed', onFlushed);
-    }
   }
 
   ipcMain.handle('render-mode-restart', async (event, mode) => {
@@ -189,7 +191,7 @@ function installRenderModeIpc({
         buttons: ['取消', '切换并重启'], defaultId: 0, cancelId: 0, noLink: true,
       });
       if (response !== 1 || isQuitting() || !isTrustedMainSender(event)) return '';
-      const saved = await flushRenderer(event.sender) && await reportStore.flush();
+      const saved = await flushReportsForExit({ ipcMain, sender: event.sender, isTrustedMainSender, reportStore });
       if (!saved) return '战报保存失败，已取消重启。请检查磁盘空间和目录权限。';
       // 确认弹窗或刷盘期间，迁移和热更可能已开始。
       if (isQuitting() || !isTrustedMainSender(event)) return '';
@@ -453,6 +455,7 @@ module.exports = {
   SAFE_GPU_RELAUNCH_FLAGS,
   readStartupPrefs,
   readRenderMode,
+  flushReportsForExit,
   installRenderModeIpc,
   writeStartupPrefs,
   isNoSandboxMode,

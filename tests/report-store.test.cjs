@@ -390,6 +390,39 @@ test('index hits skip report reads, size and mtime invalidate individually and a
 });
 
 for (const asyncIo of [false, true]) {
+  test(`${asyncIo ? 'async' : 'sync'} rotation finds a falsely promoted oldest game and caches verified body times`, async t => {
+    const env = { ...seededHistory(t), asyncIo };
+    await createReportStore(env).warmCacheAsync();
+    const file = path.join(env.defaultDir, '.prts-report-index.json');
+    const index = JSON.parse(fs.readFileSync(file));
+    index.entries.at(-1).seenAt = 9000;
+    fs.writeFileSync(file, JSON.stringify(index));
+    let reads = 0;
+    for (const [io, method] of [[fs, 'readFileSync'], [fs.promises, 'readFile']]) {
+      const read = io[method];
+      t.mock.method(io, method, (name, ...args) => {
+        if (path.dirname(name) === env.defaultDir && path.basename(name).startsWith('report-')) reads++;
+        return read(name, ...args);
+      });
+    }
+    const store = createReportStore(env);
+    if (asyncIo) await store.warmCacheAsync();
+    else store.loadRecords({ omitRecords: true });
+    assert.equal(reads, 0);
+    assert.equal((await store.saveRecord(sampleRecord(101, 101))).ok, true);
+    assert.equal(reads, 100);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file)).entries.map(item => item.seenAt), latest100);
+    assert.equal(fs.existsSync(path.join(env.defaultDir, 'report-999-old.json')), false);
+    assert.equal(fs.existsSync(path.join(env.defaultDir, 'report-998-old.json')), true);
+    assert.equal((await store.saveRecord(sampleRecord(102, 102))).ok, true);
+    assert.equal(reads, 100);
+    const changed = path.join(env.defaultDir, 'report-997-old.json');
+    fs.writeFileSync(changed, JSON.stringify({ record: sampleRecord(3, 2000, 15) }));
+    assert.equal((await store.saveRecord(sampleRecord(103, 103))).ok, true);
+    assert.equal(reads, 101);
+    assert.equal(JSON.parse(fs.readFileSync(file)).entries[0].seenAt, 2000);
+  });
+
   test(`${asyncIo ? 'async' : 'sync'} rotation verifies a corrupt seenAt before deleting a report`, async t => {
     const env = { ...makeTempEnv(t), asyncIo, maxReports: 3 };
     const store = createReportStore(env);
@@ -741,6 +774,29 @@ test('editing a teammate on the old R1 cannot overwrite the complete R15 on migr
   assert.equal(store.setCustomDirectory(env.customDir).records[0].report.current, 15);
   await assertReopened(env, store, [1]);
 });
+
+for (const explicit of [false, true]) {
+  test(`migration ranks the merged target after source eviction (explicit delete: ${explicit})`, async t => {
+    const env = seededHistory(t);
+    const store = createReportStore(env);
+    await store.warmCacheAsync();
+    const target = createReportStore({ ...env, defaultDir: env.customDir });
+    const storageId = 'report-999-old';
+    assert.equal((await target.saveRecord({ ...sampleRecord(1, 2000, 15), storageId })).ok, true);
+    const copy = fs.promises.copyFile;
+    t.mock.method(fs.promises, 'copyFile', async (src, dst) => {
+      if (src.endsWith('report-900-old.json')) {
+        assert.equal((await store.saveRecord(sampleRecord(101, 101))).ok, true);
+        if (explicit) assert.equal((await store.deleteRecord(storageId)).ok, true);
+      }
+      return copy(src, dst);
+    });
+    await store.setCustomDirectoryAsync(env.customDir, { migrate: true, omitRecords: true });
+    const expected = explicit ? latest100 : [1, ...latest100.slice(0, -1)];
+    await assertReopened(env, store, expected);
+    if (!explicit) assert.equal((await store.loadRecordsAsync()).records[0].report.current, 15);
+  });
+}
 
 test('migration replay keeps an ended match over a concurrent edit to the same round in progress', async t => {
   const env = seededHistory(t, 0);

@@ -477,7 +477,10 @@ final class HotUpdateManager {
     private void finishRollback(boolean reloadDocument) {
         // 先撤销旧任务的所有权。网络读取可能晚于新一轮检查才退出，不能在这里等它。
         generation++;
-        if (worker != null) worker.interrupt();
+        if (worker != null) {
+            if (mirror == null) worker.interrupt();
+            else mirror.cancelCheck(worker);
+        }
         worker = null;
         progress = 0;
         if (watchdog != null) watchdog.cancel(false);

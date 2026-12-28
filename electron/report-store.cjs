@@ -3,6 +3,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { setImmediate: yieldToMain } = require('node:timers/promises');
+const { flushReportsForExit } = require('./startup-guard.cjs');
 
 const MAX_STORED_REPORTS = 100;
 const CAREER_LEDGER_FILENAME = 'career-ledger.json';
@@ -11,6 +12,8 @@ const MAX_CAREER_ENTRIES = 10000;
 const MAX_CAREER_ENTRY_BYTES = 16 * 1024;
 const MAX_RECORD_BYTES = 8 * 1024 * 1024;
 const INDEX_FILENAME = '.prts-report-index.json';
+const EVICTED = Symbol('evicted');
+const verifiedEntries = new WeakSet();
 const SAFE_FILE_RE = /^report-[A-Za-z0-9._-]{1,88}\.json$/;
 
 function sanitizePart(raw, fallback = 'local') {
@@ -211,13 +214,16 @@ function matchingEntry(index, storageId, stat) {
   const entry = index.get(storageId);
   if (entry && entry.size === stat.size && entry.mtimeMs === stat.mtimeMs &&
     Number.isInteger(entry.seenAt) && entry.seenAt > 0) {
-    return indexEntry(storageId, entry.seenAt, stat);
+    return verifiedEntries.has(entry) ? entry : indexEntry(storageId, entry.seenAt, stat);
   }
 }
 
 function scanEntry(storageId, stat, raw) {
   const payload = decodeStoredRecord(raw);
-  return payload && indexEntry(storageId, payload.seenAt, stat);
+  if (!payload) return null;
+  const entry = indexEntry(storageId, payload.seenAt, stat);
+  verifiedEntries.add(entry);
+  return entry;
 }
 
 function readableSize({ size }) {
@@ -497,12 +503,10 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
     } catch {}
   }
 
-  function readIndexSync(dir, useCache = true) {
+  function readIndexSync(dir) {
     try { fs.mkdirSync(dir, { recursive: true }); } catch {}
     let prior = new Map();
-    if (useCache) {
-      try { prior = parseIndex(fs.readFileSync(path.join(dir, INDEX_FILENAME), 'utf8')); } catch {}
-    }
+    try { prior = parseIndex(fs.readFileSync(path.join(dir, INDEX_FILENAME), 'utf8')); } catch {}
     return scanFilesSync(dir, listReportFiles(dir), prior);
   }
 
@@ -654,6 +658,7 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
 
   function committed(filename, entry = null, serialized = null) {
     const id = filename.slice(0, -5);
+    if (entry) verifiedEntries.add(entry);
     if (warmup) {
       warmup.changes.set(id, entry);
       if (entry) warmup.wrote = true;
@@ -671,64 +676,57 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
     }
   }
 
-  function detachFile(dir, file) {
+  function detachFile(dir, file, reason) {
     // 移走正式路径和发布删除不能被退出接管打断。异步清理只持有唯一墓碑。
     const tombstone = path.join(dir, `.prts-${crypto.randomUUID()}.deleted`);
     try {
       fs.renameSync(path.join(dir, file), tombstone);
     } catch (err) {
       if (err.code !== 'ENOENT') throw err;
-      committed(file);
+      committed(file, null, reason);
       return null;
     }
-    committed(file);
+    committed(file, null, reason);
     return tombstone;
   }
 
-  async function removeFiles(dir, files, op) {
+  async function removeFiles(dir, files, op, reason) {
     for (const file of files) {
       if (op?.result) return;
-      const tombstone = detachFile(dir, file);
+      const tombstone = detachFile(dir, file, reason);
       if (tombstone) await fs.promises.rm(tombstone, { force: true });
     }
   }
 
-  function removeFilesSync(dir, files) {
+  function removeFilesSync(dir, files, reason) {
     for (const file of files) {
-      const tombstone = detachFile(dir, file);
+      const tombstone = detachFile(dir, file, reason);
       if (tombstone) fs.rmSync(tombstone, { force: true });
     }
   }
 
-  function excessFiles() {
-    return reportIndex.slice(maxReports).map(item => `${item.storageId}.json`);
+  function excessFiles(index) {
+    return index.slice(maxReports).map(item => `${item.storageId}.json`);
   }
 
-  // size/mtime 只能验证文件未改，不能证明索引中的时间正确。永久删除前核对边界和候选正文。
+  // 磁盘索引的时间可能被抬高或压低。仅在永久淘汰前按 size/mtime 复用已读正文或刚提交的时间。
+  function verifiedIndex() {
+    return new Map(reportIndex.filter(entry => verifiedEntries.has(entry)).map(entry => [entry.storageId, entry]));
+  }
+
   function trimCommittedSync(dir) {
     if (reportIndex.length <= maxReports) return;
-    const candidates = reportIndex.slice(Math.max(0, maxReports - 1));
-    const checked = scanFilesSync(dir, candidates.map(item => `${item.storageId}.json`), new Map());
-    const times = new Map(checked.map(item => [item.storageId, item.seenAt]));
-    if (candidates.some(item => times.get(item.storageId) !== item.seenAt)) {
-      reportIndex = readIndexSync(dir, false);
-    }
-    removeFilesSync(dir, excessFiles());
+    reportIndex = scanFilesSync(dir, listReportFiles(dir), verifiedIndex());
+    removeFilesSync(dir, excessFiles(reportIndex), EVICTED);
   }
 
   async function trimCommitted(dir, op) {
     if (!reportIndex || reportIndex.length <= maxReports) return;
     const index = reportIndex;
-    for (const entry of index.slice(Math.max(0, maxReports - 1))) {
-      const text = await readReportText(dir, entry);
-      if (index !== reportIndex) return;
-      if (text && Math.trunc(decodeStoredRecord(text.rawJson)?.seenAt) === entry.seenAt) continue;
-      const { byId } = await scanFiles(dir, new Map());
-      if (index !== reportIndex) return;
-      reportIndex = [...byId.values()].sort((a, b) => b.seenAt - a.seenAt);
-      break;
-    }
-    await removeFiles(dir, excessFiles(), op);
+    const { byId } = await scanFiles(dir, verifiedIndex());
+    if (index !== reportIndex) return;
+    reportIndex = [...byId.values()].sort((a, b) => b.seenAt - a.seenAt);
+    await removeFiles(dir, excessFiles(reportIndex), op, EVICTED);
   }
 
   function success(op, config) {
@@ -983,7 +981,8 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
             for (const [index, result] of copied.entries()) {
               if (result.status === 'rejected') {
                 // 只允许本轮已记录的并发删除；其它错误必须阻止切库。
-                if (result.reason.code === 'ENOENT' && tracker.get(batch[index]) === null) continue;
+                const change = tracker.get(batch[index]);
+                if (result.reason.code === 'ENOENT' && (change === null || change === EVICTED)) continue;
                 throw result.reason;
               }
               if (result.value) {
@@ -1000,14 +999,23 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
           if (tracker.size && prevDir.toLowerCase() !== resolvedNext.toLowerCase()) {
             const existing = new Set(await listReportFilesAsync(resolvedNext));
             for (const [file, serialized] of tracker) {
+              if (serialized === EVICTED) continue;
               const dst = path.join(resolvedNext, file);
               if (serialized === null) {
                 await fs.promises.rm(dst, { force: true });
+                existing.delete(file);
               } else {
                 if (existing.has(file) && await newerDestinationAsync(serialized, dst)) continue;
                 await atomicWriteJsonAsync(dst, serialized);
+                existing.add(file);
                 if (!copiedFiles.has(file)) migratedCount += 1;
               }
+            }
+            // 源库的容量淘汰不是删除指令。目标同局可能更完整，合并完再按目标正文排名。
+            if (existing.size > maxReports) {
+              const { byId } = await scanFiles(resolvedNext, new Map());
+              const ranked = [...byId.values()].sort((a, b) => b.seenAt - a.seenAt);
+              for (const file of excessFiles(ranked)) await fs.promises.rm(path.join(resolvedNext, file), { force: true });
             }
           }
           const isDefault = resolvedNext.toLowerCase() === resolvedDefaultDir.toLowerCase();
@@ -1084,6 +1092,27 @@ function installReportStore({ app, ipcMain, dialog, shell, mainWindow, product, 
       void store.flush().then(() => app.quit());
     }
   };
+  // 普通关窗复用既有渲染尾帧 IPC 完成续局认领与落盘；无论成功、失败或超时都放行关闭，绝不锁死窗口。
+  let closingWindow = false;
+  const onClose = event => {
+    const sender = mainWindow.webContents;
+    if (!sender || sender.isDestroyed?.() || sender.isCrashed?.() || sender.isLoadingMainFrame?.()) return;
+    event.preventDefault();
+    if (closingWindow) return;
+    closingWindow = true;
+    void flushReportsForExit({
+      ipcMain,
+      sender,
+      isTrustedMainSender: isTrustedSender,
+      reportStore: store,
+      timeoutMs: 5000,
+    }).finally(() => {
+      closingWindow = false;
+      if (mainWindow.isDestroyed()) return;
+      mainWindow.removeListener('close', onClose);
+      mainWindow.close();
+    });
+  };
   let warmTimer;
   function cancelWarmup() {
     clearTimeout(warmTimer);
@@ -1095,6 +1124,7 @@ function installReportStore({ app, ipcMain, dialog, shell, mainWindow, product, 
   }
   if (useAsyncIo) {
     if (mainWindow) {
+      if (isTrustedSender && process.platform === 'win32' && typeof ipcMain?.on === 'function') mainWindow.on('close', onClose);
       mainWindow.once?.('ready-to-show', warm);
       warmTimer = setTimeout(warm, 1500).unref();
     } else {
@@ -1193,6 +1223,7 @@ function installReportStore({ app, ipcMain, dialog, shell, mainWindow, product, 
     ...store,
     dispose() {
       cancelWarmup();
+      mainWindow?.removeListener('close', onClose);
       const result = store.flushSync();
       try { app?.removeListener?.('before-quit', onBeforeQuit); } catch {}
       for (const ch of reportStoreChannels) {

@@ -1668,6 +1668,7 @@ public final class VpnCodecAndWireTest {
         testTeamHandoff();
         testMidMatchTeamStatus();
         testPendingTeamExpiry();
+        testDraftModeAtFirstRoster();
         testPrepReminder();
         testStackOwnership();
         testBoardBondPatches();
@@ -1790,7 +1791,7 @@ public final class VpnCodecAndWireTest {
     }
 
     private static byte[] teamFrame(boolean bans) throws Exception {
-        return teamFrame(bans, "mode_multi");
+        return teamFrame(bans, "mode_multi_hard");
     }
 
     private static byte[] teamFrame(boolean bans, String mode) throws Exception {
@@ -1892,6 +1893,29 @@ public final class VpnCodecAndWireTest {
         serial = snapshot().getInt("matchSerial");
         BattleCaptureState.accept(team);
         check(snapshot().getInt("matchSerial") == serial + 1 && snapshot().getInt("round") == 0, "own exit allows a new team draft");
+        BattleCaptureState.resetMatch();
+    }
+
+    private static void testDraftModeAtFirstRoster() throws Exception {
+        for (String path : new String[]{"draft", "exit", "opening"}) {
+            for (String mode : new String[]{"mode_multi_hard", "mode_multi_normal", "mode_solo_stage", "mode_training_2", "mode_single_1"}) {
+                BattleCaptureState.resetMatch();
+                if (!"draft".equals(path)) {
+                    BattleCaptureState.accept(singleFrame(1, buildFrame300(81, new String[]{"yanShip"}, 3, 8, null, 0, 0)));
+                    if ("exit".equals(path)) runtimeAt(2, 3, 3, 1100);
+                }
+                BattleCaptureState.accept(singleFrame(1, teamFrame(true, "mode_multi_hard")));
+                if ("opening".equals(path)) sceneAt(1, 3, 1200);
+                int serial = snapshot().getInt("matchSerial");
+                BattleCaptureState.accept(singleFrame(1, buildFrame300(mode, 82, new String[0], 3, 1, null, 0, 0)));
+                JSONObject next = snapshot();
+                int expected = "mode_multi_hard".equals(mode) ? 1 : 0;
+                check(next.getInt("matchSerial") == serial && mode.equals(next.getString("mode_id"))
+                        && next.getJSONArray("banned_bonds").length() == expected
+                        && next.getJSONArray("rawBannedUnits").length() == expected,
+                        "first 300 resolves draft bans: " + path + " " + mode);
+            }
+        }
         BattleCaptureState.resetMatch();
     }
 

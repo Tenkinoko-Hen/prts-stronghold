@@ -57,7 +57,7 @@ def full_plan_frame():
     return frame(303, struct.pack('!H', len(rows)) + b''.join(rows))
 
 
-def team_frame(options, *, mode='mode_multi'):
+def team_frame(options, *, mode='mode_multi_hard'):
     header = bytes(11) + wire_text(mode) + wire_text('') + bytes(2) + wire_text('') + struct.pack('!H', 1)
     player = wire_text('') + wire_text('博士A') + bytes(10) + bytes(1) + wire_text('') + bytes(3) + wire_text('')
     player += struct.pack('!iBBiiBBH', 1, 0, 1, 0, 0, 0, 2, len(options))
@@ -764,6 +764,47 @@ class AnalyzerTests(unittest.TestCase):
                 self.assertIsNone(analyzer.pending_team)
                 self.assertFalse(analyzer.current[1].model.banned_bonds)
                 self.assertNotIn(0, analyzer.current[1].model.banned_units)
+
+    def test_first_roster_rechecks_draft_mode_on_same_and_separate_connections(self):
+        for other in (False, True):
+            for mode in ('mode_multi_hard', 'mode_multi_normal', 'mode_solo_stage', 'mode_training_2', 'mode_single_1'):
+                with self.subTest(other=other, mode=mode):
+                    analyzer = Analyzer()
+                    team = team_frame([(2, 'swiftShip', [88])], mode='mode_multi_hard')
+                    start = roster_frame(1, {1: 'example'}, scene_round=8) + boss_scene_frame(8, 8) + team
+                    analyzer.accept(segment(OLD[::-1], 1, start), 'down')
+                    analyzer.accept(segment(OLD, 1, full_plan_frame()), 'up')
+                    scene = roster_frame(1, {1: 'example'}, scene_round=1, seed=43)
+                    scene = frame(300, scene[8:].replace(wire_text('mode_multi_hard'), wire_text(mode), 1))
+                    analyzer.accept(segment((NEW if other else OLD)[::-1], 1 if other else 1 + len(start), scene), 'down')
+                    active = analyzer.current[1]
+                    self.assertEqual((2, 113, mode), (active.serial, len(active.model.spawn_plan), active.model.battle_config['mode_id']))
+                    self.assertEqual(('swiftShip',) if mode == 'mode_multi_hard' else (), active.model.banned_bonds)
+                    self.assertEqual(mode == 'mode_multi_hard', 0 in active.model.banned_units)
+
+    def test_seedless_opening_holds_full_plan_and_team_for_first_authoritative_scene(self):
+        for state in (1, 3):
+            for mode in ('mode_multi_hard', 'mode_multi_normal', 'mode_solo_stage'):
+                with self.subTest(state=state, mode=mode):
+                    analyzer = Analyzer()
+                    start = roster_frame(1, {1: 'example'}, seed=42, scene_round=8) + team_frame([(2, 'swiftShip', [88])])
+                    analyzer.accept(segment(OLD[::-1], 1, start), 'down')
+                    old = analyzer.current[1].model
+                    analyzer.accept(segment(OLD, 1, full_plan_frame()), 'up')
+                    opening = boss_scene_frame(1, 3)
+                    analyzer.accept(segment(OLD[::-1], 1 + len(start), opening), 'down')
+                    active = analyzer.current[1]
+                    self.assertEqual((2, 1, 0, ()), (active.serial, active.model.current_round, len(active.model.spawn_plan), active.model.banned_bonds))
+                    scene = roster_frame(1, {1: 'example'}, seed=43, scene_round=1)
+                    self.assertEqual(1, scene[-34])
+                    scene = scene[:-34] + bytes([state]) + scene[-33:]
+                    scene = frame(300, scene[8:].replace(wire_text('mode_multi_hard'), wire_text(mode), 1))
+                    analyzer.accept(segment(OLD[::-1], 1 + len(start + opening), scene), 'down')
+                    self.assertEqual((2, 113, 0), (active.serial, len(active.model.spawn_plan), len(old.spawn_plan)))
+                    self.assertEqual(('swiftShip',) if mode == 'mode_multi_hard' else (), active.model.banned_bonds)
+                    self.assertEqual(mode == 'mode_multi_hard', 0 in active.model.banned_units)
+                    self.assertIsNone(active.ambiguous_plan)
+                    self.assertIsNone(analyzer.pending_team)
 
     def test_after_team_draft_only_transport_retirement_allows_first_known_roster_to_resume(self):
         old = roster_frame(1, {1: 'example'}, seed=42, scene_round=8, banned_bonds=['yanShip'])

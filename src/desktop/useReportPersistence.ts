@@ -106,6 +106,7 @@ export class ReportPersistence {
   private pending = new Map<string, ReportRecord>();
   private awaitingHistory = new Map<string, ReportRecord>();
   private restoring?: Promise<boolean>;
+  private finishPaging?: () => void;
   private deleted = new Set<string>();
   private writing?: Promise<boolean>;
   private cancelStart?: () => void;
@@ -151,6 +152,7 @@ export class ReportPersistence {
     this.pending.clear();
     this.awaitingHistory.clear();
     this.restoring = undefined;
+    this.finishPaging = undefined;
   }
 
   async restore(action: DirectoryAction, previous: ReportRecord[] = []): Promise<boolean> {
@@ -161,13 +163,16 @@ export class ReportPersistence {
     const gen = this.generation;
     const prepared: ReportRecord[] = [];
     const restoring = this.loadHistory(action, previous, wasReady, prepared).then(() => {
-      if (gen !== this.generation) return false;
+      if (gen !== this.generation || !this.hydrated) return false;
       if (!this.awaitingHistory.size) return true;
       // React 的 setRecords 不保证同步提交，首写也要直接用本次读取的正文认回旧 ID。
       const loaded = prepared.filter(item => !this.deleted.has(recordStorageId(item)));
-      const entries = [...this.awaitingHistory.values()].map(entry => resumePendingRecord(entry, loaded));
+      const waiting = [...this.awaitingHistory.values()];
       this.awaitingHistory.clear();
-      return this.persist(entries);
+      return this.persist(waiting.map(entry => resumePendingRecord(entry, loaded))).then(ok => {
+        if (ok) for (const entry of waiting) this.saved.add(entry);
+        return ok;
+      });
     });
     this.restoring = restoring;
     const saved = await restoring;
@@ -195,7 +200,10 @@ export class ReportPersistence {
       if (gen !== this.generation) return;
       const switched = action !== 'load' && !choice?.canceled && !choice?.error;
       if (choice?.error) this.setError(choice.error);
-      if (!switched && wasReady) return;
+      if (!switched && wasReady) {
+        this.hydrated = true;
+        return;
+      }
       if (switched) {
         this.saved = new WeakSet<ReportRecord>();
         this.fingerprints.clear();
@@ -216,12 +224,24 @@ export class ReportPersistence {
         });
       };
       if (this.store.loadTextBatch && !directory?.records) {
+        // 退出时分页 IPC 可能一直不返回；只在此时切到完整读取，仍由同一批历史认领待写战报。
+        const finish = new Promise<undefined>(resolve => { this.finishPaging = () => resolve(undefined); });
         let offset = 0;
         let total = MAX_REPORT_HISTORY;
         while (offset < total) {
           const limit = Math.min(offset === 0 ? 2 : 8, total - offset);
-          const batch = await this.store.loadTextBatch({ offset, limit });
+          const batch = await Promise.race([this.store.loadTextBatch({ offset, limit }), finish]);
           if (gen !== this.generation) return;
+          if (batch === undefined) {
+            const result = await this.store.load();
+            if (gen !== this.generation) return;
+            const seen = new Set(prepared.map(recordStorageId));
+            for (const item of result.records) {
+              if (!seen.has(recordStorageId(item))) prepared.push(prepareHistoryRecord(item, saved));
+            }
+            this.setConfig(result.config);
+            break;
+          }
           if (!batch) throw new Error('战报目录不可用');
           total = Math.min(batch.total, MAX_REPORT_HISTORY);
           let sliceStart = performance.now();
@@ -263,6 +283,7 @@ export class ReportPersistence {
         this.setConfig(result.config);
         publish();
       }
+      this.hydrated = true;
       if (action === 'reset' && directory) this.setNotice(`已恢复默认战报路径：${directory.config.dir}`);
       if (switched && choice) this.setNotice(choice.migratedCount > 0
         ? `已切换保存路径，并自动迁移 ${choice.migratedCount} 局本地战报。`
@@ -272,10 +293,13 @@ export class ReportPersistence {
       if (gen !== this.generation) return;
       this.setError(action === 'choose' ? '切换保存路径失败，请确认目标文件夹可写入。'
         : action === 'reset' ? '恢复默认路径失败。' : '读取本地战报失败。');
-      if (action !== 'load' && !wasReady) await this.loadHistory('load', [], false, prepared);
+      if (action !== 'load') {
+        if (wasReady) this.hydrated = true;
+        else await this.loadHistory('load', [], false, prepared);
+      }
     } finally {
       if (gen === this.generation) {
-        this.hydrated = true;
+        this.finishPaging = undefined;
         this.setHydrated(true);
         this.setBusy(false);
       }
@@ -350,6 +374,13 @@ export class ReportPersistence {
   async flushForRestart(latest: () => ReportRecords) {
     const gen = this.generation;
     const initial = latest();
+    if (this.needsIdentity(initial)) {
+      const entries = isPersistable(initial.live) ? [...initial.history, initial.live] : initial.history;
+      const saving = this.persist([...this.awaitingHistory.values(), ...entries]);
+      this.finishPaging?.();
+      if (!await saving || !this.hydrated || gen !== this.generation) return false;
+      if (latest().live === initial.live) return true;
+    }
     if (!this.hydrated && !initial.history.length && !isPersistable(initial.live)) return false;
     if (!await this.persist(initial.history) || gen !== this.generation) return false;
     const { live } = latest();
@@ -364,8 +395,14 @@ export class ReportPersistence {
   async flushLive(entry: ReportRecord) {
     const id = recordStorageId(entry);
     this.pending.delete(id);
-    if (this.deleted.has(id) || this.fingerprints.get(id) === fingerprintRecord(entry)) return true;
+    if (this.saved.has(entry) || this.deleted.has(id) || this.fingerprints.get(id) === fingerprintRecord(entry)) return true;
+    if (!this.hydrated && entry.report.continuity) return this.persist([entry]);
     return this.store.save({ ...entry, storageId: id }).then(result => result.ok, () => false);
+  }
+
+  needsIdentity(records: ReportRecords) {
+    return !this.hydrated && (this.awaitingHistory.size > 0 || [records.live, ...records.history].some(entry =>
+      isPersistable(entry) && !entry.key.startsWith('saved:') && entry.report.continuity));
   }
 
   flushOnUnload(records: ReportRecords) {
@@ -476,7 +513,9 @@ export function useReportPersistence({
 
   useEffect(() => {
     if (!persistence) return;
-    return window.electronAPI?.renderCompatibility?.onFlushReports?.(
+    const subscribe = window.electronAPI?.reportStore?.onFlushReports
+      ?? window.electronAPI?.renderCompatibility?.onFlushReports;
+    return subscribe?.(
       () => persistence.flushForRestart(() => latestRecordsRef.current),
     );
   }, [persistence]);

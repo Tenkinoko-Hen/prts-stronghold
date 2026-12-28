@@ -23,6 +23,7 @@ const {
   buildNormalGpuRelaunchArgs,
   buildSafeGpuRelaunchArgs,
   createStartupLogger,
+  flushReportsForExit,
   installRenderModeIpc,
   isNoSandboxMode,
   readRenderMode,
@@ -136,6 +137,15 @@ if (gotSingleInstanceLock) {
 }
 
 if (gotSingleInstanceLock) app.whenReady().then(() => {
+  const canHandoff = () => !isQuitting && !mainWindow.isDestroyed()
+    && !storageManager.isMigrating() && !reportStore.hasPendingDirectoryTasks();
+  const flushReports = async () => {
+    if (!canHandoff()) return false;
+    const saved = process.platform === 'win32'
+      ? await flushReportsForExit({ ipcMain, sender: mainWindow.webContents, isTrustedMainSender, reportStore })
+      : await reportStore.flush();
+    return saved && canHandoff();
+  };
   const relaunchApp = () => {
     isQuitting = true;
     try { app.releaseSingleInstanceLock(); } catch {}
@@ -185,6 +195,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     directFetchImpl: directHotUpdateFetch,
     openExternal: (url) => shell.openExternal(url),
     getMainWindow: () => mainWindow,
+    flushReports,
     relaunchApp,
     logStartup,
   });

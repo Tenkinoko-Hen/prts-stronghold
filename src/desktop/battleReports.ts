@@ -111,13 +111,14 @@ export interface ReportStoreBridge {
   loadTextBatch?(options?: { offset?: number; limit?: number }): Promise<{
     config: ReportStoreConfig;
     total: number;
+    nextOffset?: number;
     items: Array<{ storageId: string; rawJson: string }>;
   } | null>;
   load(): Promise<ReportStoreLoadResult>;
   save(record: ReportRecord): Promise<{ ok: boolean; storageId?: string; config?: ReportStoreConfig; error?: string }>;
   remove(keyOrId: string): Promise<{ ok: boolean; config?: ReportStoreConfig }>;
-  chooseDir(options?: { migrate?: boolean }): Promise<ReportStoreChooseResult>;
-  resetDir(): Promise<ReportStoreDirectoryResult>;
+  chooseDir(options?: { migrate?: boolean; omitRecords?: boolean }): Promise<ReportStoreChooseResult>;
+  resetDir(options?: { omitRecords?: boolean }): Promise<ReportStoreDirectoryResult>;
   openDir(): Promise<boolean>;
   loadCareerLedger?(): Promise<{ dir?: string; entries?: unknown[] } | null>;
   upsertCareerEntries?(entries: unknown): Promise<{ ok: boolean; count?: number; dir?: string }>;

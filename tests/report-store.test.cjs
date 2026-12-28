@@ -67,6 +67,23 @@ test('career upserts replace duplicate keys, sanitize entries and tolerate corru
   assert.deepEqual(store.loadCareerLedger().entries, []);
 });
 
+test('disk ledger strips nested prototype keys and enforces the exact UTF-8 boundary after cleaning', t => {
+  const env = seededHistory(t, 0);
+  const store = createReportStore(env);
+  const exact = { matchKey: 'edge', endedAt: 1, text: '界'.repeat(5000) };
+  exact.text += 'x'.repeat(16 * 1024 - Buffer.byteLength(JSON.stringify(exact)));
+  const dirty = JSON.parse('{"matchKey":"safe","endedAt":2,"__proto__":{"leak":true},"a":[{"constructor":1,"next":{"prototype":2,"ok":3}}]}');
+  const entries = [dirty, { ...exact, constructor: 1 }, { ...exact, text: exact.text + 'x' },
+    { matchKey: 'bad', endedAt: '1' }, { matchKey: ' ' }, { matchKey: 'x'.repeat(161) }];
+  fs.writeFileSync(path.join(env.defaultDir, 'career-ledger.json'), JSON.stringify({ schemaVersion: 1, entries }));
+  const parse = t.mock.method(JSON, 'parse');
+  const stringify = t.mock.method(JSON, 'stringify');
+  const loaded = store.loadCareerLedger().entries;
+  assert.equal(parse.mock.callCount(), 1);
+  assert.equal(stringify.mock.callCount(), 2);
+  assert.deepEqual(loaded, [{ matchKey: 'safe', endedAt: 2, a: [{ next: { ok: 3 } }] }, exact]);
+});
+
 test('async directory migration merges career ledgers and keeps both files on reset', async (t) => {
   const env = makeTempEnv(t);
   const store = createReportStore(env);
@@ -115,6 +132,7 @@ test('report-store IPC gates operations before accessing reports, shell or dialo
   assert.equal(call('load', trusted).records.length, 0);
   const { storageId } = call('save', trusted, record);
   assert.equal(call('load', {}), null);
+  assert.equal(call('load-text-batch', {}), null);
   assert.deepEqual(call('delete', {}, storageId), denied);
   assert.equal(call('load', trusted).records.length, 1);
   assert.equal(await call('open-dir', {}), false);
@@ -294,6 +312,154 @@ async function assertReopened(env, store, expected) {
 
 const latest100 = Array.from({ length: 100 }, (_, i) => 101 - i);
 
+test('text batches page by content time, clamp inputs and return unmodified save bytes without JSON work', async t => {
+  const env = seededHistory(t, 25);
+  const store = createReportStore({ ...env, maxReports: 24 });
+  const saving = store.saveRecord({ ...sampleRecord(26, 26, 15), manualSelfSeat: 3 });
+  const first = await store.loadTextBatchAsync({ offset: -1, limit: '2.9' });
+  const saved = await saving;
+  assert.equal(first.total, 24);
+  assert.deepEqual(first.config, saved.config);
+  assert.deepEqual(first.items.map(item => item.storageId), [saved.storageId, 'report-975-old']);
+  assert.equal(first.items[0].rawJson, fs.readFileSync(path.join(env.defaultDir, `${saved.storageId}.json`), 'utf8'));
+  assert.deepEqual(JSON.parse(first.items[0].rawJson).record, (await store.loadRecordsAsync()).records[0]);
+  const parse = t.mock.method(JSON, 'parse');
+  const stringify = t.mock.method(JSON, 'stringify');
+  const page = await store.loadTextBatchAsync({ offset: '2.5', limit: 99 });
+  assert.equal(page.items.length, 20);
+  assert.equal(page.items[0].storageId, 'report-976-old');
+  assert.equal((await store.loadTextBatchAsync({ limit: -4 })).items.length, 1);
+  assert.equal((await store.loadTextBatchAsync({ offset: 'bad', limit: 0 })).items.length, 8);
+  assert.equal((await store.loadTextBatchAsync({ offset: 24 })).items.length, 0);
+  assert.equal(parse.mock.callCount(), 0);
+  assert.equal(stringify.mock.callCount(), 0);
+});
+
+test('text batches exclude corrupt reports on scan and skip missing or oversized files on page read', async t => {
+  const env = seededHistory(t, 4);
+  fs.writeFileSync(path.join(env.defaultDir, 'report-bad.json'), '{');
+  fs.writeFileSync(path.join(env.defaultDir, 'report-empty.json'), '{"seenAt":5}');
+  const store = createReportStore(env);
+  const index = await store.warmCacheAsync();
+  assert.equal(index.length, 4);
+  fs.unlinkSync(path.join(env.defaultDir, `${index[1].storageId}.json`));
+  fs.truncateSync(path.join(env.defaultDir, `${index[2].storageId}.json`), 8 * 1024 * 1024 + 1);
+  const batch = await store.loadTextBatchAsync();
+  assert.equal(batch.total, 4);
+  assert.equal(batch.nextOffset, 4);
+  assert.deepEqual(batch.items.map(item => item.storageId), [index[0].storageId, index[3].storageId]);
+  const skippedOnly = await store.loadTextBatchAsync({ offset: 1, limit: 2 });
+  assert.equal(skippedOnly.nextOffset, 3);
+  assert.deepEqual(skippedOnly.items, []);
+  assert.deepEqual((await store.loadRecordsAsync()).records.map(record => record.seenAt), [4, 1]);
+});
+
+test('index hits skip report reads, size and mtime invalidate individually and a corrupt index is rebuilt', async t => {
+  const env = seededHistory(t, 3);
+  const indexFile = path.join(env.defaultDir, '.prts-report-index.json');
+  const index = await createReportStore(env).warmCacheAsync();
+  assert.deepEqual(JSON.parse(fs.readFileSync(indexFile)).entries, index);
+  const read = fs.promises.readFile;
+  const reads = [];
+  t.mock.method(fs.promises, 'readFile', async (file, options) => {
+    if (path.dirname(file) === env.defaultDir && path.basename(file).startsWith('report-')) reads.push(file);
+    return read(file, options);
+  });
+  assert.deepEqual(await createReportStore(env).warmCacheAsync(), index);
+  assert.deepEqual(reads, []);
+  const file = path.join(env.defaultDir, `${index[2].storageId}.json`);
+  const payload = JSON.parse(fs.readFileSync(file));
+  payload.record.seenAt = 9;
+  fs.writeFileSync(file, JSON.stringify(payload));
+  fs.utimesSync(file, 1000, 1000);
+  const newer = await createReportStore(env).warmCacheAsync();
+  assert.equal(newer[0].size, index[2].size);
+  assert.deepEqual(newer.map(entry => entry.seenAt), [9, 3, 2]);
+  assert.deepEqual(reads.splice(0), [file]);
+  payload.record.seenAt = 12;
+  fs.writeFileSync(file, JSON.stringify(payload));
+  fs.utimesSync(file, 1000, 1000);
+  const resized = await createReportStore(env).warmCacheAsync();
+  assert.equal(resized[0].mtimeMs, newer[0].mtimeMs);
+  assert.equal(resized[0].seenAt, 12);
+  assert.deepEqual(reads.splice(0), [file]);
+  fs.writeFileSync(indexFile, '{');
+  assert.deepEqual(await createReportStore(env).warmCacheAsync(), resized);
+  assert.equal(reads.length, 3);
+  assert.deepEqual(JSON.parse(fs.readFileSync(indexFile)).entries, resized);
+});
+
+test('failed index replacement never rejects a report or revives an old file after a delete', async t => {
+  const env = seededHistory(t, 2);
+  const store = createReportStore(env);
+  await store.warmCacheAsync();
+  const rename = fs.promises.rename;
+  t.mock.method(fs.promises, 'rename', (from, to) => {
+    if (to.endsWith('.prts-report-index.json')) throw Object.assign(new Error('full'), { code: 'ENOSPC' });
+    return rename(from, to);
+  });
+  assert.equal((await store.saveRecord(sampleRecord(3, 3))).ok, true);
+  assert.equal((await store.deleteRecord('report-999-old')).ok, true);
+  assert.equal(await store.flush(), true);
+  await assertReopened(env, store, [3, 2]);
+});
+
+for (const asyncIo of [false, true]) {
+  test(`directory IPC omits records on success, cancel, failure and reset only by request (async=${asyncIo})`, async t => {
+    const env = seededHistory(t, 2);
+    const handlers = new Map();
+    let result = { filePaths: [env.customDir] };
+    const store = installReportStore({
+      app: { getPath: () => env.userDataDir }, defaultDirOverride: env.defaultDir, asyncIo,
+      ipcMain: { handle: (name, fn) => handlers.set(name, fn), removeHandler: name => handlers.delete(name) },
+      dialog: { showOpenDialog: async () => result },
+    });
+    t.after(() => store.dispose());
+    const invoke = (name, ...args) => handlers.get(`report-store-${name}`)({}, ...args);
+    const request = { migrate: true, omitRecords: true };
+    const selected = await invoke('choose-dir', request);
+    assert.equal(selected.migratedCount, 2);
+    assert.equal(selected.config.dir, env.customDir);
+    assert.equal('records' in selected, false);
+    const batch = await invoke('load-text-batch', { limit: 2 });
+    assert.equal(batch.items.length, 2);
+    assert.deepEqual(batch.config, selected.config);
+    const reset = await invoke('reset-dir', { omitRecords: true });
+    assert.deepEqual(reset, { canceled: false, migratedCount: 0, config: reset.config });
+    assert.equal(reset.config.dir, env.defaultDir);
+    result = { canceled: true };
+    const cancel = await invoke('choose-dir', request);
+    assert.deepEqual(cancel, { canceled: true, migratedCount: 0, config: reset.config });
+    assert.equal((await invoke('choose-dir')).records.length, 2);
+    result = { filePaths: [path.join(env.defaultDir, 'report-999-old.json')] };
+    const failed = await invoke('choose-dir', request);
+    assert.ok(failed.error);
+    assert.equal('records' in failed, false);
+    assert.deepEqual(failed.config, reset.config);
+    assert.equal((await invoke('reset-dir')).records.length, 2);
+  });
+}
+
+test('startup waits for ready-to-show and shares a scan with an earlier on-demand load', async t => {
+  const env = seededHistory(t, 3);
+  const mainWindow = new (require('node:events').EventEmitter)();
+  const handlers = new Map();
+  const scan = t.mock.method(fs.promises, 'readdir');
+  const store = installReportStore({
+    app: { getPath: () => env.userDataDir }, defaultDirOverride: env.defaultDir, asyncIo: true, mainWindow,
+    ipcMain: { handle: (name, fn) => handlers.set(name, fn), removeHandler: name => handlers.delete(name) },
+  });
+  t.after(() => store.dispose());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(scan.mock.callCount(), 0);
+  const pending = handlers.get('report-store-load-text-batch')({}, { limit: 2 });
+  const legacy = handlers.get('report-store-load')({});
+  mainWindow.emit('ready-to-show');
+  assert.equal((await pending).items.length, 2);
+  assert.equal((await legacy).records.length, 3);
+  assert.equal(scan.mock.callCount(), 1);
+});
+
 test('full history commits the 101st file before removing the oldest by content', async t => {
   const env = seededHistory(t);
   const store = createReportStore(env);
@@ -432,7 +598,9 @@ for (const action of ['delete', 'overwrite', 'clear']) {
     } finally {
       resume();
     }
-    const records = await warming;
+    const index = await warming;
+    const { records } = await store.loadRecordsAsync();
+    assert.deepEqual(index.map(entry => entry.storageId), records.map(entry => entry.storageId));
     if (action === 'overwrite') {
       assert.equal(records.find(r => r.storageId === first.storageId).manualNames[2], '修改后');
     }
@@ -452,7 +620,8 @@ test('first save during warmup never exposes a partial history or a count of 101
   assert.equal(saved.config.count, 100);
   assert.equal(loaded.config.count, 100);
   assert.deepEqual(loaded.records.map(item => item.report.match), latest100);
-  assert.deepEqual(warm, loaded.records);
+  assert.deepEqual(warm.map(entry => entry.storageId), loaded.records.map(entry => entry.storageId));
+  assert.deepEqual(warm.map(entry => entry.seenAt), latest100);
   await assertReopened(env, store, latest100);
 });
 
@@ -460,7 +629,7 @@ test('cold save without an explicit warmup rotates on disk before acknowledging'
   const env = seededHistory(t);
   const store = createReportStore(env);
   assert.equal((await store.saveRecord(sampleRecord(101, 101))).ok, true);
-  assert.equal(fs.readdirSync(env.defaultDir).length, 100);
+  assert.equal(fs.readdirSync(env.defaultDir).filter(file => file !== '.prts-report-index.json').length, 100);
   await assertReopened(env, store, latest100);
 });
 
@@ -493,7 +662,8 @@ test('a synchronous read during warmup keeps the full set and completes a deferr
   const loaded = store.loadRecords();
   resume();
   assert.deepEqual(loaded.records.map(item => item.report.match), latest100);
-  assert.deepEqual(await warming, loaded.records);
+  assert.deepEqual((await warming).map(entry => entry.storageId), loaded.records.map(entry => entry.storageId));
+  assert.deepEqual(await store.loadRecordsAsync(), loaded);
   await assertReopened(env, store, latest100);
 });
 
@@ -838,7 +1008,7 @@ test('round updates during a real copy, flush and synchronous quit keep the fina
   await assertReopened(env, store, [4, 3, 2]);
 });
 
-test('heavy warmup yields between reads, skips corrupt and oversized files and reuses the complete cache', async t => {
+test('heavy warmup yields, skips corrupt and oversized files and retains only metadata for legacy reloads', async t => {
   const env = seededHistory(t, 100, 'x'.repeat(120 * 1024));
   fs.writeFileSync(path.join(env.defaultDir, 'report-bad.json'), '{');
   fs.writeFileSync(path.join(env.defaultDir, 'report-large.json'), JSON.stringify({
@@ -864,15 +1034,21 @@ test('heavy warmup yields between reads, skips corrupt and oversized files and r
   const store = createReportStore(env);
   beat();
   try {
-    const [, loaded] = await Promise.all([store.warmCacheAsync(), store.loadRecordsAsync()]);
+    const [index, other] = await Promise.all([store.warmCacheAsync(), store.warmCacheAsync()]);
+    assert.deepEqual(index, other);
+    assert.equal(index.length, 100);
+    for (const entry of index) assert.deepEqual(Object.keys(entry).sort(), ['mtimeMs', 'seenAt', 'size', 'storageId']);
+    assert.equal(files.length, 101);
+    const loaded = await store.loadRecordsAsync();
     assert.equal(loaded.records.length, 100);
     assert.equal(loaded.records[0].report.telemetry.detail.length, 120 * 1024);
+    assert.equal(files.length, 201);
     assert.deepEqual(await store.loadRecordsAsync(), loaded);
   } finally {
     clearImmediate(heartbeat);
   }
   assert.equal(files.includes('report-large.json'), false);
-  assert.equal(files.length, 101);
+  assert.equal(files.length, 301);
   assert.ok(beats > 10 && longestBatch <= 8, `beats=${beats}, longest batch=${longestBatch}`);
 });
 

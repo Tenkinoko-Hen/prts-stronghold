@@ -121,6 +121,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       },
     },
     reportStore: {
+      textBatchLoadSupported: true,
+      loadTextBatch: (options) => ipcRenderer.invoke('report-store-load-text-batch', options),
       loadCareerLedger: () => ipcRenderer.invoke('report-store-career-load'),
       upsertCareerEntries: (entries) => ipcRenderer.invoke('report-store-career-upsert', entries),
       clearCareerLedger: () => ipcRenderer.invoke('report-store-career-clear'),
@@ -128,7 +130,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       save: (record) => ipcRenderer.invoke('report-store-save', record),
       remove: (keyOrId) => ipcRenderer.invoke('report-store-delete', keyOrId),
       chooseDir: (options) => ipcRenderer.invoke('report-store-choose-dir', options),
-      resetDir: () => ipcRenderer.invoke('report-store-reset-dir'),
+      resetDir: (options) => ipcRenderer.invoke('report-store-reset-dir', options),
       openDir: () => ipcRenderer.invoke('report-store-open-dir'),
     },
     storage: {

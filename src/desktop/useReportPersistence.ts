@@ -165,8 +165,9 @@ export class ReportPersistence {
     const before = new Set(previous.filter(item => this.saved.has(item) || item.key.startsWith('saved:')));
     const started = performance.now();
     try {
-      const choice = action === 'choose' ? await this.store.chooseDir({ migrate: true }) : null;
-      const directory = choice ?? (action === 'reset' ? await this.store.resetDir() : null);
+      const textOptions = this.store.loadTextBatch ? { omitRecords: true } : undefined;
+      const choice = action === 'choose' ? await this.store.chooseDir({ migrate: true, ...textOptions }) : null;
+      const directory = choice ?? (action === 'reset' ? await this.store.resetDir(textOptions) : null);
       if (gen !== this.generation) return;
       const switched = action !== 'load' && !choice?.canceled && !choice?.error;
       if (choice?.error) this.setError(choice.error);
@@ -218,8 +219,9 @@ export class ReportPersistence {
           await yieldToPage();
           if (gen !== this.generation) return;
           yields++;
-          if (!batch.items.length) break;
-          offset += batch.items.length;
+          const nextOffset = batch.nextOffset ?? (offset + batch.items.length);
+          if (nextOffset <= offset) break;
+          offset = nextOffset;
         }
         if (prepared.length > published) publish();
       } else {

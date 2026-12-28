@@ -3561,20 +3561,28 @@ test('text bridge round-trips an actual saveRecord file without reparsing the wi
   const saved = await disk.saveRecord(sample);
   assert.equal(saved.ok, true);
   const rawJson = readFileSync(join(options.defaultDir, `${saved.storageId}.json`), 'utf8');
+  const page = await disk.loadTextBatchAsync({ offset: 0, limit: 2 });
+  assert.deepEqual(page, { config: saved.config, total: 1, nextOffset: 1, items: [{ storageId: saved.storageId, rawJson }] });
   const expected = (await createReportStore(options).loadRecordsAsync()).records[0];
   assert.deepEqual(expected, JSON.parse(rawJson).record);
   const direct = { ...expected, label: ' ', seenAt: String(sample.seenAt - 1) };
   const items = [
-    { storageId: saved.storageId, rawJson },
+    ...page.items,
+    null,
+    null,
     { storageId: 'direct', rawJson: JSON.stringify(direct) },
     { storageId: 'broken', rawJson: '{' },
     { storageId: 'invalid', rawJson: JSON.stringify({ report: {}, seenAt: -1 }) },
   ];
   const { persistence, state } = historyStore([], {
     load: async () => assert.fail('deep load'),
-    loadTextBatch: async ({ offset = 0, limit = 8 } = {}) => ({
-      config: saved.config, total: items.length, items: items.slice(offset, offset + limit),
-    }),
+    loadTextBatch: async ({ offset = 0, limit = 8 } = {}) => {
+      const slice = items.slice(offset, offset + limit);
+      return {
+        config: saved.config, total: items.length, nextOffset: offset + slice.length,
+        items: slice.filter((entry): entry is { storageId: string; rawJson: string } => entry !== null),
+      };
+    },
   });
   await persistence.restore('load');
   assert.equal(state.error, '');
@@ -3622,8 +3630,14 @@ test('directory changes can load text without inline records; a stale batch cann
   let requests = 0;
   const { persistence, state } = historyStore([], {
     load: async () => assert.fail('deep load'),
-    resetDir: async () => ({ config }),
-    chooseDir: async () => ({ config, canceled: false, migratedCount: 1 }),
+    resetDir: async options => {
+      assert.deepEqual(options, { omitRecords: true });
+      return { config };
+    },
+    chooseDir: async options => {
+      assert.deepEqual(options, { migrate: true, omitRecords: true });
+      return { config, canceled: false, migratedCount: 1 };
+    },
     loadTextBatch: async () => {
       if (++requests === 1) {
         await gate;

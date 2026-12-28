@@ -16,6 +16,7 @@ const MAX_REPORT = 8 * 1024 * 1024;
 const DEFAULT_TELEMETRY_COALESCE_MS = 500;
 const DIAGNOSTICS = /^PRTS_REPORT_DIAG(?: [0-9]{1,12}){8}$/;
 const DETAILS = /^PRTS_REPORT_DETAIL(?: [0-9]{1,12}){10}$/;
+const WAVE_DETAILS = /^PRTS_REPORT_WAVE_V1(?: [0-9]{1,12}){10}$/;
 const BOSS_DETAILS = /^PRTS_REPORT_BOSS(?: [0-9]{1,12}){6,7}$/;
 const UNKNOWN_DETAILS = /^PRTS_REPORT_UNKNOWN(?: [01] [0-9]{1,5} [0-9]{1,12}){0,12}$/;
 const BOND_DETAILS = /^PRTS_REPORT_BONDS(?: [1-4]:[0-9a-fA-F]{14}(?:,[0-9a-fA-F]{14}){0,25}){1,4}$/;
@@ -330,6 +331,7 @@ function installBattleReports({
   let lastStderrErrors = [];
   let diagnostics;
   let details;
+  let waveDetails;
   let bossDetails, unknownDetails, bondDetails, lastBossSummary;
   let traffic;
   let connectionSample;
@@ -479,6 +481,7 @@ function installBattleReports({
     const previous = worker;
     worker = undefined;
     connectionSample = undefined;
+    waveDetails = undefined;
     clearTimeout(startupTimer);
     clearTimeout(restartTimer);
     clearTimeout(recoveryTimer);
@@ -590,6 +593,7 @@ function installBattleReports({
     worker = child;
     diagnostics = undefined;
     details = undefined;
+    waveDetails = undefined;
     bossDetails = lastBossSummary = undefined;
     unknownDetails = undefined;
     bondDetails = undefined;
@@ -663,8 +667,9 @@ function installBattleReports({
       if (worker !== child) return;
       if (DIAGNOSTICS.test(line)) {
         diagnostics = line.split(' ').slice(1).map(Number);
-        details = traffic = undefined;
+        details = traffic = waveDetails = undefined;
       } else if (DETAILS.test(line)) details = line.split(' ').slice(1).map(Number);
+      else if (WAVE_DETAILS.test(line)) waveDetails = line.split(' ').slice(1).map(Number);
       else if (BOSS_DETAILS.test(line)) bossDetails = line.split(' ').slice(1).map(Number);
       else if (UNKNOWN_DETAILS.test(line)) unknownDetails = parseUnknownDetails(line);
       else if (BOND_DETAILS.test(line)) bondDetails = parseBondDetails(line);
@@ -797,6 +802,12 @@ function installBattleReports({
           + `\n场景候选未能对齐 ${rejected} · 处理异常 ${errors}`
           + `\n当前战报：已知阶段 ${phases} · 战斗编排 ${waves} 批 · 出怪预告 ${previews} 条`;
       }
+    }
+    if (waveDetails) {
+      const [enqueued, evicted, expired, claimed, resumed, decoded, transferred, blocked, normal, future] = waveDetails;
+      detail += `\n待确认队列：入队 ${enqueued} · 挤出 ${evicted} · 过期 ${expired} · 认领 ${claimed}`
+        + `\nTCP 缺口恢复 ${resumed} 次 · 303 解码 ${decoded} 次 · 跨连接补迁 ${transferred} 次 · 阻止误重置 ${blocked} 次`
+        + `\n当前普通预告 ${normal} 条 · 其中后续回合 ${future} 条`;
     }
     const snapshot = state.report;
     const verifiedRound = snapshot?.capture?.round;

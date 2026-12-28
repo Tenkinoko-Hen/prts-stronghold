@@ -1662,6 +1662,7 @@ public final class VpnCodecAndWireTest {
         testV312ProtocolUnsealingPeaksAssistsAndRoundLineups();
         testPrepPace();
         testTeamHandoff();
+        testMidMatchTeamStatus();
         testPrepReminder();
         testStackOwnership();
         testBoardBondPatches();
@@ -1689,11 +1690,15 @@ public final class VpnCodecAndWireTest {
     }
 
     private static void runtimeAt(int a, int b, int conn, long now) throws Exception {
+        runtimeAt(a, b, conn, 1, now);
+    }
+
+    private static void runtimeAt(int a, int b, int conn, int teammateConn, long now) throws Exception {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         DataOutputStream out = new DataOutputStream(bytes);
         out.writeShort(3);
         for (int s = 1; s <= 3; s++) {
-            out.writeByte(s); out.writeByte(s == 3 ? 1 : 0); out.writeByte(s == 1 ? conn : 1);
+            out.writeByte(s); out.writeByte(s == 3 ? 1 : 0); out.writeByte(s == 1 ? conn : s == 3 ? teammateConn : 1);
             out.writeByte(0); out.writeShort(s == 3 ? 0 : 10); out.writeByte(s == 1 ? a : b);
             out.write(new byte[7]);
         }
@@ -1820,11 +1825,65 @@ public final class VpnCodecAndWireTest {
         check(snapshot().getJSONArray("bannedOperators").getString(0).equals("砾")
                 && snapshot().getJSONArray("banned_bonds").getString(0).equals("swiftShip"), "explicit private zero restores this match's 802 only");
         BattleCaptureState.accept(team);
-        check(snapshot().getInt("matchSerial") == serial+1 && snapshot().getInt("round") == 0, "subsequent team opens next match");
+        check(snapshot().getInt("matchSerial") == serial && snapshot().getInt("round") == 1, "team update during prep is not an opening");
+        sceneAt(1, 8, 1000);
+        BattleCaptureState.accept(team);
+        check(snapshot().getInt("matchSerial") == serial+1 && snapshot().getInt("round") == 0, "team after end opens next match");
         BattleCaptureState.accept(singleFrame(1, buildFrame300(78, new String[0],3,1,null,0,0)));
         BattleCaptureState.accept(singleFrame(1, buildFrame300(79, new String[0],3,1,null,0,0)));
         check(snapshot().getJSONArray("rawBannedUnits").length() == 0 && snapshot().getJSONArray("banned_bonds").length() == 0,
                 "a new seed cannot inherit any previous 802 fallback");
+    }
+
+    private static void testMidMatchTeamStatus() throws Exception {
+        BattleCaptureState.resetMatch();
+        StrongholdWireDecoder.Event team = singleFrame(1, teamFrame(true));
+        String[] none = new String[0];
+        String[] official = {"yanShip"};
+        BattleCaptureState.accept(singleFrame(1, buildFrame300(81, official, 3, 1, null, 0, 0)));
+        for (int r = 1; r <= 8; ++r) {
+            sceneAt(r, 3, 1000 + r);
+            BattleCaptureState.accept(singleFrame(0, buildSelfFinish311(r, new int[]{r}, new int[0])));
+        }
+        BattleCaptureState.accept(spawnPlan(new StrongholdWireDecoder.SpawnPreview(1, "enemy_1005_yokai_2", 0, 4, 9)));
+        runtimeAt(2, 3, 1, 3, 1090);
+        JSONObject before = snapshot();
+        int serial = before.getInt("matchSerial");
+        BattleCaptureState.accept(team);
+        JSONObject after = snapshot();
+        check(after.getInt("matchSerial") == serial && after.getInt("round") == 8
+                && after.getJSONArray("rounds").length() == 8 && before.getJSONArray("rounds").similar(after.getJSONArray("rounds"))
+                && BattleCaptureState.getSpawnList(9).get(0).count == 4, "teammate exit and 802 preserve R1-R8 and R9 forecast");
+        check(after.getJSONArray("banned_bonds").getString(0).equals("yanShip") && after.getJSONArray("rawBannedUnits").length() == 0
+                && before.getJSONArray("bannedCovenants").similar(after.getJSONArray("bannedCovenants"))
+                && before.getString("mode_id").equals(after.getString("mode_id")), "pending team bans are invisible");
+        sceneAt(8, 7, 1100);
+        runtimeAt(2, 3, 2, 1101);
+        BattleCaptureState.accept(team);
+        check(snapshot().getInt("matchSerial") == serial && snapshot().getInt("round") == 8, "settle and short disconnect do not exit");
+        BattleCaptureState.accept(singleFrame(1, buildFrame300(82, none, 3, 1, null, 0, 0)));
+        after = snapshot();
+        check(after.getInt("matchSerial") == serial + 1 && after.getJSONArray("banned_bonds").getString(0).equals("swiftShip")
+                && after.getJSONArray("rawBannedUnits").getJSONObject(0).getJSONArray("chess_identifiers").getInt(0) == 88
+                && BattleCaptureState.getSpawnList(9).isEmpty(), "new seed adopts only pending team bans");
+        BattleCaptureState.accept(team);
+        BattleCaptureState.accept(singleFrame(1, buildFrame300(83, official, 3, 1, null, 0, 0)));
+        check(snapshot().getJSONArray("banned_bonds").getString(0).equals("yanShip")
+                && snapshot().getJSONArray("rawBannedUnits").length() == 0, "official bans discard the team candidate");
+        BattleCaptureState.accept(team);
+        sceneAt(2, 3, 1200);
+        BattleCaptureState.accept(singleFrame(1, buildFrame300(84, none, 3, 2, null, 0, 0)));
+        check(snapshot().getJSONArray("banned_bonds").length() == 0, "round progress expires the team candidate");
+        BattleCaptureState.accept(team);
+        sceneAt(1, 3, 1300);
+        check(snapshot().getJSONArray("banned_bonds").getString(0).equals("swiftShip"), "opening reset adopts the candidate");
+        BattleCaptureState.accept(singleFrame(1, buildFrame300(85, none, 3, 1, null, 0, 0)));
+        check(snapshot().getInt("selfSeat") == 1, "full scene identifies the local seat after a provisional opening");
+        runtimeAt(2, 3, 3, 1301);
+        serial = snapshot().getInt("matchSerial");
+        BattleCaptureState.accept(team);
+        check(snapshot().getInt("matchSerial") == serial + 1 && snapshot().getInt("round") == 0, "own exit allows a new team draft");
+        BattleCaptureState.resetMatch();
     }
 
     private static void testPrepReminder() throws Exception {

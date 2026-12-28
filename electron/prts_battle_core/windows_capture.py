@@ -105,6 +105,14 @@ class RetiredConnections:
     keys: frozenset[Connection]
 
 
+@dataclass
+class DeferredStats:
+    deferred_enqueued: int = 0
+    deferred_evicted: int = 0
+    deferred_expired: int = 0
+    deferred_claimed: int = 0
+
+
 class ProcessEntry(ct.Structure):
     _fields_ = [
         ("size", wt.DWORD), ("usage", wt.DWORD), ("pid", wt.DWORD),
@@ -523,11 +531,14 @@ def segments(
     stopped: Event,
     on_status: Callable[[str], None],
     on_source: Callable[[dict], None] | None = None,
+    *,
+    deferred_stats: DeferredStats | None = None,
 ) -> Iterator[tuple[Segment, Direction] | RetiredConnections | None]:
     receivers: dict[str, socket.socket | NpcapReceiver] = {}
     connections: set[Connection] = set()
     pids: set[int] = set()
     deferred: deque[Segment] = deque(maxlen=_MAX_DEFERRED)
+    stats = deferred_stats if deferred_stats is not None else DeferredStats()
     next_refresh = 0.0
     next_connection_check = 0.0
     last_backend = ''
@@ -560,6 +571,9 @@ def segments(
     def defer_game(segment: Segment) -> None:
         if (segment.src in game_servers or segment.dst in game_servers
                 or _looks_like_stronghold_segment(segment)):
+            stats.deferred_enqueued += 1
+            if len(deferred) == deferred.maxlen:
+                stats.deferred_evicted += 1
             deferred.append(segment)
 
     try:
@@ -657,7 +671,10 @@ def segments(
                 while deferred:
                     result = _match_connection(deferred.popleft(), connections)
                     if result is not None:
+                        stats.deferred_claimed += 1
                         yield result
+                    else:
+                        stats.deferred_expired += 1
             if not receivers:
                 if last_backend:
                     print('PRTS_CAPTURE_SOURCE none', file=sys.stderr, flush=True)

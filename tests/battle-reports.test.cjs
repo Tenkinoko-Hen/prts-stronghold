@@ -237,7 +237,7 @@ test('diagnostic parses message IDs and counts without packet contents', () => {
   assert.equal(parseUnknownDetails('PRTS_REPORT_UNKNOWN names are not diagnostic data'), undefined);
 });
 
-test('diagnostic separates client detection from current TCP matches and only advises sustained emulator misses', async t => {
+function diagnosticFixture(t) {
   const Module = require('node:module');
   const load = Module._load;
   let detail, copied, child;
@@ -260,17 +260,30 @@ test('diagnostic separates client detection from current TCP matches and only ad
     }),
   });
   t.after(() => manager.dispose());
+  const sender = { sender: webContents, senderFrame: webContents.mainFrame };
   const show = () => {
-    handlers.get('battle-reports-diagnostics')({ sender: webContents, senderFrame: webContents.mainFrame });
+    handlers.get('battle-reports-diagnostics')(sender);
     return detail;
   };
   const source = client => child.stdout.write(JSON.stringify({
     kind: 'source', client, windowTarget: { pid: 87654, hwnd: 98765 },
     mumuWindow: { title: 'PrivateTitle', x: 50, y: 20, width: 800, height: 600 },
   }) + '\n');
+  manager.start();
+  return {
+    manager, show, source,
+    disable: () => handlers.get('battle-reports-enable')(sender, false),
+    get child() { return child; },
+    get copied() { return copied; },
+    get detail() { return detail; },
+  };
+}
+
+test('diagnostic separates client detection from current TCP matches and only advises sustained emulator misses', async t => {
+  const fixture = diagnosticFixture(t);
+  const { manager, show, source, child } = fixture;
   const sample = 'PRTS_REPORT_DIAG 0 0 0 0 0 0 0 0\nPRTS_REPORT_BYTES 0 0\n';
   const hint = /尚未匹配到模拟器网络连接/;
-  manager.start();
   source('ldplayer');
   child.stdout.write('{"kind":"status","status":"connecting"}\n');
   child.stderr.write('PRTS_CAPTURE_SOURCE npcap\nPRTS_CAPTURE_CONNECTIONS ldplayer 0 C:\\Users\\PrivateUser\\VBoxNetNAT.exe\n');
@@ -278,15 +291,15 @@ test('diagnostic separates client detection from current TCP matches and only ad
   assert.doesNotMatch(show(), /当前匹配|桥接|Private|VBoxNetNAT/);
   child.stderr.write('PRTS_CAPTURE_CONNECTIONS ldplayer 0\n' + sample);
   assert.match(show(), /当前匹配的 TCP 连接：0 条/);
-  assert.doesNotMatch(detail, hint);
+  assert.doesNotMatch(fixture.detail, hint);
   child.stderr.write(sample);
   assert.match(show(), /游戏客户端：雷电模拟器[\s\S]*采集通道：Npcap[\s\S]*尚未匹配到模拟器网络连接.*桥接/);
   await Promise.resolve();
-  assert.equal(copied, detail);
-  assert.doesNotMatch(copied, /Private|VBoxNetNAT|87654|98765|Users/);
+  assert.equal(fixture.copied, fixture.detail);
+  assert.doesNotMatch(fixture.copied, /Private|VBoxNetNAT|87654|98765|Users/);
   child.stderr.write('PRTS_CAPTURE_CONNECTIONS ldplayer 11\n' + sample.repeat(2));
   assert.match(show(), /当前匹配的 TCP 连接：11 条/);
-  assert.doesNotMatch(detail, hint);
+  assert.doesNotMatch(fixture.detail, hint);
   source('pc');
   assert.doesNotMatch(show(), /当前匹配/);
   child.stderr.write('PRTS_CAPTURE_CONNECTIONS pc 0\n' + sample.repeat(2));
@@ -301,6 +314,31 @@ test('diagnostic separates client detection from current TCP matches and only ad
   manager.restart();
   source('mumu');
   assert.doesNotMatch(show(), /当前匹配|桥接/);
+});
+
+test('wave diagnostics accept exactly ten unsigned counters, omit private text and reset with the worker', async t => {
+  const fixture = diagnosticFixture(t);
+  const { manager, child: { stderr }, show, disable } = fixture;
+  const line = 'PRTS_REPORT_WAVE_V1 65 1 62 2 3 4 5 6 113 76';
+  stderr.write('PRTS_REPORT_DIAG 5 4 10 8 3 0 0 0\nPRTS_REPORT_DETAIL 1 2 4 0 0 0 3 4 128 0\n');
+  for (const invalid of [line.slice(0, -3), `${line} 0`, `${line} PrivateName`, line.replace('65', '-1'),
+    line.replace('65', '1234567890123'), line.replace('V1', 'V2'), line.replace('65', '1.2.3.4')]) {
+    stderr.write(`${invalid}\n`);
+  }
+  assert.doesNotMatch(show(), /待确认队列|普通预告|PrivateName|1\.2\.3\.4/);
+  stderr.write(`${line}\n`);
+  const detail = show();
+  assert.match(detail, /已知阶段 3 · 战斗编排 4 批 · 出怪预告 128 条/);
+  assert.match(detail, /入队 65 · 挤出 1 · 过期 62 · 认领 2/);
+  assert.match(detail, /TCP 缺口恢复 3 次 · 303 解码 4 次 · 跨连接补迁 5 次 · 阻止误重置 6 次/);
+  assert.match(detail, /当前普通预告 113 条 · 其中后续回合 76 条/);
+  await Promise.resolve();
+  assert.equal(fixture.copied, detail);
+  disable();
+  assert.doesNotMatch(show(), /待确认队列|普通预告/);
+  manager.start();
+  stderr.write(`${line}\n`);
+  assert.doesNotMatch(show(), /待确认队列|普通预告/);
 });
 
 test('diagnostic parses PRTS_REPORT_BONDS 7B hex samples and renders them in diagnostics dialog', async () => {

@@ -829,6 +829,8 @@ final class BattleCaptureState {
     // 802 is shared by the team. Only this source can outlive a change of the local seat.
     private static final Map<String, List<Integer>> teamBans = new LinkedHashMap<>();
     private static final List<String> teamBanIds = new ArrayList<>();
+    private static StrongholdWireDecoder.Event pendingTeam;
+    private static int pendingTeamSeed, pendingTeamSerial;
     private static String modeId = "";
     private static long prepForceEndTs;
     private static int prepRound, validRounds;
@@ -1100,6 +1102,7 @@ final class BattleCaptureState {
         bannedIds.clear();
         teamBans.clear();
         teamBanIds.clear();
+        pendingTeam = null;
         modeId = "";
         prepForceEndTs = 0;
         prepRound = validRounds = 0;
@@ -1287,12 +1290,27 @@ final class BattleCaptureState {
 
         boolean team = "team_status".equals(ev.kind);
         if (team && ev.bannedBonds.isEmpty() && ev.bannedUnits.isEmpty()) return;
-        if (team && (stageSeed != 0 || currentRound > 0)) clearMatch();
+        if (team && (stageSeed != 0 || currentRound > 0)) {
+            // 队友离队也会重发禁选；短断、观战和单轮结算都不是本人离局。
+            if (!"end".equals(phase) && overlayPresence != OverlayPresence.EXITED
+                    && playerConnStates.getOrDefault(selfSeat, 0) != 3) {
+                pendingTeam = ev;
+                pendingTeamSeed = stageSeed;
+                pendingTeamSerial = matchSerial;
+                return;
+            }
+            clearMatch();
+        }
         if ("phase".equals(ev.kind) || team) {
+            StrongholdWireDecoder.Event teamSource = team ? ev : null;
             boolean newSeed = ev.messageId == 300 && ev.stageSeed != 0 && stageSeed != 0 && ev.stageSeed != stageSeed;
             boolean openingReset = ev.round == 1 && (currentRound > 1 || "end".equals(phase))
                 && ("prep".equals(ev.phase) || "special_prep".equals(ev.phase));
             if (newSeed || openingReset) {
+                if (pendingTeam != null && pendingTeamSeed == stageSeed && pendingTeamSerial == matchSerial
+                        && ev.bannedBonds.isEmpty() && ev.bannedUnitBonds.isEmpty() && ev.bannedUnits.isEmpty()) {
+                    teamSource = pendingTeam;
+                }
                 clearMatch();
                 matchSerial = ++lastMatchSerial;
                 phase = "loading";
@@ -1304,13 +1322,14 @@ final class BattleCaptureState {
                 appendLog("match:" + matchSerial, now, Math.max(1, ev.round), "match", 0, 0, "", 0, "对局已连接 · 实时抓包同步中");
             }
 
-            if (!ev.modeId.isEmpty()) modeId = ev.modeId;
-            if (team) {
+            if (teamSource != null) {
+                if (!teamSource.modeId.isEmpty()) modeId = teamSource.modeId;
                 teamBans.clear();
-                teamBans.putAll(ev.bannedUnits);
+                teamBans.putAll(teamSource.bannedUnits);
                 teamBanIds.clear();
-                teamBanIds.addAll(ev.bannedBonds);
+                teamBanIds.addAll(teamSource.bannedBonds);
             }
+            if (!ev.modeId.isEmpty()) modeId = ev.modeId;
             if ("phase".equals(ev.kind)) {
                 prepForceEndTs = ev.forceEndTs;
                 int next = "prep".equals(ev.phase) ? ev.round : 0;
@@ -1343,11 +1362,11 @@ final class BattleCaptureState {
                 }
             }
 
-            if (team || ev.ownBansReceived || !ev.bannedUnits.isEmpty()) {
+            if (teamSource != null || ev.ownBansReceived || !ev.bannedUnits.isEmpty()) {
                 rawBans.clear();
                 rawBans.putAll(ev.bannedUnits.isEmpty() ? teamBans : ev.bannedUnits);
             }
-            if (team || ev.ownBansReceived || !ev.bannedBonds.isEmpty() || !ev.bannedUnitBonds.isEmpty()) {
+            if (teamSource != null || ev.ownBansReceived || !ev.bannedBonds.isEmpty() || !ev.bannedUnitBonds.isEmpty()) {
                 List<String> srcBonds = !ev.bannedBonds.isEmpty() ? ev.bannedBonds
                         : !ev.bannedUnitBonds.isEmpty() ? ev.bannedUnitBonds : teamBanIds;
                 replaceCovenantBans(srcBonds, true);
@@ -1646,6 +1665,7 @@ final class BattleCaptureState {
             }
         }
 
+        if (currentRound > prevRound || (ev.messageId == 300 && ev.stageSeed != 0)) pendingTeam = null;
         for (int seat : ev.finishedBySeat.keySet()) runtimeHp.put(seat, ev.hpBySeat.get(seat));
         boolean stateChanged = !playerGameStates.entrySet().containsAll(ev.gameStateBySeat.entrySet())
             || !playerConnStates.entrySet().containsAll(ev.connStateBySeat.entrySet())

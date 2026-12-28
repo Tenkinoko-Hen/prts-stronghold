@@ -13,7 +13,7 @@ from .analyzer import Analyzer
 from .combat_meter import ArenaTelemetryCoordinator
 from .pc_inspector import PcBattleInspector
 from .wave_power import enemy_template
-from .windows_capture import RetiredConnections, segments
+from .windows_capture import DeferredStats, RetiredConnections, segments
 
 
 def print_event(value: dict) -> None:
@@ -95,14 +95,18 @@ def serve() -> None:
             last_source = event
 
     inspector = PcBattleInspector()
+    deferred_stats = DeferredStats()
     try:
-        collect_reports(segments(stopped, status, on_source=source), stopped, status, inspector=inspector)
+        results = segments(stopped, status, on_source=source, deferred_stats=deferred_stats)
+        collect_reports(results, stopped, status, inspector=inspector, deferred_stats=deferred_stats)
     finally:
         inspector.close()
 
 
-def collect_reports(results, stopped: Event, status, *, inspector: PcBattleInspector | None = None) -> None:
+def collect_reports(results, stopped: Event, status, *, inspector: PcBattleInspector | None = None,
+                    deferred_stats: DeferredStats | None = None) -> None:
     analyzer = Analyzer()
+    queue = deferred_stats if deferred_stats is not None else DeferredStats()
     telemetry_coord = ArenaTelemetryCoordinator()
     last_report = None
     last_count = -1
@@ -253,6 +257,17 @@ def collect_reports(results, stopped: Event, status, *, inspector: PcBattleInspe
         print("PRTS_REPORT_DETAIL", *(analyzer.report_events[key] for key in (300, 302, 303, 311, 313)),
               analyzer.scene_candidate_rejections, *report_details, processing_errors,
               file=sys.stderr, flush=True)
+        conn = analyzer.current[1] if analyzer.current else None
+        active_normal_plans = active_future_plans = 0
+        if conn and not conn.closed:
+            for (number, action, enemy), row in conn.model.spawn_plan.items():
+                if enemy and (action is None or action >= 0) and row['count'] > 0:
+                    active_normal_plans += 1
+                    active_future_plans += number > conn.model.current_round
+        print("PRTS_REPORT_WAVE_V1", queue.deferred_enqueued, queue.deferred_evicted,
+              queue.deferred_expired, queue.deferred_claimed, analyzer.tcp_gap_resumes,
+              analyzer.report_events[303], analyzer.plan_303_transferred, analyzer.plan_303_rollover_blocked,
+              active_normal_plans, active_future_plans, file=sys.stderr, flush=True)
         print("PRTS_REPORT_BYTES", payload_bytes["down"], payload_bytes["up"], file=sys.stderr, flush=True)
         print("PRTS_REPORT_BOSS", *(analyzer.boss_events[key] for key in
               ("phase", "terminal", "runtime", "rank", "ratio", "unassigned", "inferred")), file=sys.stderr, flush=True)
@@ -261,7 +276,6 @@ def collect_reports(results, stopped: Event, status, *, inspector: PcBattleInspe
             direction, message_id = key.split(" ", 1)
             unknown.extend((0 if direction == "down" else 1, int(message_id), count))
         print("PRTS_REPORT_UNKNOWN", *unknown, file=sys.stderr, flush=True)
-        conn = analyzer.current[1] if analyzer.current else None
         if conn is not None and conn.model.seat_loadouts:
             bond_tokens = []
             for seat in sorted(conn.model.seat_loadouts):

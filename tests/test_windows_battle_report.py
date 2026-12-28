@@ -10,7 +10,7 @@ from unittest.mock import patch
 from electron.prts_battle_core.analyzer import Analyzer
 from electron.prts_battle_core.live import collect_reports
 from electron.prts_battle_core.stats import MatchStats
-from electron.prts_battle_core.windows_capture import RetiredConnections, Segment, segments
+from electron.prts_battle_core.windows_capture import DeferredStats, RetiredConnections, Segment, segments
 
 
 OLD = (('192.0.2.1', 40001), ('192.0.2.2', 8443))
@@ -47,8 +47,23 @@ def frame(message_id, body):
     return struct.pack('!II', len(body), message_id) + body
 
 
-def preview_frame(name, number=1):
-    return frame(303, struct.pack('!HB', 1, 0) + wire_text(name) + struct.pack('!bBB', 0, 8, number))
+def preview_frame(name, number=1, *, action=0, count=8):
+    return frame(303, struct.pack('!HB', 1, 0) + wire_text(name) + struct.pack('!bBB', action, count, number))
+
+
+def full_plan_frame():
+    rows = [bytes(1) + wire_text(f'wave_{i}') + struct.pack('!bBB', 0, 8, i % 15 + 1)
+            for i in range(113)]
+    return frame(303, struct.pack('!H', len(rows)) + b''.join(rows))
+
+
+def team_frame(options):
+    header = bytes(11) + wire_text('mode_multi') + wire_text('') + bytes(2) + wire_text('') + struct.pack('!H', 1)
+    player = wire_text('') + wire_text('博士A') + bytes(10) + bytes(1) + wire_text('') + bytes(3) + wire_text('')
+    player += struct.pack('!iBBiiBBH', 1, 0, 1, 0, 0, 0, 2, len(options))
+    for option, bond, ids in options:
+        player += struct.pack('!BH', option, 1) + wire_text(bond) + struct.pack(f'!H{len(ids)}H', len(ids), *ids)
+    return frame(802, header + player + bytes(2) + b'ext')
 
 
 def runtime_body(totals):
@@ -100,9 +115,9 @@ def help_frame(number, kills, *, remaining=(), rejoin=False):
     return frame(313, body)
 
 
-def roster_frame(self_seat, players, *, banned_bonds=(), banned_units=None, scene_round=0, truncate_scene=False):
+def roster_frame(self_seat, players, *, banned_bonds=(), banned_units=None, scene_round=0, truncate_scene=False, seed=42):
     body = b''.join(wire_text(value) for value in ('mode_multi_hard', 'synthetic', '', ''))
-    body += struct.pack('!iBH', 42, self_seat, len(banned_bonds))
+    body += struct.pack('!iBH', seed, self_seat, len(banned_bonds))
     body += b''.join(wire_text(bond) for bond in banned_bonds)
     body += struct.pack('!H', len(players))
     banned_units = banned_units or {}
@@ -131,34 +146,88 @@ def phase(number, name='prep', *, seed=None, escaped=None, costs=None):
 
 class PreparationTelemetryTests(unittest.TestCase):
     def test_team_options_and_cross_connection_handoff(self):
-        def team(options):
-            header = bytes(11) + wire_text('mode_multi') + wire_text('') + bytes(2) + wire_text('') + struct.pack('!H', 1)
-            player = wire_text('') + wire_text('博士A') + bytes(10) + bytes(1) + wire_text('') + bytes(3) + wire_text('')
-            player += struct.pack('!iBBiiBBH', 1, 0, 1, 0, 0, 0, 2, len(options))
-            for option, bond, ids in options:
-                player += struct.pack('!BH', option, 1) + wire_text(bond) + struct.pack(f'!H{len(ids)}H', len(ids), *ids)
-            return frame(802, header + player + bytes(2) + b'ext')
         from electron.prts_battle_core.wire import Message, decode_message
-        fallback = team([(1, 'yanShip', [7]), (3, 'swiftShip', [88])])[8:]
+        fallback = team_frame([(1, 'yanShip', [7]), (3, 'swiftShip', [88])])[8:]
         self.assertEqual(['yanShip'], decode_message(Message(802, fallback, 'down'))['banned_bonds'])
         analyzer = Analyzer()
-        both = team([(1, 'yanShip', [6]), (2, 'swiftShip', [88, 88])])
+        both = team_frame([(1, 'yanShip', [6]), (2, 'swiftShip', [88, 88])])
         analyzer.accept(segment(OLD[::-1], 1, both), 'down')
         first = analyzer.snapshot()
         self.assertEqual(['swiftShip'], first['battle_config']['banned_bonds'])
         self.assertEqual([88], first['battle_config']['raw_banned_units'][0]['chess_identifiers'])
         self.assertTrue(first['battle_config']['banned_operators'])
         self.assertEqual(0, first['capture']['round'])
-        analyzer.accept(segment(OLD[::-1], 1 + len(both), team([])), 'down')
+        analyzer.accept(segment(OLD[::-1], 1 + len(both), team_frame([])), 'down')
         self.assertEqual(first['battle_config'], analyzer.snapshot()['battle_config'])
         analyzer.accept(segment(NEW[::-1], 1, roster_frame(1, {1:'博士A'}, scene_round=1)), 'down')
         last = analyzer.snapshot()
         self.assertEqual(first['capture']['match'], last['capture']['match'])
         self.assertEqual(first['battle_config']['raw_banned_units'], last['battle_config']['raw_banned_units'])
         self.assertEqual(1, analyzer.match_serial)
-        next_seq = 1 + len(both) + len(team([]))
+        next_seq = 1 + len(both) + len(team_frame([]))
+        analyzer.accept(segment(OLD[::-1], next_seq, both), 'down')
+        self.assertEqual((1, 1), tuple(analyzer.snapshot()['capture'][k] for k in ('match', 'round')))
+        analyzer.retire_connections([NEW])
+        next_seq += len(both)
         analyzer.accept(segment(OLD[::-1], next_seq, both), 'down')
         self.assertEqual((2, 0), tuple(analyzer.snapshot()['capture'][k] for k in ('match', 'round')))
+
+    def test_reused_earlier_team_socket_can_confirm_a_new_match_but_old_packets_cannot_reclaim_it(self):
+        analyzer = Analyzer()
+        first = team_frame([(2, 'swiftShip', [88])])
+        later = team_frame([(2, 'yanShip', [7])])
+        old_scene = roster_frame(1, {1: 'example'}, seed=42, scene_round=8)
+        new_scene = roster_frame(1, {1: 'example'}, seed=43, scene_round=1)
+        analyzer.accept(segment(OLD[::-1], 1, first), 'down')
+        analyzer.accept(segment(NEW[::-1], 1, old_scene), 'down')
+        analyzer.accept(segment(OLD[::-1], 1 + len(first), later + new_scene), 'down')
+        active = analyzer.current[1]
+        self.assertEqual((OLD, 2, 1), (analyzer.current[0], active.serial, active.model.current_round))
+        self.assertEqual(('yanShip',), active.model.banned_bonds)
+        self.assertEqual([7], active.model.banned_units[0][0]['chess_identifiers'])
+        analyzer.accept(segment(NEW[::-1], 1 + len(old_scene), old_scene + boss_scene_frame(9, 3)), 'down')
+        self.assertIs(active, analyzer.current[1])
+        self.assertEqual(1, analyzer.snapshot()['capture']['round'])
+        analyzer.retire_connections([OLD])
+        self.assertIs(active, analyzer.current[1])
+
+    def test_team_and_forecast_share_the_same_serial_on_the_battle_socket(self):
+        analyzer = Analyzer()
+        team = team_frame([(2, 'swiftShip', [88])])
+        analyzer.accept(segment(OLD[::-1], 1, team), 'down')
+        analyzer.accept(segment(OLD, 1, full_plan_frame()), 'up')
+        analyzer.accept(segment(OLD[::-1], 1 + len(team), roster_frame(1, {1: 'example'}, scene_round=1)), 'down')
+        active = analyzer.current[1]
+        self.assertEqual((1, ('swiftShip',), 113), (active.serial, active.model.banned_bonds, len(active.model.spawn_plan)))
+        self.assertEqual([88], active.model.banned_units[0][0]['chess_identifiers'])
+
+    def test_post_exit_draft_ignores_previous_identity_and_hands_off_to_reused_battle_socket(self):
+        analyzer = Analyzer()
+        team = team_frame([(2, 'swiftShip', [88])])
+        old = roster_frame(1, {1: 'example'}, scene_round=1)
+        ended = old + boss_scene_frame(8, 8)
+        analyzer.accept(segment(OLD[::-1], 1, team), 'down')
+        analyzer.accept(segment(NEW[::-1], 1, ended), 'down')
+        analyzer.accept(segment(OLD[::-1], 1 + len(team), team), 'down')
+        analyzer.accept(segment(NEW[::-1], 1 + len(ended), old), 'down')
+        self.assertEqual((OLD, 2, 0), (analyzer.current[0], analyzer.current[1].serial, analyzer.current[1].model.current_round))
+        new = roster_frame(1, {1: 'example'}, seed=43, scene_round=1)
+        analyzer.accept(segment(NEW[::-1], 1 + len(ended + old), new), 'down')
+        self.assertEqual((NEW, 2), (analyzer.current[0], analyzer.current[1].serial))
+        self.assertEqual(('swiftShip',), analyzer.current[1].model.banned_bonds)
+
+    def test_superseded_socket_can_carry_a_new_identity_but_not_replay_old_phases(self):
+        analyzer = Analyzer()
+        scene = roster_frame(1, {1: 'example'}, scene_round=8)
+        analyzer.accept(segment(OLD[::-1], 1, scene), 'down')
+        analyzer.accept(segment(NEW[::-1], 1, scene), 'down')
+        late = boss_scene_frame(9, 3) + scene + team_frame([(2, 'swiftShip', [88])])
+        analyzer.accept(segment(OLD[::-1], 1 + len(scene), late), 'down')
+        self.assertEqual((NEW, 8), (analyzer.current[0], analyzer.current[1].model.current_round))
+        new = roster_frame(1, {1: 'example'}, seed=43, scene_round=1)
+        analyzer.accept(segment(OLD[::-1], 1 + len(scene + late), new), 'down')
+        self.assertEqual((OLD, 2), (analyzer.current[0], analyzer.current[1].serial))
+        self.assertEqual(('swiftShip',), analyzer.current[1].model.banned_bonds)
 
     def test_timestamped_ready_pace_with_disconnect_cancel_and_flash(self):
         analyzer = Analyzer()
@@ -614,6 +683,75 @@ class AnalyzerTests(unittest.TestCase):
 
     def event(self, key, event, message_id):
         self.analyzer._record_event(self.analyzer.connections[key], key, message_id, event)
+
+    def send_team(self, key):
+        self.analyzer.accept(segment(key[::-1], 1, team_frame([(2, 'yanShip', [7])])), 'down')
+
+    def test_same_connection_team_at_settlement_preserves_match_until_new_identity(self):
+        self.event(OLD, dict(phase(8, 'settle', seed=20), banned_bonds=['swiftShip'],
+                             player_status={1: dict(hp=5, connection=2), 2: dict(hp=0, connection=3)}), 300)
+        active = self.analyzer.current[1]
+        model = active.model
+        self.send_team(OLD)
+        self.assertIs(model, active.model)
+        self.assertEqual((1, 8, ('swiftShip',)), (active.serial, model.current_round, model.banned_bonds))
+        self.assertNotIn(0, model.banned_units)
+        self.event(OLD, phase(1, seed=21), 300)
+        self.assertEqual((2, ('yanShip',)), (active.serial, active.model.banned_bonds))
+        self.assertEqual([7], active.model.banned_units[0][0]['chess_identifiers'])
+        self.event(OLD, phase(1, seed=22), 300)
+        self.assertFalse(active.model.banned_bonds)
+
+    def test_new_official_bans_win_over_candidate_even_on_another_socket(self):
+        self.event(OLD, phase(8, seed=20), 300)
+        self.send_team(OLD)
+        self.event(NEW, dict(phase(1, seed=21), banned_bonds=['swiftShip']), 300)
+        model = self.analyzer.current[1].model
+        self.assertEqual(('swiftShip',), model.banned_bonds)
+        self.assertNotIn(0, model.banned_units)
+        self.assertIsNone(self.analyzer.pending_team)
+
+    def test_next_round_or_same_match_reconnect_discards_team_candidate(self):
+        self.event(OLD, phase(8, seed=20), 300)
+        self.send_team(OLD)
+        self.event(OLD, phase(9), 302)
+        self.assertIsNone(self.analyzer.pending_team)
+        self.send_team(NEW)
+        self.event(NEW, phase(9, seed=20), 300)
+        self.assertEqual(1, self.analyzer.current[1].serial)
+        self.assertIsNone(self.analyzer.pending_team)
+        self.event(NEW, phase(1, seed=21), 300)
+        self.assertNotIn(0, self.analyzer.current[1].model.banned_units)
+
+    def test_self_exit_and_end_allow_a_fresh_team_draft(self):
+        self.event(NEW, dict(phase(8, seed=20), player_status={1: dict(hp=5, connection=3)}), 300)
+        self.send_team(OLD)
+        self.assertEqual((2, 0), (self.analyzer.current[1].serial, self.analyzer.current[1].model.current_round))
+        self.event(OLD, phase(1, seed=21), 300)
+        self.assertEqual(2, self.analyzer.current[1].serial)
+        self.event(OLD, phase(1, 'end'), 302)
+        self.send_team(NEW)
+        self.assertEqual((3, 0), (self.analyzer.current[1].serial, self.analyzer.current[1].model.current_round))
+
+    def test_cross_connection_full_forecast_keeps_all_rows_and_local_details(self):
+        self.analyzer.accept(segment(OLD, 2, full_plan_frame()), 'up')
+        self.analyzer.accept(segment(NEW, 2, preview_frame('wave_0', count=4)), 'up')
+        self.event(NEW, phase(1, seed=20), 300)
+        model = self.analyzer.current[1].model
+        self.assertEqual((NEW, 1, 113), (self.analyzer.current[0], self.analyzer.current[1].serial, len(model.spawn_plan)))
+        self.assertEqual(4, model.spawn_plan[1, 0, 'wave_0']['count'])
+        self.assertEqual((0, ['上行 303']), tuple(model.spawn_plan[15, 0, 'wave_14'][k] for k in ('seen_round', 'sources')))
+        self.assertEqual(1, self.analyzer.plan_303_transferred)
+        self.event(OLD, phase(1, seed=21), 300)
+        self.assertFalse(self.analyzer.current[1].model.spawn_plan)
+
+    def test_late_full_forecast_does_not_roll_over_a_confirmed_round_eight(self):
+        self.event(OLD, phase(8, seed=20), 300)
+        self.analyzer.accept(segment(OLD, 2, full_plan_frame()), 'up')
+        active = self.analyzer.current[1]
+        self.assertEqual((1, 8, 113), (active.serial, active.model.current_round, len(active.model.spawn_plan)))
+        self.assertEqual(1, self.analyzer.plan_303_rollover_blocked)
+        self.assertEqual(8, active.model.spawn_plan[15, 0, 'wave_14']['seen_round'])
 
     def test_banned_bonds_locked_within_same_match_and_reset_on_new_match(self):
         cases = (
@@ -1453,6 +1591,7 @@ class BossCaptureTests(unittest.TestCase):
         self.analyzer.accept(Segment(1.0, *OLD[::-1], r6, self.seq + 50, False, True, False, False), 'down')
         self.assertEqual(self.analyzer.snapshot()['capture']['round'], 3)
         self.analyzer.resume_acknowledged_gaps(2.0)
+        self.assertEqual(1, self.analyzer.tcp_gap_resumes)
         self.assertEqual(self.analyzer.snapshot()['capture']['round'], 6)
         self.assertEqual(self.analyzer.snapshot()['rounds'][6]['phase'], 'self')
 
@@ -1646,6 +1785,26 @@ class BossCaptureTests(unittest.TestCase):
 
 
 class LiveCaptureTests(unittest.TestCase):
+    def test_wave_diagnostics_count_only_normal_rows_and_keep_legacy_shapes(self):
+        early = preview_frame('early', 8) + preview_frame('future', 9)
+        late = (preview_frame('late', 1) + preview_frame('', 10, count=0)
+                + preview_frame('bounty', 11, action=-1) + preview_frame('empty', 12, count=0))
+        results = [(segment(OLD, 1, early), 'up'),
+                   (segment(NEW[::-1], 1, roster_frame(1, {1: 'PrivateName'}, scene_round=8)), 'down'),
+                   (segment(NEW, 1, late), 'up')]
+        diagnostics = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(diagnostics):
+            collect_reports(iter(results), Event(), self.fail, deferred_stats=DeferredStats(65, 1, 63, 1))
+        lines = diagnostics.getvalue().splitlines()
+        waves = [line for line in lines if line.startswith('PRTS_REPORT_WAVE_V1 ')]
+        self.assertEqual('PRTS_REPORT_WAVE_V1 65 1 63 1 0 6 1 1 3 1', waves[-1])
+        for tag, count in [('DIAG', 8), ('DETAIL', 10), ('WAVE_V1', 10)]:
+            rows = [line for line in lines if line.startswith(f'PRTS_REPORT_{tag} ')]
+            self.assertTrue(rows)
+            for line in rows:
+                self.assertRegex(line, rf'^PRTS_REPORT_{tag}(?: [0-9]{{1,12}}){{{count}}}$')
+        self.assertNotIn('PrivateName', diagnostics.getvalue())
+
     def test_live_ipc_omits_trace_until_terminal_report(self):
         body = struct.pack('!BhB7B', 2, 24, 4, 2, 5, 0, 0, 0, 0, 0)
         body += struct.pack('!HB5H', 0, 1, 0, 0, 0, 0, 0)
@@ -3617,6 +3776,36 @@ class MumuCaptureDetectionTests(unittest.TestCase):
                 stream.close()
         loopback.close.assert_called_once()
         external.close.assert_called_once()
+
+    def test_deferred_stats_distinguish_queue_eviction_expiration_and_claim(self):
+        import socket
+        from unittest.mock import Mock
+        from electron.prts_battle_core.npcap_input import NpcapReceiver
+
+        def packet(port):
+            ip = struct.pack('!BBHHHBBH4s4s', 0x45, 0, 40, 0, 0, 64, 6, 0,
+                             socket.inet_aton(OLD[0][0]), socket.inet_aton(OLD[1][0]))
+            return ip + struct.pack('!HHIIBBHHH', port, OLD[1][1], 100, 0, 0x50, 2, 1024, 0, 0)
+
+        driver = Mock(spec=NpcapReceiver)
+        driver.recv.side_effect = [packet(40003)] * 64 + [packet(NEW[0][1]), None]
+        stats = DeferredStats()
+        with patch('electron.prts_battle_core.windows_capture.list_process_map', return_value={101: ('arknights.exe', 0)}), \
+             patch('electron.prts_battle_core.windows_capture.game_connections', side_effect=[{OLD}, {OLD, NEW}]), \
+             patch('electron.prts_battle_core.windows_capture.open_receiver', return_value=driver), \
+             patch('electron.prts_battle_core.windows_capture.monotonic', return_value=0) as clock, \
+             redirect_stderr(io.StringIO()):
+            stream = segments(Event(), lambda _: None, deferred_stats=stats)
+            try:
+                self.assertIsNone(next(stream))
+                self.assertIsNone(next(stream))
+                self.assertEqual(DeferredStats(65, 1, 0, 0), stats)
+                clock.return_value = 0.1
+                claimed, direction = next(stream)
+                self.assertEqual((*NEW, 'up'), (claimed.src, claimed.dst, direction))
+                self.assertEqual(DeferredStats(65, 1, 63, 1), stats)
+            finally:
+                stream.close()
 
     def test_segments_clash_loopback_cools_down_while_tun_self_heals(self):
         from electron.prts_battle_core.npcap_input import NpcapReceiver

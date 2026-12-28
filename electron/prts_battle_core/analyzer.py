@@ -36,6 +36,28 @@ class Connection:
     tcp_gap_details: dict[str, dict] = field(default_factory=dict)
     shop_states: dict = field(default_factory=dict)
     shop_pending: tuple | None = None
+
+    def in_progress(self) -> bool:
+        return ((self.match_key is not None or bool(self.model.rounds))
+                and not self.closed and not self.client_finished and not self.trace_scene_ended
+                and (self.last_phase is None or self.last_phase[1] != 'end')
+                and self.model.player_conn_states.get(self.player) != 3)
+
+    def excludes_known_match(self, match_key: tuple | None) -> bool:
+        # 新正式局和明确退场后的 802 草稿都不能被已知旧身份抢回。
+        return (match_key is not None and match_key != self.match_key
+                and (self.match_key is not None or 0 in self.model.banned_units))
+
+
+@dataclass
+class PendingTeam:
+    source_generation: int
+    match_key: tuple | None
+    serial: int | None
+    round_number: int
+    event: dict
+
+
 class Analyzer:
     def __init__(self, shop_recorder=None):
         self.shop_recorder = shop_recorder
@@ -43,6 +65,7 @@ class Analyzer:
         self.connections = {}
         self.connection_generations = count(1)
         self.current: tuple[tuple, Connection] | None = None
+        self.pending_team: PendingTeam | None = None
         self.matches: dict[tuple, tuple[MatchStats, int | None, int]] = {}
         self.match_serial = 0
         self.packet_count = 0
@@ -54,6 +77,9 @@ class Analyzer:
         self.report_events = Counter()
         self.boss_events = Counter()
         self.scene_candidate_rejections = 0
+        self.tcp_gap_resumes = 0
+        self.plan_303_transferred = 0
+        self.plan_303_rollover_blocked = 0
 
     @property
     def waiting_streams(self) -> int:
@@ -78,8 +104,6 @@ class Analyzer:
                 conn.closed = True
             conn = Connection(next(self.connection_generations))
             self.connections[key] = conn
-        if self._superseded(conn):
-            return
         if fresh_syn:
             conn.initial_syn = segment.seq
         ack_sequence = getattr(segment, 'ack_sequence', None)
@@ -100,7 +124,7 @@ class Analyzer:
                 gap['status'] = 'reset'
             conn.streams[direction] = TcpStream()
             conn.decoder.reset(direction)
-            if direction == 'down':
+            if direction == 'down' and not self._superseded(conn):
                 self._invalidate_phase(conn)
             return
         self._note_gap(conn, direction, previous_seq, segment.time)
@@ -151,6 +175,7 @@ class Analyzer:
                 if not data:
                     continue
                 gap['status'] = 'resumed'
+                self.tcp_gap_resumes += 1
                 # 缺口两侧的半帧不能拼接，也不再沿用可能已过期的阶段。
                 conn.decoder.reset(direction)
                 if direction == 'down':
@@ -178,10 +203,17 @@ class Analyzer:
         messages = conn.decoder.feed(direction, data)
         self.scene_candidate_rejections += conn.decoder.scene_candidate_rejections - rejected
         for msg in messages:
+            # 重连后的旧流仍可能承载下一局。仅允许组队和完整身份进入归局判断，
+            # 旧场景、尾包和解析失败均不能写入与新连接共享的战报。
+            superseded = self._superseded(conn)
+            if superseded and (direction != 'down' or msg.message_id not in (300, 802)):
+                continue
             self.wire_ordinal += 1
             try:
                 event = decode_message(msg)
             except WireError as exc:
+                if superseded:
+                    continue
                 if (direction == 'down' and msg.message_id == 300 and exc.roster
                         and (exc.roster.get('banned_bonds') or exc.roster.get('banned_units'))
                         and exc.scene_round in (None, 0, 1)):
@@ -256,6 +288,31 @@ class Analyzer:
         conn.local_finishes.clear()
         conn.shop_states.clear()
 
+    @staticmethod
+    def _apply_team_bans(conn: Connection, event: dict) -> None:
+        conn.model.banned_bonds = tuple(event['banned_bonds'])
+        conn.model.banned_units[0] = event['banned_units']
+        if event['mode_id']:
+            conn.model.battle_config['mode_id'] = event['mode_id']
+
+    def _adopt_draft(self, conn: Connection, draft: Connection) -> None:
+        conn.serial = draft.serial
+        conn.model.banned_bonds = draft.model.banned_bonds
+        if 0 in draft.model.banned_units:
+            conn.model.banned_units[0] = draft.model.banned_units[0]
+        if draft.model.spawn_plan or draft.pending_plan:
+            # 只合入预告，保留新连接的数量、类型及两端最早的可见轮次和来源。
+            plans = MatchStats()
+            plans.spawn_plan = draft.model.spawn_plan
+            if draft.pending_plan:
+                previews, source = draft.pending_plan
+                plans.add_spawn_plan((p for p in previews if (p.round_number, p.action_index, p.enemy_id)
+                                      not in plans.spawn_plan), source)
+            conn.model.merge_reconnect(plans)
+            self.plan_303_transferred += 1
+        # 组队连接可被下一局复用，已交接的草稿不能再次提供旧局数据。
+        self._reset_match(draft)
+
     def _record_event(self, conn: Connection, key: tuple, message_id: int, event: dict, *, recovered=False, timestamp=None) -> None:
         self.message_count += 1
         if message_id in (300, 302, 303, 311, 313):
@@ -269,9 +326,19 @@ class Analyzer:
         team_update = event['kind'] == 'team_status' and bool(event['banned_bonds'] or event['banned_units'])
         loading = self._loading(event)
         active = self.current[1] if self.current else None
-        if (team_update and active is not None and active is not conn and conn.serial is not None
-                and (active.match_key is not None or active.model.current_round)):
-            self._reset_match(conn)
+        if team_update:
+            if active and active.in_progress():
+                # 队友离队也会广播 802；只有下一局的正式身份能认领这份禁选。
+                self.pending_team = PendingTeam(conn.generation, active.match_key, active.serial,
+                                                max(active.model.rounds, default=0), event)
+                return
+            self.pending_team = None
+            if conn.match_key is not None or conn.model.rounds or (
+                    active and active is not conn and conn.serial is not None and active.match_key is not None):
+                self._reset_match(conn)
+        pending = self.pending_team
+        if pending and (active is None or (pending.match_key, pending.serial) != (active.match_key, active.serial)):
+            self.pending_team = pending = None
         opening_finish = event['kind'] == 'self_finish' and event['round'] == 1 and not event['from_rejoin']
         opening_scene = (event['kind'] == 'phase' and event['round'] == 1 and 'stage_seed' not in event
                          and event['phase'] in ('prep', 'special_prep', 'self'))
@@ -291,16 +358,22 @@ class Analyzer:
                                               source, seen_round)
         if event['kind'] == 'phase' and not self._identify_match(conn, event):
             return
-        if (first_full and active is not None and active is not conn and not active.model.rounds
+        new_identity = message_id == 300 and conn.match_key is not None and conn.match_key not in self.matches
+        if (new_identity and active is not None and active is not conn and not active.model.rounds
                 and active.match_key is None and active.last_phase is None and active.serial is not None
-                and conn.match_key is not None and conn.serial is None
+                and conn.serial is None
                 and (not active.model.banned_bonds or not event.get('banned_bonds')
                      or set(active.model.banned_bonds) == set(event['banned_bonds']))):
-            conn.serial = active.serial
-            conn.model.banned_bonds = active.model.banned_bonds
-            if 0 in active.model.banned_units:
-                conn.model.banned_units[0] = active.model.banned_units[0]
+            self._adopt_draft(conn, active)
+        if pending and message_id == 300 and conn.match_key is not None:
+            if (new_identity and conn.match_key != pending.match_key
+                    and not event.get('banned_bonds') and not any(event.get('banned_units', {}).values())):
+                self._apply_team_bans(conn, pending.event)
+            self.pending_team = None
         self._apply(conn, event, timestamp)
+        if self.pending_team and conn is active and (
+                conn.serial != pending.serial or max(conn.model.rounds, default=0) > pending.round_number):
+            self.pending_team = None
         if conn.serial is None and (conn.model.rounds or conn.model.spawn_plan or conn.model.battle_config or conn.model.banned_bonds or conn.model.banned_units):
             self.match_serial += 1
             conn.serial = self.match_serial
@@ -317,8 +390,10 @@ class Analyzer:
         # With no usable downlink, an opening settlement on a newer connection can
         # identify the next match even while the previous TCP socket still exists.
         replaces_on_opening = opening and (opening_scene or (active.last_phase is None and conn.match_key is None))
+        if not new_identity and active and active.excludes_known_match(conn.match_key):
+            return
         if not conn.closed and (has_report or loading) and (
-                active is None or replaces_partial or team_update or (conn.generation > active.generation and (
+                active is None or new_identity or replaces_partial or team_update or (conn.generation > active.generation and (
                     active.closed or active.client_finished or replaces_on_opening or (has_report and active.serial is None)
                     or (active.last_phase is not None and active.last_phase[1] == 'end')
                     or (conn.match_key is not None and conn.match_key == active.match_key)
@@ -337,16 +412,19 @@ class Analyzer:
     def _promote_after_close(self) -> None:
         if not self.current or not (self.current[1].closed or self.current[1].client_finished):
             return
-        generation = self.current[1].generation
+        active = self.current[1]
         # The replacement connection may already have emitted its first result before the table refreshed.
         self.current = max(((key, conn) for key, conn in self.connections.items()
-                            if conn.generation > generation and not (conn.closed or conn.client_finished) and conn.serial is not None
+                            if conn.generation > active.generation and not (conn.closed or conn.client_finished) and conn.serial is not None
+                            and not active.excludes_known_match(conn.match_key)
                             and not self._superseded(conn)),
                            key=lambda item: item[1].generation, default=self.current)
 
     def _identify_match(self, conn: Connection, event: dict) -> bool:
         uid = event.get('self_uid')
         if 'stage_seed' not in event or not event.get('players'):
+            if self._superseded(conn):
+                return False
             if self._loading(event) and conn.model.rounds:
                 # Explicit loading without a roster: start a provisional match, not a round rollback.
                 # A subsequent full scene can still recover a known match via self.matches.
@@ -384,8 +462,10 @@ class Analyzer:
                 if fingerprint[3] in range(1, 5):
                     uid = fingerprint[3]
         previous = self.matches.get(fingerprint)
-        if previous and previous[2] > conn.generation:
-            return False
+        if previous:
+            active = self.current[1] if self.current else None
+            if previous[2] > conn.generation or (active and active.excludes_known_match(fingerprint)):
+                return False
         conn.player = uid if uid is not None else fingerprint[3]
         if fingerprint == conn.match_key:
             return True
@@ -396,7 +476,8 @@ class Analyzer:
             # to an older run. Keep only evidence compatible with the confirmed round.
             number = event['round']
             provisional = conn.model
-            if provisional.rounds or provisional.spawn_plan or (provisional.battle_config and not provisional.banned_units.get(0)):
+            team_draft = 0 in provisional.banned_units and not provisional.rounds
+            if not team_draft and (provisional.rounds or provisional.spawn_plan or provisional.battle_config):
                 model = MatchStats()
                 model.rounds = {round_number: row for round_number, row in provisional.rounds.items()
                                 if round_number <= number}
@@ -535,12 +616,7 @@ class Analyzer:
         kind = event['kind']
         if kind == 'team_status':
             if event['banned_bonds'] or event['banned_units']:
-                if conn.match_key or conn.model.current_round:
-                    self._reset_match(conn)
-                conn.model.banned_bonds = tuple(event['banned_bonds'])
-                conn.model.banned_units[0] = event['banned_units']
-                if event['mode_id']:
-                    conn.model.battle_config['mode_id'] = event['mode_id']
+                self._apply_team_bans(conn, event)
             return
         if kind == 'bond_stack':
             conn.model.add_bond_updates(event['source_inst_id'], event['updates'], conn.player, event.get('req_seq'))
@@ -554,6 +630,12 @@ class Analyzer:
                 round_one_has_leaks = bool(conn.model.rounds.get(1) and conn.model.rounds[1].leaks is not None)
                 rollover = (round_hint > 1 and any(preview.round_number == 1 for preview in event['previews'])
                             and round_one_has_leaks)
+            if rollover and conn.match_key is not None and conn.in_progress():
+                self.plan_303_rollover_blocked += 1
+                plans = MatchStats()
+                plans.add_spawn_plan(event['previews'], source, round_hint)
+                conn.model.merge_reconnect(plans)
+                return
             if rollover:
                 self._reset_match(conn)
                 conn.current_candidate_round = 0

@@ -151,10 +151,12 @@ app.whenReady().then(async () => {
       await until(`!!document.querySelector('.m-sysmenu-card')`);
       await js(`[...document.querySelectorAll('.m-sysmenu-item')].find(el=>el.textContent.includes('活动中心')).click()`);
       await until(`!document.querySelector('.m-sysmenu-card') && !!document.querySelector('${dialog} .ac-tabs')`);
+      await until(`!!document.querySelector('${dialog} .ac-message button')`);
     }
   }
   await win.loadURL('prts://app/?mobile=1&open=activity');
   await until(`!!document.querySelector('${dialog} .ac-tabs') && !location.search.includes('open=')`);
+  await until(`!!document.querySelector('${dialog} .ac-message button')`);
   requests.length = 0;
   await win.loadURL('prts://app/?mobile=1&overlay=1&open=activity');
   await until(`!!document.querySelector('.mlite-root[data-overlay="1"], .mobile-app.is-overlay')`);

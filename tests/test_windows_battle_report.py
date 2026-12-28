@@ -1,9 +1,11 @@
 """Synthetic events and frames only; no game process, network, or administrator access."""
+import base64
 import io
 import json
 import struct
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from threading import Event
 from unittest.mock import patch
 
@@ -674,6 +676,56 @@ class MatchStatsTests(unittest.TestCase):
         r15_rows = {(r['player'], r['attacker'], r['source']): r for r in snap['rounds'][15]['boss_uplink_rows']}
         self.assertEqual(r15_rows[(2, 501, 1)]['char_id'], 'char_4047_pianst')
         self.assertEqual(r15_rows[(2, 501, 1)]['operator_name'], '车尔尼')
+
+class CaptureProtocolVectorTests(unittest.TestCase):
+    def test_shared_capture_protocol_vectors(self):
+        path = Path(__file__).parent / 'fixtures' / 'capture-protocol-vectors.json'
+        fixture = json.loads(path.read_text(encoding='utf-8'))
+        self.assertTrue(fixture['vectors'])
+        for vector in fixture['vectors']:
+            with self.subTest(vector=vector['name']):
+                analyzer = Analyzer()
+                sequences = {}
+
+                def send(name, connection='main'):
+                    packet = fixture['frames'][name]
+                    payload = frame(packet['id'], base64.b64decode(packet['body'], validate=True))
+                    direction = packet['direction']
+                    key = {'main': OLD, 'other': NEW}[connection]
+                    endpoints = key if direction == 'up' else key[::-1]
+                    seq = sequences.get(endpoints, 1)
+                    before = analyzer.message_count
+                    analyzer.accept(segment(endpoints, seq, payload), direction)
+                    sequences[endpoints] = seq + len(payload)
+                    self.assertEqual(before + 1, analyzer.message_count, (name, analyzer.parse_error_details))
+
+                for name in fixture['setup']:
+                    send(name)
+                original = analyzer.current[1].match_key
+                self.assertIsNotNone(original)
+
+                def check_state(state):
+                    expected = fixture['states'][state]
+                    active = analyzer.current[1]
+                    model = active.model
+                    self.assertEqual(expected['match'], active.serial)
+                    self.assertEqual(expected['match'] == 1, active.match_key == original)
+                    self.assertEqual(expected['round'], model.current_round)
+                    self.assertEqual(expected['mode'], model.battle_config['mode_id'])
+                    self.assertEqual(expected['bonds'], list(model.banned_bonds))
+                    self.assertEqual(expected['units'], model.banned_units.get(0, []))
+                    self.assertEqual(expected['leaks'], sum(row.local_leaks.get(active.player, 0)
+                                                            for row in model.rounds.values()))
+                    waves = [[number, enemy, row['count']]
+                             for (number, _, enemy), row in sorted(model.spawn_plan.items())]
+                    self.assertEqual(fixture['waves'][expected['waves']], waves)
+
+                check_state('protected')
+                for step in vector['steps']:
+                    send(step['frame'], step.get('connection', 'main'))
+                    with self.subTest(frame=step['frame']):
+                        check_state(step['expect'])
+
 
 class AnalyzerTests(unittest.TestCase):
     def setUp(self):

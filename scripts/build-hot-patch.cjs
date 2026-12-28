@@ -8,6 +8,9 @@ const {
   buildCanonicalSignPayload, compareVersions, crc32, isAllowedUpdateUrl, verifyEd25519Payload, readZipEntries, MAX_PATCH_FILES,
 } = require('../electron/hot-update.cjs');
 
+const MAX_EXTRACTED_BYTES = 30 * 1024 * 1024; // 客户端解压后的文件树
+const MAX_ZIP_BYTES = 24 * 1024 * 1024; // Worker / KV 单个上传对象
+
 function createZipBuffer(files) {
   if (files.length >= 0xffff) throw new Error('Too many ZIP entries');
   const local = [];
@@ -90,8 +93,9 @@ function buildDelta(files, deltaBase, product, fullSize) {
   }
   if (!reuseFiles.length) return null;
   const metadata = Buffer.from(JSON.stringify({ schemaVersion: 1, product, reuseFiles }));
-  if (changed.reduce((n, file) => n + file.data.length, metadata.length) > 30 * 1024 * 1024) return null;
+  if (changed.reduce((n, file) => n + file.data.length, metadata.length) > MAX_EXTRACTED_BYTES) return null;
   const zip = createZipBuffer([...changed, { name: '__prts_delta_manifest__.json', data: metadata }]);
+  // 增量只在小于已通过上传上限校验的全包时发布。
   return zip.length < fullSize ? zip : null;
 }
 
@@ -127,12 +131,13 @@ function buildHotPatch({
 
   const files = [];
   let totalSize = 0;
-  const limit = 30 * 1024 * 1024;
   const included = new Set();
   function addFile(name, file) {
     if (included.has(name.toLowerCase())) throw new Error('Duplicate ZIP path: ' + name);
     totalSize += fs.statSync(file).size;
-    if (totalSize > limit || files.length >= MAX_PATCH_FILES) throw new Error('UI patch exceeds extraction limits');
+    if (totalSize > MAX_EXTRACTED_BYTES || files.length >= MAX_PATCH_FILES) {
+      throw new Error(`UI patch exceeds extraction limits (30 MiB, ${MAX_PATCH_FILES} files)`);
+    }
     files.push({ name, data: fs.readFileSync(file) });
     included.add(name.toLowerCase());
   }
@@ -173,7 +178,7 @@ function buildHotPatch({
     if (!included.has(canonical)) addFile(name, file);
   }
   const zip = createZipBuffer(files);
-  if (zip.length > limit) throw new Error('UI patch exceeds download limit');
+  if (zip.length > MAX_ZIP_BYTES) throw new Error(`UI patch ZIP exceeds 24 MiB KV upload limit: ${zip.length} bytes`);
   const suffix = targets ? `p${patch}` : version;
   const basename = `PRTS-HotUI-${product}${platform === 'android' ? '-android' : ''}-${suffix}`;
   const base = new URL(urlBase === undefined ? `https://api.arknightsprts.ggff.net/releases/${targets ? 'hot-' : 'v'}${suffix}` : urlBase);

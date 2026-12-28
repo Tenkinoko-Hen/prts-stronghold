@@ -297,6 +297,35 @@ function patchWorkspace(t) {
   return { script, buildHotPatch, key, dist, tmp };
 }
 
+test('UI ZIP and OSS enforce the 24 MiB KV boundary separately from the 30 MiB extracted tree', async t => {
+  const { buildHotPatch, key, dist, tmp } = patchWorkspace(t);
+  const build = () => buildHotPatch({ product: 'stronghold', key, dist, out: tmp, nativeVersions: '2.0.1', patch: 1 });
+  const zipLimit = 24 * 1024 * 1024;
+  const payload = path.join(dist, 'payload.bin');
+  fs.writeFileSync(payload, '');
+  const overhead = fs.statSync(build().zipPath).size;
+  assert.ok(overhead > 0 && overhead < zipLimit);
+
+  // 不可压缩数据走 ZIP 的 STORE 分支，保留文件头和中央目录的实际开销。
+  fs.writeFileSync(payload, crypto.randomBytes(zipLimit - overhead));
+  const { zipPath } = build();
+  assert.equal(fs.statSync(zipPath).size, zipLimit);
+  fs.appendFileSync(payload, 'x');
+  assert.throws(build, /ZIP exceeds 24 MiB KV upload limit: 25165825 bytes/);
+  assert.equal(fs.statSync(zipPath).size, zipLimit);
+  fs.appendFileSync(zipPath, 'x');
+  await assert.rejects(uploadPatchToOss({
+    filePath: zipPath, key: 'releases/test/ui.delta.zip', config: {},
+  }), /Invalid patch file size: 25165825 bytes .*24 MiB/);
+
+  fs.truncateSync(payload, 0);
+  const headers = fs.statSync(path.join(dist, 'index.html')).size + fs.statSync(path.join(dist, 'product.json')).size;
+  fs.truncateSync(payload, 30 * 1024 * 1024 - headers);
+  assert.ok(fs.statSync(build().zipPath).size < zipLimit);
+  fs.appendFileSync(payload, 'x');
+  assert.throws(build, /extraction limits .*30 MiB/);
+});
+
 test('full UI patch skips BGM by default and includes it when static directories are requested', (t) => {
   const { buildHotPatch, key, dist, tmp } = patchWorkspace(t);
   fs.mkdirSync(path.join(dist, 'assets', 'bgm'), { recursive: true });

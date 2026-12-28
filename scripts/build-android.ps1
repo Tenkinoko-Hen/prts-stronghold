@@ -22,6 +22,17 @@ $releaseRoot = Join-Path $projectRoot 'release'
 
 $productConfig = Get-Content -LiteralPath (Join-Path $projectRoot "products\$Product\product.json") -Raw -Encoding UTF8 | ConvertFrom-Json
 $androidConfig = $productConfig.android
+$baseVersionCode = [int]$androidConfig.versionCode
+if ($PSBoundParameters.ContainsKey('Version') -and $VersionCode -le 0) {
+    throw "$Product 指定 -Version 时必须显式传入递增的 -VersionCode（配置基准 $baseVersionCode）。"
+}
+if ($PSBoundParameters.ContainsKey('VersionCode') -and $VersionCode -lt $baseVersionCode) {
+    throw "$Product 拒绝降级构建：-VersionCode $VersionCode 小于配置基准 $baseVersionCode。"
+}
+$targetVersion = if ($Version) { $Version } else { [string]$androidConfig.versionName }
+$targetVersionCode = if ($VersionCode -gt 0) { $VersionCode } else { $baseVersionCode }
+$targetPackage = [string]$androidConfig.package
+
 $signing = $androidConfig.signing
 $signingRoot = Join-Path $env:LOCALAPPDATA $signing.dir
 $keyStore = Join-Path $signingRoot $signing.file
@@ -82,10 +93,6 @@ $previousProduct = $env:PRTS_PRODUCT
 $env:JAVA_HOME = $JavaHome
 Push-Location $projectRoot
 try {
-    $targetVersion = if ($Version) { $Version } else { [string]$androidConfig.versionName }
-    $targetVersionCode = if ($VersionCode -gt 0) { $VersionCode } else { [int]$androidConfig.versionCode }
-    $targetPackage = [string]$androidConfig.package
-
     if (!$SkipWebBuild) {
         $env:PRTS_PRODUCT = $Product
         Invoke-BuildTool 'npm.cmd' @('run', 'lint')
@@ -212,6 +219,7 @@ try {
     Write-Output "APK：$apk"
     Write-Output "大小：$((Get-Item -LiteralPath $apk).Length) 字节"
     Write-Output "SHA-256：$hash"
+    Write-Output "版本：$targetPackage v$targetVersion (versionCode=$targetVersionCode)"
 } finally {
     $env:PRTS_STORE_PASSWORD = $null
     $env:JAVA_HOME = $previousJavaHome

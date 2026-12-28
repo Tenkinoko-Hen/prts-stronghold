@@ -7,7 +7,7 @@ const { parseArgs } = require('node:util');
 const DEFAULT_BUCKET = 'prts-stronghold-hot';
 const DEFAULT_ENDPOINT = 'oss-cn-hangzhou.aliyuncs.com';
 const DEFAULT_CONFIG_PATH = 'work/secrets/aliyun-oss.json';
-const MAX_PATCH_BYTES = 30 * 1024 * 1024;
+const MAX_PATCH_BYTES = 24 * 1024 * 1024; // 与双源发布的 Worker / KV 单对象上限一致
 const OSS_OBJECT_KEY_PATTERN = /^releases\/[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/;
 const CONTENT_TYPE_ZIP = 'application/zip';
 const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
@@ -165,7 +165,7 @@ async function uploadPatchToOss({
     throw new Error(`Patch file not found: ${filePath}`);
   }
   if (stat.size <= 0 || stat.size > MAX_PATCH_BYTES) {
-    throw new Error(`Invalid patch file size: ${stat.size}`);
+    throw new Error(`Invalid patch file size: ${stat.size} bytes (maximum 24 MiB for KV and OSS)`);
   }
 
   const bytes = fs.readFileSync(filePath);

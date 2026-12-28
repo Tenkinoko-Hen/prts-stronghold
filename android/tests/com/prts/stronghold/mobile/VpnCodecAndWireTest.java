@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
 import org.json.JSONArray;
@@ -919,6 +920,65 @@ public final class VpnCodecAndWireTest {
         return spawnPlan(rows);
     }
 
+    private static void acceptVectorFrame(StrongholdWireDecoder decoder, JSONObject packet, String label) throws Exception {
+        int id = packet.getInt("id");
+        int dir = "up".equals(packet.getString("direction")) ? StrongholdWireDecoder.DIR_UP : StrongholdWireDecoder.DIR_DOWN;
+        byte[] bytes = wrapFrame(id, Base64.getDecoder().decode(packet.getString("body")));
+        List<StrongholdWireDecoder.Event> events = decoder.feed(dir, bytes, 0, bytes.length);
+        check(events.size() == 1 && events.get(0).messageId == id, label + ": expected one decoded " + id);
+        BattleCaptureState.accept(events.get(0));
+    }
+
+    private static void checkVectorState(JSONObject fixture, JSONObject initial, String state, String label) throws Exception {
+        JSONObject expected = fixture.getJSONObject("states").getJSONObject(state);
+        JSONObject actual = snapshot();
+        int match = expected.getInt("match");
+        check(actual.getInt("matchSerial") == initial.getInt("matchSerial") + match - 1
+                && actual.getString("matchKey").equals(initial.getString("matchKey")) == (match == 1), label + ": match");
+        check(actual.getInt("round") == expected.getInt("round"), label + ": round");
+        check(actual.getString("mode_id").equals(expected.getString("mode")), label + ": mode");
+        check(actual.getJSONArray("banned_bonds").similar(expected.getJSONArray("bonds")), label + ": bonds");
+        check(actual.getJSONArray("rawBannedUnits").similar(expected.getJSONArray("units")), label + ": units");
+        check(BattleCaptureState.buildLeakSnapshot(0).totalLeaks == expected.getInt("leaks"), label + ": leaks");
+        JSONArray waves = new JSONArray();
+        for (BattleCaptureState.RoundWave wave : BattleCaptureState.buildAllWaves()) {
+            for (BattleCaptureState.EnemyCount enemy : wave.enemies) {
+                waves.put(new JSONArray().put(wave.round).put(enemy.enemyId).put(enemy.count));
+            }
+        }
+        check(waves.similar(fixture.getJSONObject("waves").getJSONArray(expected.getString("waves"))),
+                label + ": waves " + waves);
+    }
+
+    private static void testSharedCaptureProtocolVectors() throws Exception {
+        JSONObject fixture = new JSONObject(new String(Files.readAllBytes(
+                Paths.get("tests", "fixtures", "capture-protocol-vectors.json")), StandardCharsets.UTF_8));
+        JSONObject frames = fixture.getJSONObject("frames");
+        JSONArray vectors = fixture.getJSONArray("vectors"), setup = fixture.getJSONArray("setup");
+        check(vectors.length() > 0, "missing capture protocol vectors");
+        for (int i = 0; i < vectors.length(); i++) {
+            BattleCaptureState.resetMatch();
+            StrongholdWireDecoder main = new StrongholdWireDecoder(), other = new StrongholdWireDecoder();
+            JSONObject vector = vectors.getJSONObject(i);
+            String name = vector.getString("name");
+            for (int j = 0; j < setup.length(); j++) {
+                acceptVectorFrame(main, frames.getJSONObject(setup.getString(j)), name + ": " + setup.getString(j));
+            }
+            JSONObject initial = snapshot();
+            check(initial.getInt("matchSerial") > 0, name + ": missing initial match");
+            checkVectorState(fixture, initial, "protected", name + ": setup");
+            JSONArray steps = vector.getJSONArray("steps");
+            for (int j = 0; j < steps.length(); j++) {
+                JSONObject step = steps.getJSONObject(j);
+                String frame = step.getString("frame"), label = name + ": " + frame;
+                StrongholdWireDecoder decoder = "other".equals(step.optString("connection")) ? other : main;
+                acceptVectorFrame(decoder, frames.getJSONObject(frame), label);
+                checkVectorState(fixture, initial, step.getString("expect"), label);
+            }
+        }
+        BattleCaptureState.resetMatch();
+    }
+
     private static void testAmbiguousSpawnPlan() throws Exception {
         String old = "enemy_1006_shield_2", incoming = "enemy_1005_yokai_2";
         String[] bans = new String[0];
@@ -1056,6 +1116,7 @@ public final class VpnCodecAndWireTest {
         testOverlayMatchExit();
         testFlyingWaveAlert();
         testAmbiguousSpawnPlan();
+        testSharedCaptureProtocolVectors();
         testCaptureRestart();
         testOverlayPresence();
         testObservedBeforeSubmit();

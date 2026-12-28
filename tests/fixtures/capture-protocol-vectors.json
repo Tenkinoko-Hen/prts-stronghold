@@ -1,0 +1,120 @@
+{
+  "format": "Synthetic wire bodies (base64), framed as big-endian uint32 length + uint32 id + body. Wave rows: [round, enemyId, count]. Match numbers are relative to the first 300.",
+  "frames": {
+    "r8_multi_seed81": {
+      "id": 300, "direction": "down",
+      "body": "AA9tb2RlX211bHRpX2hhcmQACXN5bnRoZXRpYwAAAAAAAABRAQABAAd5YW5TaGlwAAEAAAEAAAAAAAdmaXh0dXJlAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    },
+    "confirmed_r8": {
+      "id": 303, "direction": "up",
+      "body": "AAEBABNlbmVteV8xMDA2X3NoaWVsZF8yAAQI"
+    },
+    "two_leaks_r8": {
+      "id": 311, "direction": "up",
+      "body": "CAAAAgAAAAEAAAACAAAAAAAA"
+    },
+    "draft_multi_swift_88": {
+      "id": 802, "direction": "down",
+      "body": "AAAAAAAAAAAAAAAAD21vZGVfbXVsdGlfaGFyZAAAAAAAAAABAAAAB+WNmuWjq0EAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAEAAAAAAAAAAAACAAECAAEACXN3aWZ0U2hpcAABAFgAAGV4dA=="
+    },
+    "preview_r1_to_r15": {
+      "id": 303, "direction": "up",
+      "body": "AA8BABJlbmVteV8xMDA1X3lva2FpXzIAAQEBABJlbmVteV8xMDA1X3lva2FpXzIAAgIBABJlbmVteV8xMDA1X3lva2FpXzIAAwMBABJlbmVteV8xMDA1X3lva2FpXzIABAQBABJlbmVteV8xMDA1X3lva2FpXzIABQUBABJlbmVteV8xMDA1X3lva2FpXzIABgYBABJlbmVteV8xMDA1X3lva2FpXzIABwcBABJlbmVteV8xMDA1X3lva2FpXzIACAgBABJlbmVteV8xMDA1X3lva2FpXzIACQkBABJlbmVteV8xMDA1X3lva2FpXzIACgoBABJlbmVteV8xMDA1X3lva2FpXzIACwsBABJlbmVteV8xMDA1X3lva2FpXzIADAwBABJlbmVteV8xMDA1X3lva2FpXzIADQ0BABJlbmVteV8xMDA1X3lva2FpXzIADg4BABJlbmVteV8xMDA1X3lva2FpXzIADw8="
+    },
+    "r9": {
+      "id": 302, "direction": "down",
+      "body": "AAMJAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    },
+    "r1_multi_seed82": {
+      "id": 300, "direction": "down",
+      "body": "AA9tb2RlX211bHRpX2hhcmQACXN5bnRoZXRpYwAAAAAAAABSAQAAAAEAAAEAAAAAAAdmaXh0dXJlAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    },
+    "r1_single_seed82": {
+      "id": 300, "direction": "down",
+      "body": "ABJtb2RlX3NpbmdsZV9ub3JtYWwACXN5bnRoZXRpYwAAAAAAAABSAQAAAAEAAAEAAAAAAAdmaXh0dXJlAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    },
+    "self_exit": {
+      "id": 310, "direction": "down",
+      "body": "AAEBAAMAAAoCAAAAAAAAAA=="
+    },
+    "end_r8": {
+      "id": 302, "direction": "down",
+      "body": "AAgIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    }
+  },
+  "waves": {
+    "empty": [],
+    "confirmed": [[8, "enemy_1006_shield_2", 4]],
+    "fill_empty_rounds": [
+      [1, "enemy_1005_yokai_2", 1], [2, "enemy_1005_yokai_2", 2], [3, "enemy_1005_yokai_2", 3],
+      [4, "enemy_1005_yokai_2", 4], [5, "enemy_1005_yokai_2", 5], [6, "enemy_1005_yokai_2", 6],
+      [7, "enemy_1005_yokai_2", 7], [8, "enemy_1006_shield_2", 4], [9, "enemy_1005_yokai_2", 9],
+      [10, "enemy_1005_yokai_2", 10], [11, "enemy_1005_yokai_2", 11], [12, "enemy_1005_yokai_2", 12],
+      [13, "enemy_1005_yokai_2", 13], [14, "enemy_1005_yokai_2", 14], [15, "enemy_1005_yokai_2", 15]
+    ],
+    "full": [
+      [1, "enemy_1005_yokai_2", 1], [2, "enemy_1005_yokai_2", 2], [3, "enemy_1005_yokai_2", 3],
+      [4, "enemy_1005_yokai_2", 4], [5, "enemy_1005_yokai_2", 5], [6, "enemy_1005_yokai_2", 6],
+      [7, "enemy_1005_yokai_2", 7], [8, "enemy_1005_yokai_2", 8], [9, "enemy_1005_yokai_2", 9],
+      [10, "enemy_1005_yokai_2", 10], [11, "enemy_1005_yokai_2", 11], [12, "enemy_1005_yokai_2", 12],
+      [13, "enemy_1005_yokai_2", 13], [14, "enemy_1005_yokai_2", 14], [15, "enemy_1005_yokai_2", 15]
+    ]
+  },
+  "states": {
+    "protected": {"match": 1, "round": 8, "mode": "mode_multi_hard", "bonds": ["yanShip"], "units": [], "leaks": 2, "waves": "confirmed"},
+    "continued": {"match": 1, "round": 9, "mode": "mode_multi_hard", "bonds": ["yanShip"], "units": [], "leaks": 2, "waves": "fill_empty_rounds"},
+    "adopted": {"match": 2, "round": 1, "mode": "mode_multi_hard", "bonds": ["swiftShip"], "units": [{"bond_id": "swiftShip", "chess_identifiers": [88]}], "leaks": 0, "waves": "full"},
+    "solo": {"match": 2, "round": 1, "mode": "mode_single_normal", "bonds": [], "units": [], "leaks": 0, "waves": "empty"},
+    "fresh": {"match": 2, "round": 1, "mode": "mode_multi_hard", "bonds": [], "units": [], "leaks": 0, "waves": "empty"}
+  },
+  "setup": ["r8_multi_seed81", "confirmed_r8", "two_leaks_r8"],
+  "vectors": [
+    {
+      "name": "mid_match_802_protected",
+      "steps": [
+        {"frame": "draft_multi_swift_88", "expect": "protected"},
+        {"frame": "draft_multi_swift_88", "connection": "other", "expect": "protected"}
+      ]
+    },
+    {
+      "name": "late_303_same_match_continue",
+      "steps": [
+        {"frame": "preview_r1_to_r15", "expect": "protected"},
+        {"frame": "r9", "expect": "continued"}
+      ]
+    },
+    {
+      "name": "late_303_and_802_adopt_on_new_match_same_mode",
+      "steps": [
+        {"frame": "draft_multi_swift_88", "expect": "protected"},
+        {"frame": "preview_r1_to_r15", "expect": "protected"},
+        {"frame": "r1_multi_seed82", "expect": "adopted"}
+      ]
+    },
+    {
+      "name": "draft_802_rejected_on_mode_mismatch",
+      "steps": [
+        {"frame": "draft_multi_swift_88", "expect": "protected"},
+        {"frame": "r1_single_seed82", "expect": "solo"}
+      ]
+    },
+    {
+      "name": "explicit_exit_discards_ambiguous_preview_and_allows_next_match",
+      "steps": [
+        {"frame": "draft_multi_swift_88", "expect": "protected"},
+        {"frame": "preview_r1_to_r15", "expect": "protected"},
+        {"frame": "self_exit", "expect": "protected"},
+        {"frame": "r1_multi_seed82", "expect": "fresh"}
+      ]
+    },
+    {
+      "name": "end_discards_ambiguous_preview_and_allows_next_match",
+      "steps": [
+        {"frame": "draft_multi_swift_88", "expect": "protected"},
+        {"frame": "preview_r1_to_r15", "expect": "protected"},
+        {"frame": "end_r8", "expect": "protected"},
+        {"frame": "r1_multi_seed82", "expect": "fresh"}
+      ]
+    }
+  ]
+}

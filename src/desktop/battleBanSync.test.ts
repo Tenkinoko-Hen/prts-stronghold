@@ -358,7 +358,7 @@ test('禁选接收器在窗口、剪贴板、快捷键、回填和换局竞态�
     assert.equal(result.status, 0, String(result.error ?? '') + result.stderr + result.stdout);
     assert.match(result.stdout, /ban-sync-ok/);
   } finally {
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 150 });
   }
 });
 

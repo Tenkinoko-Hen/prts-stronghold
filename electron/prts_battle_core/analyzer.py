@@ -388,17 +388,24 @@ class Analyzer:
             self.pending_team = None
         previous_round = conn.model.current_round
         self._apply(conn, event, timestamp)
-        if conn.ambiguous_plan and conn.match_key is not None:
+        if conn.explicitly_ended():
+            conn.ambiguous_plan = None
+            if conn.match_key is not None:
+                self.ended_matches.add(conn.match_key)
+        elif conn.ambiguous_plan and conn.match_key is not None:
             previews, source, round_hint = conn.ambiguous_plan
             if (event['kind'] in ('phase', 'self_finish', 'help_finish')
                     or conn.model.current_round > previous_round):
-                # 同流的下一帧场景才确认归属；新局从加载期可见，迟到预告不覆盖已有实况。
-                plans = MatchStats()
-                plans.add_spawn_plan(previews, source, 0 if previous_key != conn.match_key else round_hint)
-                conn.model.merge_reconnect(plans)
+                # 同流的下一帧场景才确认归属；新局从加载期可见，同局迟到预告只补空轮、不污染已有波次。
+                same_match = previous_key == conn.match_key
+                if same_match:
+                    confirmed_rounds = {number for number, _, _ in conn.model.spawn_plan}
+                    previews = tuple(preview for preview in previews if preview.round_number not in confirmed_rounds)
+                if previews:
+                    plans = MatchStats()
+                    plans.add_spawn_plan(previews, source, round_hint if same_match else 0)
+                    conn.model.merge_reconnect(plans)
                 conn.ambiguous_plan = None
-        if conn.match_key is not None and conn.explicitly_ended():
-            self.ended_matches.add(conn.match_key)
         if conn.serial is None and (conn.model.rounds or conn.model.spawn_plan or conn.model.battle_config or conn.model.banned_bonds or conn.model.banned_units):
             self.match_serial += 1
             conn.serial = self.match_serial

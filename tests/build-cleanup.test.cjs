@@ -185,18 +185,33 @@ test('clean-workspace.ps1 supports DryRun and cleans only whitelisted temp artif
   assert.equal(secondRun.status, 0, `Second run on clean sandbox failed:\n${secondRun.stdout}\n${secondRun.stderr}`);
 });
 
-test('Android build fails before invoking tools when the original signing files are missing or empty', (t) => {
-  const sandbox = createSandbox(t, 'prts-signing-');
+function androidBuildProbe(t) {
+  const sandbox = createSandbox(t, 'prts-android-');
   const script = path.join(REPO_ROOT, 'scripts', 'build-android.ps1');
-  const run = (product, expected) => {
+  const run = (product, expected, ...args) => {
     const result = spawnSync('powershell.exe', [
       '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Product', product,
-      '-SdkRoot', path.join(sandbox, 'absent-sdk'),
+      '-SdkRoot', path.join(sandbox, 'absent-sdk'), ...args,
     ], { env: { ...process.env, LOCALAPPDATA: sandbox }, encoding: 'utf8' });
     assert.ifError(result.error);
     assert.equal(result.status, 1);
     assert.match(result.stderr, expected);
   };
+  return { sandbox, run };
+}
+
+test('Android build rejects missing or downgraded version codes before checking signing', (t) => {
+  const { run } = androidBuildProbe(t);
+  for (const product of ['stronghold', 'telemetry']) {
+    const { versionCode } = require(`../products/${product}/product.json`).android;
+    run(product, new RegExp(`必须显式传入递增的 -VersionCode.*配置基准 ${versionCode}`), '-Version', '3.25.2');
+    run(product, new RegExp(`拒绝降级构建.*配置基准 ${versionCode}`), '-Version', '3.25.2', '-VersionCode', String(versionCode - 1));
+    run(product, /keystore/, '-Version', '3.25.2', '-VersionCode', String(versionCode + 2));
+  }
+});
+
+test('Android build fails before invoking tools when the original signing files are missing or empty', (t) => {
+  const { sandbox, run } = androidBuildProbe(t);
   for (const product of ['stronghold', 'telemetry']) {
     const { signing } = require(`../products/${product}/product.json`).android;
     const root = path.join(sandbox, signing.dir);

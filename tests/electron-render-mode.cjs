@@ -20,7 +20,7 @@ function runModes(t, id) {
   const work = path.resolve(__dirname, '../work');
   fs.mkdirSync(work, { recursive: true });
   const dir = fs.mkdtempSync(path.join(work, 'gpu-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10 }));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 120 }));
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.PORTABLE_EXECUTABLE_DIR;
@@ -98,18 +98,24 @@ async function until(check, label) {
 
 async function pixels(win, name) {
   assert.equal(win.webContents.getLastWebPreferences().sandbox, true);
-  const shot = await win.webContents.capturePage();
-  const bgra = shot.toBitmap();
-  let clear = 0, translucent = 0, lit = 0;
-  for (let i = 0; i < bgra.length; i += 4) {
-    if (!bgra[i + 3]) clear++;
-    else if (bgra[i + 3] < 255) translucent++;
-    if (bgra[i + 3] && Math.max(bgra[i], bgra[i + 1], bgra[i + 2]) > 80) lit++;
+  // 窗口可见时合成器可能还没有提交第一帧；亮度和透明度必须在同一帧达标。
+  const deadline = performance.now() + 2000;
+  for (;;) {
+    const bgra = (await win.webContents.capturePage()).toBitmap();
+    let clear = 0, translucent = 0, lit = 0;
+    for (let i = 0; i < bgra.length; i += 4) {
+      if (!bgra[i + 3]) clear++;
+      else if (bgra[i + 3] < 255) translucent++;
+      if (bgra[i + 3] && Math.max(bgra[i], bgra[i + 1], bgra[i + 2]) > 80) lit++;
+    }
+    const failure = lit <= 50 ? `${name} blank/black`
+      : name === 'HUD' && clear + translucent <= 50 ? 'HUD opaque'
+      : name === 'overlay' && clear <= bgra.length / 8 ? 'overlay opaque' : '';
+    const stats = `${name}: clear=${clear}, translucent=${translucent}, lit=${lit}`;
+    if (!failure) return console.log(stats);
+    if (performance.now() + 100 > deadline) assert.fail(`${failure}; ${stats}`);
+    await wait(100);
   }
-  console.log(`${name}: clear=${clear}, translucent=${translucent}, lit=${lit}`);
-  assert.ok(lit > 50, `${name} blank/black`);
-  if (name === 'HUD') assert.ok(clear + translucent > 50, 'HUD opaque');
-  if (name === 'overlay') assert.ok(clear > bgra.length / 8, 'overlay opaque');
 }
 
 async function run() {

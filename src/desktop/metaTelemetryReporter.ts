@@ -100,29 +100,32 @@ export function isValidMetaModeForPlayType(modeId: string, playType: 'ally' | 's
   return modeId === 'mode_single_funny' || /^mode_single_([1-9]|1\d|20)$/.test(modeId);
 }
 
-/**
- * Default ON without requiring any confirmation dialog or checkbox.
- * Remains overridable only if explicitly toggled to '0'/'false' in localStorage.
- */
-export function isMetaTelemetryEnabled(): boolean {
-  try {
-    if (typeof localStorage === 'undefined') return true;
-    const raw = localStorage.getItem(ENABLED_STORAGE_KEY);
-    if (raw === '0' || raw === 'false') return false;
-  } catch {
-    // ignore storage errors
-  }
-  return true;
+export function createTelemetryPreference(storageKey: string) {
+  // 写入失败后不能再采信旧的开启值；写入成功则继续跟随其他窗口的偏好变更。
+  let blockedForSession = false;
+  return {
+    isEnabled(): boolean {
+      if (blockedForSession) return false;
+      try {
+        const raw = localStorage.getItem(storageKey);
+        return raw === null || raw === '1' || raw === 'true';
+      } catch {
+        return false;
+      }
+    },
+    setEnabled(enabled: boolean): void {
+      try {
+        localStorage.setItem(storageKey, enabled ? '1' : '0');
+        blockedForSession = false;
+      } catch {
+        blockedForSession = true;
+      }
+    },
+  };
 }
 
-export function setMetaTelemetryEnabled(enabled: boolean): void {
-  try {
-    if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(ENABLED_STORAGE_KEY, enabled ? '1' : '0');
-  } catch {
-    // ignore storage errors
-  }
-}
+export const { isEnabled: isMetaTelemetryEnabled, setEnabled: setMetaTelemetryEnabled } =
+  createTelemetryPreference(ENABLED_STORAGE_KEY);
 
 export function getOrCreateSoloDeviceSalt(): string {
   try {
@@ -566,6 +569,15 @@ function resolvePrimaryArchetype(report: BattleReport, selfSeat: ReportSeat): st
   return cleanText((core ?? bonds[0]).name, 64);
 }
 
+function allyMatchSeed(
+  catalogVersion: CompSequenceId, modeId: string, stageId: string, bossId: string,
+  bannedCovenants: readonly string[], startedAt: number,
+): string {
+  // 双端共享禁选盟约，干员 ID 则只在桌面战报中稳定提供。
+  const bansSig = bannedCovenants.map(s => cleanText(s, 24)).filter(Boolean).sort().join(',');
+  return `ally|${catalogVersion}|${modeId}|${stageId}|${bossId}|${bansSig}|${Math.floor(startedAt / 1_800_000)}`;
+}
+
 export async function buildAnonymousMetaPayloadFromRecord(
   entry: ReportRecord,
   options?: { soloSalt?: string },
@@ -596,18 +608,12 @@ export async function buildAnonymousMetaPayloadFromRecord(
 
   const stageId = cleanText(report.stageId, 48);
   const boss = cleanText(report.boss, 64);
-  const bansSig = [
-    ...[...(report.bannedCovenants ?? [])].map(s => cleanText(s, 24)).filter(Boolean).sort(),
-    ...[...(report.bannedCharIds ?? [])].map(s => cleanText(s, 32)).filter(Boolean).sort(),
-  ].join(',');
-
   // Zero-PII deterministic dedupe hash:
   // - Ally matches share identical matchDedupeHash across all 4 teammates (no player names/UIDs)
   // - Solo matches include a random per-device salt so distinct solo players never collide
   let matchSeed: string;
   if (playType === 'ally') {
-    const window30m = Math.floor(endedAt / 1_800_000);
-    matchSeed = `ally|${catalogVersion}|${modeId}|${stageId}|${boss}|${bansSig}|${window30m}`;
+    matchSeed = allyMatchSeed(catalogVersion, modeId, stageId, boss, report.bannedCovenants ?? [], endedAt);
   } else {
     const salt = options?.soloSalt ?? getOrCreateSoloDeviceSalt();
     const recId = cleanText(recordStorageId(entry), 64);
@@ -683,7 +689,7 @@ export function isMobileCaptureTerminalForMeta(cap: MobileCaptureCompat | null |
   if (!cap) return false;
   const round = Math.max(0, Math.min(20, Math.trunc(cap.round || 0)));
   if (round < META_BACKFILL_MIN_ROUND) return false;
-  if (cap.selfHp <= 0) return true;
+  if (cap.selfHp === 0) return true;
 
   const modeId = resolveMobileCaptureModeId(cap);
   const bossDefeated = Boolean(cap.boss && cap.boss.maxHp > 0 && cap.boss.hp <= 0);
@@ -734,13 +740,13 @@ export async function buildAnonymousMetaPayloadFromMobileCapture(
     : (clearedR15 || maxRound >= 15 || defeated.has(14));
 
   const stageId = cleanText(anyCap.stage_id || anyCap.stageId, 48);
-  const boss = cleanText(cap.boss?.name || cap.boss?.enemyId, 64);
-  const bansSig = [...(cap.bannedCovenants ?? [])].map(s => cleanText(s, 24)).filter(Boolean).sort().join(',');
+  // 与 PC 的 battle_config.boss_id 对齐，当前波次可能已切到隐藏首领。
+  const boss = cleanText(cap.boss_id ?? (cap.boss?.name || cap.boss?.enemyId), 64);
 
   // Align ally 30m bucket anchor with PC entry.seenAt (match start timestamp)
   const allyAnchorTs = Number.isFinite(startedAt) && startedAt > 0 ? Math.trunc(startedAt) : endedAt;
   const matchSeed = playType === 'ally'
-    ? `ally|${catalogVersion}|${modeId}|${stageId}|${boss}|${bansSig}|${Math.floor(allyAnchorTs / 1_800_000)}`
+    ? allyMatchSeed(catalogVersion, modeId, stageId, boss, cap.bannedCovenants ?? [], allyAnchorTs)
     : `solo|${options?.soloSalt ?? getOrCreateSoloDeviceSalt()}|m${cap.matchSerial}|${Math.trunc(startedAt)}|${catalogVersion}|${modeId}`;
 
   const matchDedupeHash = await sha256Hex32(matchSeed);

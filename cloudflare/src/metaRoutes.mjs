@@ -246,7 +246,8 @@ function normalizeSubmitPayload(input) {
   const meta = DIFFICULTY_META[playType][bucket];
   const r15 = meta.hasR15 && clearedR15 ? 1 : 0;
   const r14 = meta.hasR14 && (clearedR14 || r15 === 1) ? 1 : 0;
-  const clear = meta.hasR14 ? r14 : clearedR14 || maxRound >= meta.maxRounds ? 1 : 0;
+  // 极速模式用 clearedR14 表示击破第 9 轮首领，单纯到达末轮不算通关。
+  const clear = meta.hasR14 ? r14 : (clearedR14 ? 1 : 0);
 
   return {
     season,

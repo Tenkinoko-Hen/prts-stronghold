@@ -674,28 +674,32 @@ async function installNpcap({
   if (hasNpcapFn()) {
     return { installed: true, version: '', exitCode: 0 };
   }
-  let target = local ? validateLocalNpcapInstaller(installerPath) : undefined;
-  const preserveInstallerPath = local ? installerPath : undefined;
-  onProgress?.('installing', '正在检查并自动清理残留 Npcap 驱动与安装环境…');
-  const prep = await prepareEnvFn({ platform, hasNpcapFn, onProgress, preserveInstallerPath });
-  if (prep?.needsReboot) {
-    return {
-      installed: false,
-      version: '',
-      exitCode: 1072,
-      needsReboot: true,
-      canFallbackCompat180: false,
-      failureMessage: formatNpcapFailureMessage({ prep, logDiag: {}, conflicts: [], exitCode: 1072 }),
-    };
-  }
-
   let tempDir;
   try {
-    if (!local) {
+    let target;
+    if (local) {
+      target = validateLocalNpcapInstaller(installerPath);
+    } else {
       tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'npcap-'));
       target = await downloadNpcapInstaller({ tempDir, fetchFn, onProgress, platform, osRelease, preferCompat180 });
       installerPath = path.join(tempDir, target.filename);
+      checkInstallerFile(installerPath, `下载内容不完整或被拦截。${DOWNLOAD_HINT}`);
     }
+
+    const preserveInstallerPath = local ? installerPath : undefined;
+    onProgress?.('installing', '正在检查并自动清理残留 Npcap 驱动与安装环境…');
+    const prep = await prepareEnvFn({ platform, hasNpcapFn, onProgress, preserveInstallerPath });
+    if (prep?.needsReboot) {
+      return {
+        installed: false,
+        version: '',
+        exitCode: 1072,
+        needsReboot: true,
+        canFallbackCompat180: false,
+        failureMessage: formatNpcapFailureMessage({ prep, logDiag: {}, conflicts: [], exitCode: 1072 }),
+      };
+    }
+
     onProgress?.('installing', `已打开${local ? '本地 ' : '官方 '}${target.filename} 安装向导，请按提示完成安装（驱动固定装系统盘约 3MB，建议勾选 WinPcap 兼容模式）…`);
     const startedAt = Date.now();
     const exitCode = await new Promise((resolve, reject) => {

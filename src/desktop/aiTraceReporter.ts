@@ -18,6 +18,7 @@ import {
 } from './battleReportData';
 import type { ReportRecord } from './battleReports';
 import {
+  createTelemetryPreference,
   getOrCreateSoloDeviceSalt,
   isMetaTelemetryEnabled,
   isValidMetaModeForPlayType,
@@ -112,26 +113,13 @@ export interface AiTraceFlushSummary {
   skippedReason?: 'disabled' | 'empty' | 'not_due' | 'in_flight';
 }
 
+const tracePreference = createTelemetryPreference(AI_TRACE_ENABLED_STORAGE_KEY);
+
 export function isAiTraceEnabled(): boolean {
-  if (!isMetaTelemetryEnabled()) return false;
-  try {
-    if (typeof localStorage === 'undefined') return true;
-    const raw = localStorage.getItem(AI_TRACE_ENABLED_STORAGE_KEY);
-    if (raw === '0' || raw === 'false') return false;
-  } catch {
-    // ignore storage errors
-  }
-  return true;
+  return isMetaTelemetryEnabled() && tracePreference.isEnabled();
 }
 
-export function setAiTraceEnabled(enabled: boolean): void {
-  try {
-    if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(AI_TRACE_ENABLED_STORAGE_KEY, enabled ? '1' : '0');
-  } catch {
-    // ignore storage errors
-  }
-}
+export const setAiTraceEnabled = tracePreference.setEnabled;
 
 export function utf8ByteLength(text: string): number {
   if (!text) return 0;
@@ -954,6 +942,7 @@ export async function flushAiTraceQueue(options?: {
     // Drain at most 2 batches per flush pass so we never loop or stall
     for (let pass = 0; pass < 2; pass++) {
       if (options?.signal?.aborted) break;
+      if (pass > 0 && !options?.ignoreEnabledFlag && !isAiTraceEnabled()) break;
       const selected = selectAiTraceBatch(queue);
       if (!selected) break;
 

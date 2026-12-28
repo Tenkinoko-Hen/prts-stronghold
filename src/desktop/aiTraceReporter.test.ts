@@ -12,6 +12,7 @@ import { validateTraceRecordV1 } from '../../cloudflare/src/aiTraceRoutes.mjs';
 import {
   AI_TRACE_BATCH_MAX_BYTES,
   AI_TRACE_BATCH_MAX_ITEMS,
+  AI_TRACE_ENABLED_STORAGE_KEY,
   AI_TRACE_FLUSH_BYTES_THRESHOLD,
   AI_TRACE_MAX_FRAMES,
   AI_TRACE_QUEUE_MAX_BYTES,
@@ -246,6 +247,53 @@ test('eligibility filters enforce master switch, autopilot, excluded modes, min 
     assert.equal(built.prepTraceTruncated, true);
   } finally {
     Object.defineProperty(globalThis, 'localStorage', { value: origLS, configurable: true });
+  }
+});
+
+test('trace privacy gates fail closed and a failed master opt-out stops the next offline batch', async () => {
+  const orig = globalThis.localStorage;
+  const storage = makeMemoryLocalStorage();
+  const { getItem, setItem } = storage;
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+  try {
+    storage.getItem = key => {
+      if (key === AI_TRACE_ENABLED_STORAGE_KEY) throw new Error('SecurityError');
+      return getItem(key);
+    };
+    assert.equal(isAiTraceEnabled(), false);
+    storage.getItem = getItem;
+    storage.setItem = () => { throw new Error('QuotaExceededError'); };
+    setAiTraceEnabled(false);
+    assert.equal(isAiTraceEnabled(), false);
+    storage.setItem = setItem;
+    setAiTraceEnabled(true);
+    assert.equal(isAiTraceEnabled(), true);
+
+    // 两个序列分批发送，第一批请求期间关掉总开关，第二批必须留在本机。
+    const record = await buildAiTraceFromDesktopRecord(makeDesktopRecord());
+    assert.ok(record);
+    enqueueAiTraceRecord(record);
+    for (let i = 0; i < AI_TRACE_BATCH_MAX_ITEMS; i++) {
+      enqueueAiTraceRecord({ ...record, catalogVersion: 'seq0', traceId: i.toString(16).padStart(32, '0') });
+    }
+    const result = await flushAiTraceQueue({
+      reason: 'manual',
+      submitFn: async ({ count }) => {
+        storage.setItem = () => { throw new Error('QuotaExceededError'); };
+        setMetaTelemetryEnabled(false);
+        storage.setItem = setItem;
+        return { ok: true, accepted: count };
+      },
+    });
+    assert.equal(isAiTraceEnabled(), false);
+    assert.equal(result.sentBatches, 1);
+    assert.equal(result.remainingQueue, AI_TRACE_BATCH_MAX_ITEMS);
+    assert.equal((await flushAiTraceQueue({ reason: 'startup' })).skippedReason, 'disabled');
+  } finally {
+    storage.setItem = setItem;
+    setMetaTelemetryEnabled(true);
+    setAiTraceEnabled(true);
+    Object.defineProperty(globalThis, 'localStorage', { value: orig, configurable: true });
   }
 });
 

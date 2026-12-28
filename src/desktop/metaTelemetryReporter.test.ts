@@ -51,6 +51,7 @@ function makeSampleRecord(overrides: {
   self?: number;
   seenAt?: number;
   round?: number;
+  bannedCharIds?: string[];
   defeatedBossRounds?: number[];
   eliminated?: Record<number, number>;
   names?: Record<number, string>;
@@ -97,9 +98,9 @@ function makeSampleRecord(overrides: {
       mode_id: modeId,
       stage_id: 'act3autochess_m03',
       catalog_version: overrides.catalogVersion ?? 'V3_1_1',
-      boss_id: '乌萨斯的怒火',
+      boss_id: 'boss_6',
       banned_bonds: ['victoriaShip', 'kjeragShip'],
-      banned_char_ids: ['char_002_amiya', 'char_1035_wisdel'],
+      banned_char_ids: overrides.bannedCharIds ?? ['char_002_amiya', 'char_1035_wisdel'],
     },
     boss_rounds: modeId === 'mode_single_funny' ? [9] : modeId === 'mode_multi_funny' ? [14] : [14, 15],
     defeated_boss_rounds: defeated,
@@ -173,6 +174,39 @@ test('meta telemetry is enabled by default without checkbox opt-in and respects 
     setMetaTelemetryEnabled(true);
     assert.equal(isMetaTelemetryEnabled(), true);
   } finally {
+    Object.defineProperty(globalThis, 'localStorage', { value: orig, configurable: true });
+  }
+});
+
+test('telemetry fails closed on storage errors and a failed opt-out blocks actual submission', async () => {
+  const orig = globalThis.localStorage;
+  const storage = makeMemoryLocalStorage();
+  const { getItem, setItem } = storage;
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true });
+  try {
+    setMetaTelemetryEnabled(true);
+    storage.getItem = () => { throw new Error('SecurityError'); };
+    assert.equal(isMetaTelemetryEnabled(), false);
+    storage.getItem = getItem;
+    assert.equal(isMetaTelemetryEnabled(), true);
+
+    storage.setItem = () => { throw new Error('QuotaExceededError'); };
+    setMetaTelemetryEnabled(false);
+    assert.equal(isMetaTelemetryEnabled(), false);
+    const payload = await buildAnonymousMetaPayloadFromRecord(makeSampleRecord());
+    assert.ok(payload);
+    let calls = 0;
+    const outcome = await sendAnonymousMetaPayloadDetailed('disabled', payload, async () => {
+      calls++;
+      return { ok: true, accepted: true };
+    });
+    assert.equal(outcome, 'skipped');
+    assert.equal(calls, 0);
+    setMetaTelemetryEnabled(true);
+    assert.equal(isMetaTelemetryEnabled(), false);
+  } finally {
+    storage.setItem = setItem;
+    setMetaTelemetryEnabled(true);
     Object.defineProperty(globalThis, 'localStorage', { value: orig, configurable: true });
   }
 });
@@ -368,8 +402,8 @@ test('周报 429 尊重 Retry-After，网络失败按局最多三次，配额 20
   assert.equal(hasMetaMatchSubmitted('match-a'), false);
 });
 
-test('mobile capture payload builder handles valid mode and gracefully skips missing mode', async () => {
-  const baseCap = {
+function makeMobileCapture() {
+  return {
     running: true,
     status: 'running' as const,
     message: '',
@@ -403,6 +437,46 @@ test('mobile capture payload builder handles valid mode and gracefully skips mis
     leak: { round: 15, totalLeaks: 0, assistKills: 0, uncoveredLeaks: 0, cumLeaks: 0, cumAssisted: 0, cumEscaped: 0, summary: '', enemies: [] },
     updatedAt: SEQ1_TS,
   };
+}
+
+test('PC and Android deduplicate the same ally match and seat with or without banned operators', async () => {
+  const cap = {
+    ...makeMobileCapture(),
+    mode_id: 'mode_multi_abyss',
+    stage_id: 'act3autochess_m03',
+    boss_id: 'boss_6',
+    hidden_boss_id: 'boss_9',
+    banned_bonds: ['kjeragShip', 'victoriaShip'],
+    bannedCovenants: ['谢拉格', '维多利亚'],
+    updatedAt: SEQ1_TS + 2_400_000,
+  };
+  for (const bannedCharIds of [['char_002_amiya', 'char_1035_wisdel'], []]) {
+    const record = makeSampleRecord({ bannedCharIds });
+    assert.deepEqual(record.report.bannedCharIds, bannedCharIds);
+    const pc = await buildAnonymousMetaPayloadFromRecord(record);
+    const android = await buildAnonymousMetaPayloadFromMobileCapture({
+      ...cap, bannedOperators: bannedCharIds.length ? ['阿米娅', '维什戴尔'] : [],
+    }, record.seenAt);
+    assert.ok(pc && android);
+    assert.equal(android.matchDedupeHash, pc.matchDedupeHash);
+    assert.equal(android.seatDedupeHash, pc.seatDedupeHash);
+  }
+  const other = await buildAnonymousMetaPayloadFromMobileCapture({ ...cap, boss_id: 'boss_7' }, SEQ1_TS);
+  const same = await buildAnonymousMetaPayloadFromMobileCapture(cap, SEQ1_TS);
+  assert.ok(other && same);
+  assert.notEqual(other.matchDedupeHash, same.matchDedupeHash);
+});
+
+test('Android R4 preparation distinguishes unknown HP from elimination without suppressing boss clears', () => {
+  const cap = { ...makeMobileCapture(), mode_id: 'mode_multi_abyss', selfHp: -1 };
+  const prep = { ...cap, round: 4, phase: 'prep', boss: undefined };
+  assert.equal(isMobileCaptureTerminalForMeta(prep), false);
+  assert.equal(isMobileCaptureTerminalForMeta({ ...prep, selfHp: 0 }), true);
+  assert.equal(isMobileCaptureTerminalForMeta(cap), true);
+});
+
+test('mobile capture payload builder handles valid mode and gracefully skips missing mode', async () => {
+  const baseCap = makeMobileCapture();
 
   // Without mode -> gracefully skipped (null)
   assert.equal(await buildAnonymousMetaPayloadFromMobileCapture(baseCap, SEQ1_TS), null);

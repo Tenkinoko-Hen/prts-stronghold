@@ -1771,19 +1771,24 @@ test('formatNpcapFailureMessage and runNpcapInstaller diagnose 1072 reboot, conf
   const m4 = formatNpcapFailureMessage({ prep: {}, logDiag: {}, conflicts: [], exitCode: 2 });
   assert.ok(m4.includes('安装向导已关闭') && m4.includes('未安装 Npcap 前仍可通过内置通道正常记录本路战报'));
 
-  // runNpcapInstaller short-circuits before downloading if prep.needsReboot is true
-  let fetched = false;
+  // A locked driver stops the wizard after download and still releases the temporary package.
+  let rebootPath;
   const progressEvents = [];
   const rebootResult = await runNpcapInstaller({
     hasNpcapFn: () => false,
     onProgress: (status, message) => progressEvents.push({ status, message }),
     prepareEnvFn: async () => ({ cleanedServices: ['npcap'], cleanedDrivers: [], repairedSymlink: false, needsReboot: true }),
-    fetchFn: async () => { fetched = true; return ''; },
+    fetchFn: async (_url, { destPath }) => {
+      rebootPath = destPath;
+      return writeInstallerFixture(destPath);
+    },
+    spawnFn: () => assert.fail('1072 must not start the wizard'),
   });
-  assert.equal(fetched, false);
+  assert.equal(fs.existsSync(path.dirname(rebootPath)), false);
   assert.equal(rebootResult.installed, false);
   assert.equal(rebootResult.exitCode, 1072);
   assert.equal(rebootResult.needsReboot, true);
+  assert.equal(rebootResult.canFallbackCompat180, false);
   assert.ok(rebootResult.failureMessage.includes('1072'));
   assert.ok(progressEvents.some((e) => e.status === 'installing' && e.message.includes('残留')));
 
@@ -1792,10 +1797,7 @@ test('formatNpcapFailureMessage and runNpcapInstaller diagnose 1072 reboot, conf
     hasNpcapFn: () => false,
     prepareEnvFn: async () => ({ cleanedServices: [], cleanedDrivers: [], repairedSymlink: false, needsReboot: false }),
     fetchFn: async (url, opts) => {
-      if (opts?.destPath) {
-        fs.writeFileSync(opts.destPath, 'stub', 'utf8');
-        return { bytes: 4 };
-      }
+      if (opts?.destPath) return writeInstallerFixture(opts.destPath);
       assert.ok(url.includes('npcap.com/dist'));
       return '<a href="npcap-1.80.exe">npcap-1.80.exe</a>';
     },
@@ -1858,6 +1860,38 @@ function installerFixture() {
   bytes.write('MZ');
   return bytes;
 }
+
+function writeInstallerFixture(destPath) {
+  const bytes = installerFixture();
+  fs.writeFileSync(destPath, bytes);
+  return { bytes: bytes.length };
+}
+
+test('Npcap download or file validation failure leaves the environment untouched and removes temporary files', async () => {
+  for (const failure of ['offline', 'missing', 'empty', 'oversize', 'invalid-header']) {
+    const calls = [];
+    let tempDir;
+    await assert.rejects(runNpcapInstaller({
+      platform: 'win32', hasNpcapFn: () => false,
+      fetchFn: async (_url, { destPath, maxBytes }) => {
+        calls.push('download');
+        tempDir = path.dirname(destPath);
+        if (failure === 'offline') throw new Error('offline');
+        if (failure === 'empty') fs.writeFileSync(destPath, '');
+        if (failure === 'oversize') {
+          writeInstallerFixture(destPath);
+          fs.truncateSync(destPath, maxBytes + 1);
+        }
+        if (failure === 'invalid-header') fs.writeFileSync(destPath, Buffer.alloc(64 * 1024));
+        return { bytes: 64 * 1024 };
+      },
+      prepareEnvFn: async () => { calls.push('prepareEnv'); },
+      spawnFn: () => { calls.push('spawn'); assert.fail('invalid installer'); },
+    }), /offline|ENOENT|不完整或被拦截/);
+    assert.deepEqual(calls, ['download'], failure);
+    assert.equal(fs.existsSync(tempDir), false, failure);
+  }
+});
 
 test('Npcap downloads use Electron fetch, constrain every redirect and remove invalid downloads', async (t) => {
   const destPath = path.join(npcapTestDirectory(t), 'download.exe');
@@ -2002,15 +2036,27 @@ test('local Npcap validates names, size and MZ, preserves selected files, and di
 test('Win11 directly downloads 1.80 by default and recovers from an unavailable latest directory', async () => {
   for (const options of [{}, { preferCompat180: false }]) {
     const urls = [];
+    const calls = [];
+    let installerPath;
     let installed = false;
     const result = await runNpcapInstaller({
       ...options, platform: 'win32', osRelease: '10.0.22631',
-      hasNpcapFn: () => installed, prepareEnvFn: async () => ({}),
+      hasNpcapFn: () => installed,
+      prepareEnvFn: async () => {
+        calls.push('prepareEnv');
+        assert.deepEqual(fs.readFileSync(installerPath), installerFixture());
+        return {};
+      },
       fetchFn: async (url, { destPath }) => {
         urls.push(url);
         if (!destPath) throw new Error('HTTP 503');
+        calls.push('download');
+        installerPath = destPath;
+        return writeInstallerFixture(destPath);
       },
-      spawnFn: () => {
+      spawnFn: exe => {
+        calls.push('spawn');
+        assert.equal(exe, installerPath);
         const child = new EventEmitter();
         installed = true;
         process.nextTick(() => child.emit('close', 0));
@@ -2018,6 +2064,8 @@ test('Win11 directly downloads 1.80 by default and recovers from an unavailable 
       },
     });
     assert.deepEqual(result, { installed: true, version: '1.80', exitCode: 0 });
+    assert.deepEqual(calls, ['download', 'prepareEnv', 'spawn']);
+    assert.equal(fs.existsSync(path.dirname(installerPath)), false);
     assert.deepEqual(urls, options.preferCompat180 === false ? ['https://npcap.com/dist/', NPCAP_180_URL] : [NPCAP_180_URL]);
   }
 });
@@ -2217,10 +2265,7 @@ test('Npcap defaults to 1.80 on Win10 and Win11 and supports opt-in latest on Wi
     onProgress: (status, message) => progress.push({ status, message }),
     fetchFn: async (url, opts) => {
       win10Urls.push(url);
-      if (opts?.destPath) {
-        fs.writeFileSync(opts.destPath, 'stub', 'utf8');
-        return { bytes: 4 };
-      }
+      if (opts?.destPath) return writeInstallerFixture(opts.destPath);
       return fullHtml;
     },
     spawnFn: () => {
@@ -2267,8 +2312,7 @@ test('Npcap defaults to 1.80 on Win10 and Win11 and supports opt-in latest on Wi
         if (url.includes('npcap-1.100.exe')) {
           throw new Error('HTTP 503');
         }
-        fs.writeFileSync(opts.destPath, 'stub', 'utf8');
-        return { bytes: 4 };
+        return writeInstallerFixture(opts.destPath);
       }
       return fullHtml;
     },
@@ -2293,10 +2337,7 @@ test('Npcap defaults to 1.80 on Win10 and Win11 and supports opt-in latest on Wi
     hasNpcapFn: () => false,
     prepareEnvFn: async () => ({ cleanedServices: [], cleanedDrivers: [], repairedSymlink: false, repairedMaxFilters: false, needsReboot: false }),
     fetchFn: async (_url, opts) => {
-      if (opts?.destPath) {
-        fs.writeFileSync(opts.destPath, 'stub', 'utf8');
-        return { bytes: 4 };
-      }
+      if (opts?.destPath) return writeInstallerFixture(opts.destPath);
       return fullHtml;
     },
     spawnFn: () => {

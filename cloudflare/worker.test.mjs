@@ -4141,12 +4141,29 @@ test('meta isolates catalogs and official solo and ally round eligibility', asyn
     ['solo','mode_single_1','solo_1_4',1,null,14], ['solo','mode_single_funny','mode_single_funny',null,null,9],
     ['solo','mode_single_14','solo_5_14',1,1,15], ['solo','mode_single_20','solo_15_20',1,1,15],
   ]) {
-    const res = await submit({ playType, modeId, catalogVersion: 'seq0', maxRound, clearedR14: maxRound === 14 });
+    const res = await submit({ playType, modeId, catalogVersion: 'seq0', maxRound, clearedR14: maxRound !== 15, clearedR15: maxRound === 15 });
     assert.equal((await res.json()).bucket, bucket);
     const query = 'playType=' + playType + '&difficulty=' + modeId;
     const old = (await (await summary(query + '&season=seq0')).json()).overview;
     assert.deepEqual([old.totalMatches,old.clearRate,old.r14ClearRate,old.r15ClearRate], [1,1,r14,r15]);
     assert.equal((await (await summary(query)).json()).overview.totalSeats, 0);
+  }
+});
+
+test('meta counts a speed clear only on confirmed victory, not arrival at round 9', async t => {
+  for (const [maxRound, clearedR14, expected] of [[8, false, 0], [9, false, 0], [9, true, 1]]) {
+    const { db, submit, summary } = metaFixture();
+    t.after(() => db.close());
+    const response = await submit({ playType: 'solo', modeId: 'mode_single_funny', maxRound, clearedR14, clearedR15: false });
+    assert.equal(response.status, 200);
+    const { overview, archetypes, operators, strategies } = await (await summary('playType=solo&difficulty=mode_single_funny')).json();
+    assert.equal(overview.totalMatches, 1);
+    assert.equal(overview.avgMaxRound, maxRound);
+    for (const row of [overview, archetypes[0], operators[0], strategies[0]]) {
+      assert.equal(row.clearRate, expected);
+      assert.equal(row.r14ClearRate, null);
+      assert.equal(row.r15ClearRate, null);
+    }
   }
 });
 

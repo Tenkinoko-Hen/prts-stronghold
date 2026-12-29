@@ -5,7 +5,7 @@ import { ESCAPE_PRIORITY, useEscapeLayer } from '../shared/escapeStack';
 import { toggledLeftMode, useRememberLeftMode } from '../shared/leftMarkerMode';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { RoundLedgerPanel } from './RoundLedgerPanel';
-import { ledgerDetail } from './roundLedger';
+import { ledgerDetail, ledgerWaitText } from './roundLedger';
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Filter, Lock, PanelLeft, PanelRightOpen, RotateCcw, Settings2, Skull, Unlock, X, Zap } from 'lucide-react';
 import { flyingWaveAlert } from '../shared/flyingWaveAlert';
 import { describeWaveCoverage } from '../shared/waveCoverage';
@@ -103,8 +103,11 @@ import {
 import {
   emulatorShortLabel,
   hasActiveRounds,
+  hudRecoveryChannel,
   isBanOnlyDraft,
   isEmulatorClientSource,
+  isTerminal,
+  mergeHudRecovery,
   writeHudAutoPassthrough,
   type HudOverlayState,
   type HudScale,
@@ -1390,19 +1393,32 @@ export default function HudStripApp({
     if (!state.report || state.reportEnded || (!previewState && state.status !== 'listening')) return null;
     try {
       const report = readBattleReport(state.report, { assumeCurrentSeason: true });
-      if (['end', 'idle', 'lobby', 'result'].includes(report.livePhase ?? '')
-        || report.rounds.at(-1)?.phase === 'end'
+      if (isTerminal(report) || ['idle', 'lobby', 'result'].includes(report.livePhase ?? '')
         || report.rounds.some(row => row.number === report.current && row.phase === 'end')) return null;
       return report;
     } catch {
       return null;
     }
   }, [previewState, state.report, state.reportEnded, state.status]);
+  const [recovery, setRecovery] = useState<BattleReport | null>(null);
+  const continuity = incomingReport?.continuity;
+  useEffect(() => {
+    setRecovery(null);
+    if (previewState || !continuity) return;
+    const channel = new BroadcastChannel(hudRecoveryChannel(continuity));
+    channel.onmessage = ({ data }) => {
+      if (data?.continuity === continuity) setRecovery(data);
+    };
+    channel.postMessage('ready');
+    return () => channel.close();
+  }, [previewState, continuity, state.reportRun]);
+  const recovered = useMemo(() => incomingReport && mergeHudRecovery(recovery, incomingReport),
+    [incomingReport, recovery]);
   // 旧 HUD 不转发 reportRun，采集重启必经空报或 starting。overlaySession 会随队伍临时报变化。
   const lastCombat = useRef<{ run?: number; report: BattleReport } | null>(null);
   const previous = lastCombat.current;
   const parsed = !previewState && previous && previous.run === state.reportRun && incomingReport && isBanOnlyDraft(incomingReport)
-    ? previous.report : incomingReport;
+    ? previous.report : recovered;
   useLayoutEffect(() => {
     lastCombat.current = !previewState && parsed && hasActiveRounds(parsed)
       ? { run: state.reportRun, report: parsed } : null;
@@ -4348,7 +4364,7 @@ export default function HudStripApp({
                       ? '等待对局开始，进局后自动记录回合明细'
                       : !parsed.rounds.length
                         ? '等待第 1 回合休整开始'
-                        : undefined}
+                        : ledgerWaitText(parsed.roundLedger, effectiveRibbonRound)}
                   />
                 )}
               </div>

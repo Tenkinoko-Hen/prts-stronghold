@@ -7,6 +7,15 @@
     "expected": [289369,21.8]
   },
   "frames": {
+    "r4Open": {"id":302,"direction":"down","body":"AAMEAAAAAAAAAAAAAAAAAAAAAQEAFAQCBwcBAAAAAAEBAgDwAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="},
+    "r4Buy": {"id":317,"direction":"up","body":"AAAAVwEA"},
+    "r4Bought": {"id":354,"direction":"down","body":"AAAAVwAAAQEAFAQCBQcBAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAACAAAAAAAAAAAAAAAAAAAAAAAAAA=="},
+    "r4Baseline": {"id":306,"direction":"down","body":"AQAUBAIFBwEAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAIAAAAAAAAAAAAAAAAAAAAAAAAA"},
+    "r4Refresh": {"id":306,"direction":"down","body":"AQAUBAIEBwEAAAAAAQECAMQABQAAAAAAAAAAAAAAAAAAAAAAAwAAAAAAAAAAAAAAAAAAAAAAAAA="},
+    "r4Buy2": {"id":317,"direction":"up","body":"AAAAWAEA"},
+    "r4Bought2": {"id":354,"direction":"down","body":"AAAAWAAAAQEAFAQCAgcBAAAAAAAFAAAAAAAAAAAAAAAAAAAAAAAFAAAAAAAAAAAAAAAAAAAAAAAAAA=="},
+    "r4Refresh2": {"id":306,"direction":"down","body":"AQAUBAIBBwEAAAAAAQECAPAABgAAAAAAAAAAAAAAAAAAAAAABgAAAAAAAAAAAAAAAAAAAAAAAAA="},
+    "r4Late": {"id":300,"direction":"down","body":"AA1tb2RlX3NpbmdsZV83AAlzeW50aGV0aWMAAAAAAAAAKgEAAAABAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADBAAAAAAAAAAAAAAAAAAAAAEBABQEAgIHAQAAAAAABQAAAAAAAAAAAAAAAAAAAAAABQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
     "team": {"id":802,"direction":"down","body":"AAAAAAAAAAAAAAAADW1vZGVfc2luZ2xlXzcAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAApiYW5kX2FtaXlhAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAACmJhbmRfYW1peWEAAAAAAAA="},
     "pick": {"id":809,"direction":"up","body":"AAALYmFuZF9jYW5ub3Q="},
     "special": {"id":300,"direction":"down","body":"AA1tb2RlX3NpbmdsZV83AAdmaXh0dXJlAAAAAAAAAAEBAAAAAQAAAQAAAAtiYW5kX21seW5hcgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAQAAAAAAAAAAAAEBAAECABQCAAAAAAAAAAAAAAAAAQEAFAECCAcBAAEAAAACAAAAAAAAAAAAAgEAKAAAEAEBAAUAAAsBAAAAAAAAAAAAAQAAAAEAAAx2YWx1ZV90YXJnZXQAAgAAAAMAAAADAAAAEGFjZWZmZWN0X2JhbmRfMjAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="},
@@ -95,6 +104,10 @@
     "stack": {"id":341,"direction":"up","body":"AAAADwEAAQwABQAAAAEAAAAQAAAAAAAAAAEAAAAK"}
   },
   "sequences": {
+    "unassigned": "pick r4Baseline refresh peer r4Refresh r4Buy2 r4Bought2 r4Bought2 r4Late refresh r4Refresh2",
+    "unobserved": "pick refresh r4Refresh r4Buy2 r4Bought2 refresh r4Refresh2",
+    "otherStream": "pick r4Baseline refresh B:r4Refresh B:r4Buy2 B:r4Bought2 B:r4Late",
+    "lateSeat": "pick r4Baseline refresh r4Refresh r4Late",
     "twoFree": "special lock locked rollStart refresh rollStart peer rollFirst rollFirst refresh rollSecond refresh",
     "paid": ["rollGift", "rollJump", "rollSame", "rollNormal"],
     "interrupted": ["buy", "sell", "equip", "upgrade", "refresh", "rollDebit", "rollOther"],

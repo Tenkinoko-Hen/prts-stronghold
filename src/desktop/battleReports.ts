@@ -631,9 +631,41 @@ export function rememberReportNumbers(records: ReportRecords): void {
   try { if (max > highWater()) localStorage.setItem(REPORT_COUNTER, String(max)); } catch { /* disk labels remain authoritative */ }
 }
 
-function resumeCandidate(entry: ReportRecord, report: BattleReport, now: number): boolean {
-  return !!report.continuity && report.continuity === entry.report.continuity
-    && now >= entry.seenAt && now - entry.seenAt < 4 * 60 * 60 * 1000;
+export function isTerminal(report: BattleReport): boolean {
+  const seat = report.self ?? report.roundLedger?.seat;
+  const last = report.rounds.at(-1);
+  return report.livePhase === 'end' || report.livePhase === 'ended' || last?.phase === 'end' || last?.phase === 'ended'
+    || ('ended' in report && report.ended === true) || ('reportEnded' in report && report.reportEnded === true)
+    || (seat != null && report.playerConnStates?.[seat as ReportSeat] === 3);
+}
+
+function compatibleProgress(old: BattleReport, report: BattleReport) {
+  const from = old.current ?? old.rounds.at(-1)?.number ?? 0;
+  const to = report.current ?? report.rounds.at(-1)?.number ?? 0;
+  const seat = old.self ?? old.roundLedger?.seat;
+  const incomingSeat = report.self ?? report.roundLedger?.seat;
+  return from <= to && (!old.mode || !report.mode || old.mode === report.mode)
+    && (!old.stageId || !report.stageId || old.stageId === report.stageId)
+    && (!seat || !incomingSeat || seat === incomingSeat);
+}
+
+// 终局可以补齐上一份未完记录，但绝不能作为下一次续记的来源。
+function resolveContinuity(report: BattleReport, history: ReportRecord[], now: number) {
+  if (report.continuity) {
+    const candidates = history.filter(({ report: old, seenAt }) =>
+      old.continuity === report.continuity && !isTerminal(old)
+      && now >= seenAt && now - seenAt < 4 * 60 * 60 * 1000);
+    if (candidates.length === 1 && compatibleProgress(candidates[0].report, report)) {
+      return { state: 'resumed', previous: candidates[0] } as const;
+    }
+  }
+  if (isTerminal(report)) return { state: 'ended' } as const;
+  return { state: report.continuity ? 'independent' : 'pending' } as const;
+}
+
+export function awaitingReportIdentity(report: BattleReport) {
+  return report.match != null && !report.continuity && !isTerminal(report)
+    && (report.current ?? report.rounds.at(-1)?.number ?? 0) > 1;
 }
 
 function resumeRecord(previous: ReportRecord, incoming: ReportRecord): ReportRecord {
@@ -648,8 +680,8 @@ function resumeRecord(previous: ReportRecord, incoming: ReportRecord): ReportRec
 }
 
 export function resumePendingRecord(entry: ReportRecord, loaded: ReportRecord[]): ReportRecord {
-  const previous = loaded.find(item => resumeCandidate(item, entry.report, entry.seenAt));
-  return previous ? resumeRecord(previous, entry) : entry;
+  const claim = resolveContinuity(entry.report, loaded, entry.seenAt);
+  return claim.state === 'resumed' ? resumeRecord(claim.previous, entry) : entry;
 }
 
 export function prepareHistoryRecord(item: ReportRecord, saved?: WeakSet<ReportRecord>): ReportRecord {
@@ -693,8 +725,11 @@ export function mergePreparedHistory(current: ReportRecords, loaded: ReportRecor
   let live = current.live;
   if (live) {
     const active = live;
-    const index = merged.findIndex(item => resumeCandidate(item, active.report, active.seenAt));
-    if (index >= 0) live = resumeRecord(merged.splice(index, 1)[0], active);
+    const claim = resolveContinuity(active.report, merged, active.seenAt);
+    if (claim.state === 'resumed') {
+      merged.splice(merged.indexOf(claim.previous), 1);
+      live = resumeRecord(claim.previous, active);
+    }
     else if (labelNumber(active) && labelNumber(active) <= number) live = { ...active, label: `本地对局 ${number + 1}` };
   }
   return { live, history: merged.slice(0, MAX_REPORT_HISTORY) };
@@ -749,6 +784,14 @@ const hasAssistResult = (row: BattleRound) => (row.assistsStatus !== '' && row.a
   || row.assistPairs.length > 0 || row.unattributedAssists > 0 || Object.keys(row.assists).length > 0;
 
 type Preview = BattleReport['preview'];
+
+export const hudRecoveryChannel = (continuity: string) => `prts.report.resume.${continuity}`;
+
+export function mergeHudRecovery(previous: BattleReport | null, incoming: BattleReport) {
+  if (!previous?.continuity || previous.continuity !== incoming.continuity || isTerminal(previous)
+    || !compatibleProgress(previous, incoming)) return incoming;
+  return mergeSameMatch(previous, incoming);
+}
 
 function mergePreview(previous: Preview, incoming: Preview): Preview {
   if (!previous.length) return incoming;
@@ -1053,9 +1096,7 @@ export function isBanOnlyDraft(report: BattleReport): boolean {
 }
 
 export function hasActiveRounds(report: BattleReport): boolean {
-  if (report.self !== null && report.playerConnStates?.[report.self as ReportSeat] === 3) return false;
-  return Boolean(report.continuity && report.rounds.length && report.livePhase !== 'end'
-    && report.rounds.at(-1)?.phase !== 'end');
+  return Boolean(report.continuity && report.rounds.length && !isTerminal(report));
 }
 
 export function updateLiveReport(records: ReportRecords, report: BattleReport | null, run: number, now: number, continuing = true): ReportRecords {
@@ -1069,11 +1110,25 @@ export function updateLiveReport(records: ReportRecords, report: BattleReport | 
   if (draft && continuing && live?.key.startsWith(`${run}:`) && hasActiveRounds(live.report)) return records;
   const base = `${run}:${report.match ?? 'unknown'}`;
   const key = report.continuity ? `${base}:${report.continuity}` : base;
-  const compatible = (entry: ReportRecord) => !(draft && entry.report.rounds.length)
-    && (!entry.report.continuity || !report.continuity || entry.report.continuity === report.continuity);
-  const matches = (entry: ReportRecord) => ((entry.key === key || entry.key === base || entry.key.startsWith(`${base}:`)) && compatible(entry)) || resumeCandidate(entry, report, now);
-  const sameLive = live && matches(live) ? live : undefined;
-  const previous = sameLive ?? history.find(matches);
+  const local = (entry: ReportRecord) => {
+    const old = entry.report;
+    if (entry.key !== base && !entry.key.startsWith(`${base}:`)) return false;
+    if (draft && old.rounds.length) return false;
+    if (old.continuity && report.continuity && old.continuity !== report.continuity) return false;
+    if (report.current === 1 && (old.current ?? old.rounds.at(-1)?.number ?? 0) > 1) return false;
+    if (isTerminal(old)) {
+      // 旧采集器可在 R14 首领单轮结束时标 end。只有仍在同一实时流中才接收 R15 的更正。
+      const last = old.rounds.at(-1);
+      return entry === live && (isTerminal(report) || (continuing && !old.continuity && !report.continuity
+        && last?.bossEnded && (report.current ?? 0) > last.number));
+    }
+    return !report.continuity || !!old.continuity || compatibleProgress(old, report);
+  };
+  const sameLive = live && local(live) ? live : undefined;
+  const claim = sameLive?.report.continuity && sameLive.report.rounds.length ? undefined
+    : resolveContinuity(report, live && !sameLive ? [live, ...history] : history, now);
+  const original = claim?.state === 'resumed' ? claim.previous : undefined;
+  const previous = sameLive ?? original ?? history.find(item => local(item) && !item.report.continuity);
   const incoming: ReportRecord = { key, report, seenAt: now, label: '本地实况' };
   let next = incoming;
   if (previous && report.match !== null) {
@@ -1084,8 +1139,16 @@ export function updateLiveReport(records: ReportRecords, report: BattleReport | 
     next.label = `本地对局 ${n}`;
   }
   if (sameLive) {
+    if (original) {
+      next = resumeRecord(original, next);
+      return { live: { ...next, key: sameLive.key }, history: history.filter(item => item !== original) };
+    }
     next.key = sameLive.key;
     return { live: report.match === null ? { ...sameLive, report } : next, history };
+  }
+  if (previous === live && live) return { live: next, history };
+  if (live?.key === next.key || history.some(item => item.key === next.key && item !== previous)) {
+    next.key = `${key}:${now}`;
   }
   if (live) archivedHistoryReports.add(live.report);
   const rest = history.filter(entry => entry !== previous && entry.key !== live?.key);

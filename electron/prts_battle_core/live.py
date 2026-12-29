@@ -1,19 +1,153 @@
 # 青逝痕 Tenkinoko 制作
-"""Emits only local battle summaries; no external connections or files."""
+"""Local battle summaries and one short-lived, userData-scoped recovery point."""
 
 import ctypes as ct
 import hashlib
 import json
 import os
+from pathlib import Path
 import sys
 from threading import Event, Thread
-from time import monotonic
+from time import monotonic, time
 
 from .analyzer import Analyzer
 from .combat_meter import ArenaTelemetryCoordinator
 from .pc_inspector import PcBattleInspector
+from .stats import MatchStats
 from .wave_power import enemy_template
 from .windows_capture import DeferredStats, RetiredConnections, segments
+
+
+class BattleCheckpoint:
+    """磁盘记录只作候选；同一条仍存活的连接给出新回合证据后才接管。"""
+    TTL = 30 * 60
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.key = self.pending = self.up_seq = None
+        self.next_write = 0
+        self.dirty = False
+        try:
+            data = json.loads(self.path.read_bytes())
+            local, remote = data['flow']
+            self.key = (tuple(local), tuple(remote))
+            stage, seed, players, seat = data['match_key']
+            number = data['round']
+            if (data['v'] != 1 or not 0 <= time() - data['saved'] <= self.TTL
+                    or not isinstance(seed, int) or not seed or seat not in range(1, 5)
+                    or number not in range(1, 16) or data['phase'] in ('end', 'ended') or not players):
+                raise ValueError('inactive checkpoint')
+            model = MatchStats()
+            model.stage_id = stage
+            model.battle_config = data['config']
+            model.set_players(dict(players))
+            model.squads = {int(s): slots for s, slots in data['squads'].items()}
+            for r, action, enemy, row in data['plan']:
+                if (r not in range(1, 16) or not isinstance(action, int) or not isinstance(enemy, str)
+                        or not isinstance(row['count'], int) or not isinstance(row['seen_round'], int)
+                        or not isinstance(row['sources'], list)):
+                    raise ValueError('invalid forecast')
+                model.spawn_plan[r, action, enemy] = row
+            model.set_phase(number, data['phase'])
+            model.ledger.restore(data['ledger'], seat, None)
+            if (model.ledger.row and (model.ledger.row['stage'] == 'end' or model.ledger.row['r'] > number)
+                    or model.ledger.shop and (model.ledger.shop['seat'] != seat or model.ledger.shop['round'] != number)):
+                raise ValueError('inconsistent checkpoint')
+            model.ledger.snapshot(model.battle_config['mode_id'])
+            self.up_seq = data['up_seq']
+            self.pending = (data['saved'], (stage, seed, tuple(map(tuple, players)), seat), model)
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError):
+            self.clear()
+
+    def clear(self):
+        self.key = self.pending = self.up_seq = None
+        self.dirty = False
+        try:
+            self.path.unlink(missing_ok=True)
+        except OSError:
+            print('PRTS_CHECKPOINT_CLEAR_FAILED', file=sys.stderr, flush=True)
+
+    def observe_segment(self, key, conn, segment, direction):
+        if key != self.key:
+            return
+        if segment.fin or segment.rst or segment.syn:
+            self.clear()
+        elif self.up_seq is not None and direction == 'up' and segment.payload:
+            # 只继承已对齐、无半帧且字节序号连续的上行边界。315 本身仍不是锚点。
+            if segment.npcap and conn.streams['up'].next_seq is None and self.up_seq == segment.seq:
+                conn.decoder._streams['up'].aligned = True
+            self.up_seq = None
+
+    def resume(self, key, conn, mid, event):
+        if not self.pending:
+            return False
+        saved, match, model = self.pending
+        seat = match[3]
+        if (key != self.key or not conn.npcap or not 0 <= time() - saved <= self.TTL
+                or mid == 300 or event.get('phase') in ('end', 'loading')
+                or event.get('player_status', {}).get(seat, {}).get('connection') == 3):
+            self.clear()
+            return False
+        if mid not in (302, 306, 354, 311, 313):
+            return False
+        number = event['preparation'][2] if mid in (306, 354) else event['round']
+        if (not model.current_round <= number <= 15
+                or mid in (306, 354) and event['preparation'][0] not in range(1, 5)
+                or mid == 354 and event['preparation'][0] != seat):
+            self.clear()
+            return False
+        self.pending = None
+        model.ledger.unassigned = conn.model.ledger.unassigned
+        model.ledger.stream = conn.generation
+        model.spawn_plan.update(conn.model.spawn_plan)
+        conn.match_key, conn.player, conn.model = match, seat, model
+        conn.last_phase = (model.current_round, model.rounds[model.current_round].phase)
+        return True
+
+    def sync(self, current, *, force=False):
+        if self.pending:
+            if time() - self.pending[0] > self.TTL:
+                self.clear()
+            return
+        if not current:
+            return
+        key, conn = current
+        model = conn.model
+        if (not conn.in_progress() or not conn.match_key or not conn.match_key[1]
+                or conn.player not in range(1, 5) or model.ledger.closed or not model.current_round):
+            if self.key:
+                self.clear()
+            return
+        if not force and (not self.dirty or monotonic() < self.next_write):
+            return
+        self.next_write = monotonic() + 0.5
+        self.dirty = False
+        up = conn.decoder._streams['up']
+        stream = conn.streams['up']
+        aligned = up.aligned and not up.pending and not stream.pending
+        phase = conn.last_phase or conn.provisional_phase
+        data = dict(v=1, saved=time(), flow=key, match_key=(*conn.match_key[:3], conn.player),
+                    round=model.current_round, phase=phase[1] if phase and phase[0] == model.current_round else '',
+                    config=model.battle_config, squads=model.squads, ledger=model.ledger.checkpoint(),
+                    plan=[[*k, row] for k, row in model.spawn_plan.items()],
+                    up_seq=stream.next_seq % (1 << 32) if aligned else self.up_seq)
+        tmp = self.path.with_suffix(f'.{os.getpid()}.tmp')
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with tmp.open('w', encoding='utf-8') as f:
+                json.dump(data, f, ensure_ascii=False, separators=(',', ':'))
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.path)
+            self.key = key
+        except OSError:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            print('PRTS_CHECKPOINT_WRITE_FAILED', file=sys.stderr, flush=True)
 
 
 def print_event(value: dict) -> None:
@@ -98,14 +232,16 @@ def serve() -> None:
     deferred_stats = DeferredStats()
     try:
         results = segments(stopped, status, on_source=source, deferred_stats=deferred_stats)
-        collect_reports(results, stopped, status, inspector=inspector, deferred_stats=deferred_stats)
+        collect_reports(results, stopped, status, inspector=inspector, deferred_stats=deferred_stats,
+                        checkpoint_path=os.environ.get('PRTS_BATTLE_CHECKPOINT'))
     finally:
         inspector.close()
 
 
 def collect_reports(results, stopped: Event, status, *, inspector: PcBattleInspector | None = None,
-                    deferred_stats: DeferredStats | None = None) -> None:
-    analyzer = Analyzer()
+                    deferred_stats: DeferredStats | None = None, checkpoint_path=None) -> None:
+    checkpoint = BattleCheckpoint(checkpoint_path) if checkpoint_path else None
+    analyzer = Analyzer(checkpoint=checkpoint)
     queue = deferred_stats if deferred_stats is not None else DeferredStats()
     telemetry_coord = ArenaTelemetryCoordinator()
     last_report = None
@@ -219,6 +355,7 @@ def collect_reports(results, stopped: Event, status, *, inspector: PcBattleInspe
             len(report["spawn_plan"]),
         )
         if round_count or report["spawn_plan"] or report["battle_config"]:
+            report['round_ledger']['segment'] = model.ledger.segment
             capture = report["capture"]
             report["capture"] = {
                 key: capture[key]
@@ -320,6 +457,8 @@ def collect_reports(results, stopped: Event, status, *, inspector: PcBattleInspe
             if failures >= 20:
                 status("incompatible")
                 break
+            if checkpoint:
+                checkpoint.sync(analyzer.current)
             telemetry_changed = poll_inspector()
             send_report(idle=result is None, telemetry_changed=telemetry_changed)
             send_diagnostics()
@@ -328,6 +467,9 @@ def collect_reports(results, stopped: Event, status, *, inspector: PcBattleInspe
             status("unavailable")
     except data_errors:
         status("incompatible")
+    finally:
+        if checkpoint:
+            checkpoint.sync(analyzer.current, force=True)
     if not stopped.is_set():
         try:
             send_report(force=True)

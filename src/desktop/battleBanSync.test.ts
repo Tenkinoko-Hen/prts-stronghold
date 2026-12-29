@@ -318,6 +318,38 @@ test('禁选接收器在窗口、剪贴板、快捷键、回填和换局竞态�
       check(!loads && writes.at(-1)===11,'old shell archive waited for history');
       await act(async()=>root.render(<Reports defer={false}/>));
       check(loads===1,'reports page did not trigger old shell restore');
+      const resumed=packet(8,4,{mode_id:'mode_single_7'});
+      resumed.report.capture.continuity='c'.repeat(32);
+      resumed.report.round_ledger={v:2,seat:null,rounds:[],mid_join:true};
+      const saved=readBattleReport({...resumed.report,round_ledger:{v:2,seat:1,mid_join:false,
+        mode_id:'mode_single_7',strategist_band_id:'band_amiya',strategist_skill_id:'',
+        rounds:[[4,'prep',0,1,7,5,2,7,1,null,[[1,-2,5,240,'陨星',0]],[],{}]]}});
+      const loaded={key:'saved:test',storageId:'test',report:saved,label:'原档',seenAt:100};
+      let restore;
+      window.electronAPI.reportStore={load:()=>new Promise(resolve=>{restore=resolve;}),
+        save:async()=>({ok:true})};
+      hud.report=resumed.report;
+      function Reopen({visible}) {
+        const [records,set]=React.useState(()=>updateLiveReport({history:[]},readBattleReport(resumed.report),2,200));
+        useReportPersistence({records,setRecords:set});
+        return visible ? <HudStripApp ribbonV2 initialRibbonTab="ledger"/> : null;
+      }
+      const tick=ms=>act(async()=>{await new Promise(resolve=>setTimeout(resolve,ms));});
+      const expand=()=>act(async()=>document.querySelector('.d-hud-v2-expand-btn[aria-expanded="false"]')?.click());
+      await act(async()=>root.render(<Reopen visible/>));
+      await expand();
+      label('中途接入');
+      await tick(550);
+      await act(async()=>restore({config:{dir:'reports'},records:[loaded]}));
+      await tick(50);
+      label('购买干员 陨星');
+      await act(async()=>root.render(<Reopen visible={false}/>));
+      await act(async()=>root.render(<Reopen visible/>));
+      await expand();
+      await tick(50);
+      label('购买干员 陨星');
+      await show({report:nextGame.report});
+      check(!document.body.textContent.includes('购买干员 陨星'),'old ledger leaked into next game');
       await act(async()=>root.unmount());
       return 'ban-sync-ok';
     };

@@ -35,7 +35,9 @@ type PackedRound = [
 ];
 export interface RoundLedger {
   v: 2;
-  seat: number;
+  seat: number | null;
+  segment?: string;
+  joined?: { round: number; prefix: number; gap?: boolean };
   mode_id: string;
   strategist_band_id: string;
   strategist_skill_id: string;
@@ -78,10 +80,18 @@ function validRound(row: unknown): row is PackedRound {
 
 export function readRoundLedger(raw: unknown): RoundLedger | undefined {
   const ledger = raw as RoundLedger | null;
-  if (ledger?.v !== 2 || ![1, 2, 3, 4].includes(ledger.seat) || !Array.isArray(ledger.rounds)
-    || !ledger.rounds.length || typeof ledger.mode_id !== 'string' || typeof ledger.strategist_band_id !== 'string'
+  if (ledger?.v !== 2 || !Array.isArray(ledger.rounds)) return undefined;
+  if (!ledger.rounds.length) return ledger;
+  if (ledger.seat == null || ledger.seat === 0) return { ...ledger, seat: null, rounds: [] };
+  if (![1, 2, 3, 4].includes(ledger.seat)
+    || typeof ledger.mode_id !== 'string' || typeof ledger.strategist_band_id !== 'string'
     || typeof ledger.mid_join !== 'boolean' || !ledger.rounds.every(validRound)) return undefined;
   return ledger;
+}
+
+export function ledgerWaitText(ledger: RoundLedger | undefined, round: number) {
+  if (ledger && !ledger.rounds.length) return round > 1
+    ? '当前对局为中途接入，待确认本席操作后开始记录明细' : '等待本回合明细采集';
 }
 
 // 同一实例的逃逸证据优先于击破；备战期尚无实例的候选则以开战快照为准。
@@ -157,27 +167,55 @@ function mergeRound(old: PackedRound, next: PackedRound): PackedRound {
   return row;
 }
 
+// 新进程从半轮开始时，以首次实测交易的前值校验接点。后续快照用固定前缀，
+// 不按交易内容去重：两次同价购买、免费刷新等都可能有相同的元组。
+function joinSegment(previous: RoundLedger, incoming: RoundLedger, old: PackedRound, next: PackedRound): RoundLedger['joined'] {
+  if (next[4] != null || !incoming.mid_join) return;
+  if (previous.segment === incoming.segment && previous.joined?.round === next[0]) return previous.joined;
+  if (!incoming.segment || previous.segment === incoming.segment || old[5] == null || !old[10].length) return;
+  const first = next[10].find(tx => tx[0] < 10);
+  const balance = first?.[2] == null ? next[5] : first[2] - first[1];
+  if (old[6] != null && next[6] != null && next[6] < old[6]) return;
+  if (balance !== old[5]) {
+    // 两段身份独立且累计支出确实前进，保留两段实测值，缺口不生成交易。
+    if (!previous.segment || old[6] == null || next[6] == null || next[6] <= old[6]) return;
+    return { round: next[0], prefix: old[10].length, gap: true };
+  }
+  return { round: next[0], prefix: old[10].length };
+}
+
 export function mergeRoundLedger(previous?: RoundLedger, incoming?: RoundLedger): RoundLedger | undefined {
-  if (!previous) return incoming;
-  if (!incoming || previous.seat !== incoming.seat) return previous;
+  if (!previous?.rounds.length) return incoming ?? previous;
+  if (!incoming?.rounds.length || previous.seat !== incoming.seat) return previous;
   const oldLast = previous.rounds.at(-1)!;
   if (incoming.rounds.at(-1)![0] < oldLast[0]) return previous;
   const rows = new Map(incoming.rounds.map(row => [row[0], row]));
+  let joined = incoming.joined;
   let changed = false;
   for (const old of previous.rounds) {
-    const next = rows.get(old[0]);
+    let next = rows.get(old[0]);
     if (!next) {
       rows.set(old[0], old);
       changed = true;
       continue;
     }
     if (next === old) continue;
+    if (next === incoming.rounds[0] && !incoming.joined) {
+      joined = joinSegment(previous, incoming, old, next);
+      if (joined) {
+        const combined: PackedRound = [...next];
+        combined[10] = [...old[10].slice(0, joined.prefix), ...next[10]];
+        if (joined.gap) combined[12] = { ...next[12], unknown_bonus: true };
+        next = combined;
+      }
+    }
     rows.set(old[0], mergeRound(old, next));
     changed = true;
   }
   if (!changed && (incoming.mode_id || !previous.mode_id) && (incoming.strategist_band_id || !previous.strategist_band_id)
     && (incoming.strategist_skill_id || !previous.strategist_skill_id)) return incoming;
-  return { ...incoming, mode_id: incoming.mode_id || previous.mode_id,
+  return { ...incoming, ...(joined ? { joined } : {}), mid_join: previous.mid_join && incoming.mid_join,
+    mode_id: incoming.mode_id || previous.mode_id,
     strategist_band_id: incoming.strategist_band_id || previous.strategist_band_id,
     strategist_skill_id: incoming.strategist_skill_id || previous.strategist_skill_id,
     rounds: [...rows.values()].sort((a, b) => a[0] - b[0]) };
@@ -273,10 +311,11 @@ const phases: Record<string, string> = { prep: '休整', special_prep: '特殊�
   boss: '首领战', settle: '结算', end: '结束', pause: '暂停', battle_wait: '等待交战', boss_wait: '等待首领战' };
 export function ledgerDetail(ledger: RoundLedger | undefined, number: number) {
   const row = ledger?.rounds.find(([r]) => r === number);
-  if (!row || !ledger) return null;
+  if (!row || !ledger?.seat) return null;
   const [r, stage, fighting, alive, start, end, spent, upgradeCost, refreshCost, receipt, tx, bonds, econ] = row;
   return {
     r, stage, phase: phases[stage] ?? '未采集', fighting, alive, seat: ledger.seat,
+    gapAt: ledger.joined?.round === r && ledger.joined.gap ? ledger.joined.prefix : undefined,
     start, end, spent, upgradeCost, refreshCost, receipt, econ, net: difference(start, end),
     balanceLabel: isPrep(stage) ? '当前' : '开战', transactions: tx.map(decodeTransaction),
     bonds: bonds.map(([id, s, o, p, pb, pt]) => ({

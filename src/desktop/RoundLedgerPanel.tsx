@@ -1,9 +1,10 @@
 // 青逝痕 Tenkinoko 制作
+import { Fragment } from 'react';
 import { ChevronDown, ChevronsUp, Coins, Gift, Layers3, Lock, LockOpen, RefreshCw, UserRound } from 'lucide-react';
 import { getPrimaryOperatorAvatar } from '../data/prtsAvatars';
 import { EquipIcon } from './EquipIcon';
 import { resolveCovenantBondSlug } from './hudTelemetryViewModel';
-import { ledgerDetail, readRoundLedger, signedLedgerValue, type LedgerDetail, type RoundLedger } from './roundLedger';
+import { ledgerDetail, ledgerWaitText, readRoundLedger, signedLedgerValue, type LedgerDetail, type RoundLedger } from './roundLedger';
 
 function Change({ value }: { value: number | null }) {
   return <b data-sign={value == null ? undefined : Math.sign(value)}>{signedLedgerValue(value)}</b>;
@@ -34,10 +35,13 @@ export function RoundLedgerPanel({ detail, missingLedger, emptyText }: {
     <div className="rl-columns">
       <div>
         <div className="rl-row rl-label"><strong><Coins size={14} />资金流水</strong><span>变化</span><span>余额</span></div>
-        {transactions.map((tx, i) => <div className="rl-row" key={i}>
-          <span className="rl-item"><ActionIcon tx={tx} /><span>{tx.label}</span></span>
-          <Change value={tx.delta} /><b>{tx.balance ?? '—'}</b>
-        </div>)}
+        {transactions.map((tx, i) => <Fragment key={i}>
+          {i === detail.gapAt && <div className="rl-empty">部分流水未采集</div>}
+          <div className="rl-row">
+            <span className="rl-item"><ActionIcon tx={tx} /><span>{tx.label}</span></span>
+            <Change value={tx.delta} /><b>{tx.balance ?? '—'}</b>
+          </div>
+        </Fragment>)}
         {!transactions.length && <div className="rl-empty">{net == null ? '收支未采集' : '暂无流水记录'}</div>}
       </div>
       <div>
@@ -69,7 +73,7 @@ export function RoundLedgerFold({ ledger, round, mobile = false, emptyText }: {
 }) {
   return <details className="rl-fold" key={round} open={mobile} data-mobile={mobile}>
     <summary><Coins size={14} />资金与叠层<ChevronDown size={14} /></summary>
-    <RoundLedgerPanel detail={ledgerDetail(ledger, round)} missingLedger={!ledger} emptyText={emptyText} />
+    <RoundLedgerPanel detail={ledgerDetail(ledger, round)} missingLedger={!ledger} emptyText={emptyText ?? ledgerWaitText(ledger, round)} />
   </details>;
 }
 

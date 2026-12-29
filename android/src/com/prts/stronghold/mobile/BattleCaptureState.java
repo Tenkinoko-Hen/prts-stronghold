@@ -1315,11 +1315,13 @@ final class BattleCaptureState {
         StrongholdWireDecoder.Event shop, refreshBase;
         final JSONArray history = new JSONArray();
         final List<StrongholdWireDecoder.Event> pending = new ArrayList<>();
+        final List<StrongholdWireDecoder.Event> unassigned = new ArrayList<>();
         final Set<Integer> seen = new HashSet<>();
         final Set<Integer> confirmedPurchases = new HashSet<>();
         final Set<Object> retiredStreams = new HashSet<>();
 
         void disconnect() {
+            unassigned.clear();
             pending.clear();
             refreshBase = null;
             shop = null;
@@ -1731,6 +1733,10 @@ final class BattleCaptureState {
                     row.observe(obs.bonds, false, false, false);
         }
 
+        static boolean request(int mid) {
+            return mid == 315 || mid == 317 || mid == 319 || mid == 321 || mid == 323 || mid == 325 || mid == 331;
+        }
+
         void accept(StrongholdWireDecoder.Event ev) {
             int mid = ev.messageId;
             if (closed) return;
@@ -1741,8 +1747,21 @@ final class BattleCaptureState {
                 choices.remove("");
                 if (choices.size() == 1) candidate = choices.iterator().next();
             }
-            if (selfSeat < 1 || selfSeat > 4 || (seat != 0 && seat != selfSeat)) return;
+            if (selfSeat < 1 || selfSeat > 4) {
+                if (request(mid) || mid == 306 || mid == 320 || mid == 332 || mid == 376) {
+                    if (unassigned.size() == 64) unassigned.remove(0);
+                    unassigned.add(ev);
+                } else if (mid == 300 || mid == 302) unassigned.clear();
+                return;
+            }
+            if (seat != 0 && seat != selfSeat) return;
             if (stream != null && ev.stream != stream && (mid != 300 || retiredStreams.contains(ev.stream))) return;
+            if (!unassigned.isEmpty()) {
+                List<StrongholdWireDecoder.Event> waiting = new ArrayList<>(unassigned);
+                unassigned.clear();
+                for (StrongholdWireDecoder.Event observed : waiting)
+                    if (observed.stream == ev.stream) accept(observed);
+            }
             seat = selfSeat;
             if (mid == 300) {
                 if (stream != null && stream != ev.stream) {
@@ -1778,8 +1797,7 @@ final class BattleCaptureState {
             }
             if (mid == 376 || ((mid == 320 || mid == 332) && ev.seat == seat)) refreshBase = null;
             if (row.preparing()) {
-                if (shop != null && (mid == 315 || mid == 317 || mid == 319 || mid == 321 || mid == 323
-                        || mid == 325 || mid == 331)) {
+                if (shop != null && request(mid)) {
                     if (mid == 315) {
                         refreshBase = refreshBase == null && pending.isEmpty() ? shop : null;
                         return;
@@ -2014,8 +2032,7 @@ final class BattleCaptureState {
             if (liveStream && currentRound == 0) ledger.accept(ev);
             return;
         }
-        if (ev.messageId == 315 || ev.messageId == 317 || ev.messageId == 319 || ev.messageId == 321
-                || ev.messageId == 323 || ev.messageId == 325 || ev.messageId == 331) {
+        if (RoundLedger.request(ev.messageId)) {
             if (liveStream) ledger.accept(ev);
             return;
         }
@@ -2033,9 +2050,12 @@ final class BattleCaptureState {
         if ("phase".equals(ev.kind) || team) {
             StrongholdWireDecoder.Event teamSource = team ? ev : null;
             boolean newSeed = ev.messageId == 300 && ev.stageSeed != 0 && stageSeed != 0 && ev.stageSeed != stageSeed;
+            boolean incompatibleDraft = ev.messageId == 300 && stageSeed == 0 && currentRound > 1
+                && (ev.round < currentRound || (ev.selfUid > 0 && selfSeat > 0 && ev.selfUid != selfSeat)
+                    || (!modeId.isEmpty() && !ev.modeId.isEmpty() && !modeId.equals(ev.modeId)));
             boolean openingReset = ev.round == 1 && (currentRound > 1 || "end".equals(phase))
                 && ("prep".equals(ev.phase) || "special_prep".equals(ev.phase));
-            if (newSeed || openingReset) {
+            if (newSeed || openingReset || incompatibleDraft) {
                 if (pendingTeam != null && pendingTeamSeed == stageSeed && pendingTeamSerial == matchSerial
                         && acceptsTeamMode(pendingTeam.modeId, ev.modeId)
                         && ev.bannedBonds.isEmpty() && ev.bannedUnitBonds.isEmpty() && ev.bannedUnits.isEmpty()) {

@@ -1,5 +1,6 @@
 // 青逝痕 Tenkinoko 制作
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire, register } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -21,7 +22,7 @@ import { readDeckPool } from './combatTelemetry';
 import { computeEquipOdds, computeOperatorOdds } from './deckPoolMath';
 import { defaultBossRound, detectWorkerCatalogOrigin, groupForecastWaves, hasBossDamage, ownLeakKinds, ownLeakPower, ownRoundLeaks, readBattleReport, repairReportDiyOperators, reportProgress, resolvePreviewRound,
   roundMetrics, visibleSpawnRows, type BattleReport, type ReportRoundFilter } from './battleReportData';
-import { captureChannel, isArchivedBattleReport, mergeLoadedHistory, reportWithPlayerNames, setReportPlayerNames, setReportSelfSeat,
+import { captureChannel, isArchivedBattleReport, mergeHudRecovery, mergeLoadedHistory, recordStorageId, reportWithPlayerNames, setReportPlayerNames, setReportSelfSeat,
   updateLiveReport, type ReportRecord, type ReportRecords, type ReportStoreBridge } from './battleReports';
 import { BOND_ID_TO_COVENANT, mapBannedBondsToCovenants } from './covenantBonds';
 import { ALL_CORE_COVENANT_NAMES, ALL_SUB_COVENANT_NAMES } from '../data/strongholdData';
@@ -3551,11 +3552,94 @@ function historyStore(records: ReportRecord[], overrides: Partial<ReportStoreBri
     state.records = typeof next === 'function' ? next(state.records) : next;
     state.commits++;
   }, value => { state.dir = value.dir; }, ready => { state.initializing = !ready; },
-  error => { state.error = error; }, () => {}, () => {});
+  error => { state.error = error; }, () => {}, () => {}, () => state.records);
   return { persistence, state };
 }
 
 const nextTask = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+
+test('S-01: two Worker processes keep one disk record, R1–15 forecast and the exact R4 ledger', async t => {
+  const { createReportStore } = createRequire(import.meta.url)('../../electron/report-store.cjs');
+  const dir = mkdtempSync(join(tmpdir(), 'prts-reopen-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const options = { userDataDir: dir, defaultDir: join(dir, 'reports') };
+  const run = (stage: string) => {
+    const script = 'import json,sys; from tests.test_windows_battle_report import checkpoint_replay; '
+      + 'r=checkpoint_replay(sys.argv[1],sys.argv[2]); print(json.dumps([r[0],r[-1]]))';
+    const raw = execFileSync('python', ['-B', '-c', script, join(dir, 'active-battle.json'), stage], { encoding: 'utf8' });
+    return (JSON.parse(raw) as unknown[]).map(frame => readBattleReport(frame, { assumeCurrentSeason: true }));
+  };
+  const [, opening] = run('before');
+  const before = updateLiveReport({ history: [] }, opening, 1, 1000).live!;
+  assert.equal(createReportStore(options).saveRecord(before).ok, true);
+  const [first, last] = run('finish');
+  const disk = createReportStore({ ...options, asyncIo: true });
+  const { persistence, state } = historyStore([], { load: disk.loadRecordsAsync, save: disk.saveRecord });
+  state.records = updateLiveReport(state.records, first, 2, 2000);
+  assert.equal(await persistence.persist([state.records.live!]), true);
+  const restored = state.records.live!;
+  assert.equal(restored.storageId, recordStorageId(before));
+  assert.equal(restored.report.roundLedger?.rounds[3][5], 4);
+  assert.equal(restored.report.preview.length, 103);
+  assert.equal(restored.report.mode, 'mode_single_7');
+  assert.equal(restored.report.self, 1);
+  assert.deepEqual(restored.report.rounds.map(r => r.number), [1, 2, 3, 4]);
+  state.records = updateLiveReport(state.records, last, 2, 3000);
+  assert.equal(await persistence.flushForRestart(() => state.records), true);
+  const records: ReportRecord[] = createReportStore(options).loadRecords().records;
+  assert.equal(records.length, 1);
+  assert.equal(records[0].storageId, recordStorageId(before));
+  const { report: saved } = records[0];
+  assert.equal(saved.current, 15);
+  assert.equal(saved.livePhase, 'end');
+  assert.equal(saved.preview.length, 105);
+  assert.equal(saved.roundLedger?.mid_join, false);
+  assert.equal(saved.roundLedger?.rounds[0][4], 8);
+  const row = saved.roundLedger!.rounds[3];
+  assert.deepEqual([row[4], ...row[10].map(tx => tx[2])], [7, 5, 4, 2, 1]);
+});
+
+test('S-01: late identity claims one compatible unfinished record, never a terminal or ambiguous one', () => {
+  const token = 'f'.repeat(32);
+  const old = { ...report(7, 4, { 1: { phase: 'prep' }, 4: { phase: 'prep' } }),
+    mode: 'mode_single_7', continuity: token, roundLedger: readBattleReport({
+      capture: { match: 7, round: 4 }, players: {}, rounds: { 4: {} }, round_ledger: vectors[0].expect,
+    }).roundLedger, preview: readBattleReport({
+      capture: { match: 7, round: 4 }, players: {}, rounds: { 4: {} },
+      spawn_plan: [{ round: 15, action: 0, enemy_id: 'future', count: 2 }],
+    }).preview };
+  const stored = { key: 'saved:old', storageId: 'old', label: '已保存', seenAt: 100, report: old };
+  const early = report(1, 4, { 4: { phase: 'prep' } });
+  const fresh = { ...early, continuity: token, mode: 'mode_single_7' };
+  const temp = updateLiveReport({ history: [stored] }, early, 2, 200);
+  assert.equal(temp.history.length, 1);
+  const claimed = updateLiveReport(temp, fresh, 2, 300);
+  assert.equal(claimed.history.length, 0);
+  assert.equal(claimed.live?.storageId, 'old');
+  assert.deepEqual(claimed.live?.report.rounds.map(r => r.number), [1, 4]);
+  const hud = mergeHudRecovery(claimed.live!.report, fresh);
+  assert.deepEqual(hud.roundLedger, old.roundLedger);
+  assert.deepEqual(hud.preview, old.preview);
+  assert.equal(mergeHudRecovery(old, { ...fresh, continuity: 'b'.repeat(32) }).preview.length, 0);
+  for (const prior of [{ ...old, livePhase: 'end' }, { ...old, ended: true }, { ...old, livePhase: 'ended' },
+    { ...old, playerConnStates: { 1: 3 } }, { ...old, self: 2 }, { ...old, mode: 'mode_multi_hard' },
+    { ...old, current: 5 }, { ...old, continuity: 'b'.repeat(32) }]) {
+    const history = [{ ...stored, report: prior }];
+    for (const state of [updateLiveReport({ history }, fresh, 2, 300),
+      mergeLoadedHistory(updateLiveReport({ history: [] }, fresh, 2, 300), history)]) {
+      assert.notEqual(recordStorageId(state.live!), 'old');
+      assert.equal(state.live!.report.preview.length, 0);
+      assert.equal(state.history.length, 1);
+    }
+  }
+  const duplicate = { ...stored, key: 'saved:other', storageId: 'other' };
+  assert.equal(updateLiveReport({ history: [stored, duplicate] }, fresh, 2, 300).history.length, 2);
+  const reset = { ...fresh, current: 1 };
+  assert.equal(updateLiveReport({ history: [stored] }, reset, 2, 300).history.length, 1);
+  const restarted = updateLiveReport(claimed, reset, 2, 400);
+  assert.equal(restarted.history.length, 1);
+  assert.notEqual(recordStorageId(restarted.live!), 'old');
+});
 
 test('a ledger-only settlement change is written to disk and survives a cold read', async t => {
   const { createReportStore } = createRequire(import.meta.url)('../../electron/report-store.cjs');
@@ -3730,11 +3814,31 @@ test('deferred legacy load resumes R5 as R6 in a full 100-file store without evi
   }
   const disk = createReportStore({ ...options, asyncIo: true });
   await disk.warmCacheAsync();
-  const { state, persistence } = historyStore([], { load: disk.loadRecordsAsync, save: disk.saveRecord });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const written: string[] = [];
+  const { state, persistence } = historyStore([], {
+    load: async () => { await gate; return disk.loadRecordsAsync(); },
+    save: entry => { written.push(recordStorageId(entry)); return disk.saveRecord(entry); },
+  });
   persistence.start(true);
   persistence.start(true, true);
+  const pending = { ...frame(100, 6), continuity: undefined, roundLedger: {
+    v: 2 as const, mode_id: '', seat: null, strategist_band_id: '', strategist_skill_id: '',
+    mid_join: true, rounds: [], thrifty_dolls: { normal: 0, gold: 0 },
+  } };
+  state.records = updateLiveReport(state.records, pending, 1, 31000);
+  const firstSave = persistence.persist([state.records.live!]);
+  persistence.flushOnUnload(state.records);
+  await nextTask();
+  assert.deepEqual(written, []);
+  const restart = persistence.flushForRestart(() => state.records);
+  persistence.flushOnUnload(state.records);
+  // 迟到身份只更新界面，不再主动 persist，首写仍须使用原档。
   state.records = updateLiveReport(state.records, frame(100, 6), 1, 31000, true);
-  assert.equal(await persistence.persist([state.records.live!]), true);
+  release();
+  assert.deepEqual(await Promise.all([firstSave, restart]), [true, true]);
+  assert.deepEqual([...new Set(written)], ['report-1100-100']);
   assert.equal(state.initializing, false);
   assert.equal(state.records.live?.storageId, 'report-1100-100');
   const files = readdirSync(options.defaultDir).filter(file => file.startsWith('report-'));

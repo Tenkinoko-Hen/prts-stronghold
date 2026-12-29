@@ -3006,6 +3006,35 @@ test('terminal prep_trace snapshot and pending coalesced report are delivered be
   }
 });
 
+test('worker checkpoints use the active userData and normal exit gives EOF a bounded flush window', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const profile of ['full', 'lite']) {
+    const dir = path.join(os.tmpdir(), `prts-test-${process.pid}`, profile);
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: t.mock.fn(),
+    });
+    const service = installBattleReports({
+      app: { isPackaged: false, getAppPath: () => process.cwd(), getPath: name => {
+        assert.equal(name, 'userData'); return dir;
+      } },
+      mainWindow: Object.assign(new EventEmitter(), { isDestroyed: () => false,
+        webContents: Object.assign(new EventEmitter(), { send() {} }) }),
+      ipcMain: { handle() {}, removeHandler() {} }, product: loadProduct(profile === 'full' ? 'stronghold' : 'telemetry'),
+      hasNpcapFn: () => true, spawnFn: (_command, _args, options) => {
+        assert.equal(options.env.PRTS_BATTLE_CHECKPOINT, path.join(dir, 'active-battle.json'));
+        return child;
+      },
+    });
+    service.start();
+    service.dispose();
+    assert.equal(child.stdin.destroyed, true);
+    assert.equal(child.kill.mock.callCount(), 0);
+    if (profile === 'full') child.emit('exit', 0);
+    t.mock.timers.tick(1500);
+    assert.equal(child.kill.mock.callCount(), profile === 'full' ? 0 : 1);
+  }
+});
+
 test('focus loss, brief disconnect, bounded resume and confirmed end', t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
   const child = Object.assign(new EventEmitter(), {

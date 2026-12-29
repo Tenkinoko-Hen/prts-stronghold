@@ -98,6 +98,7 @@ class Segment:
     fin: bool
     rst: bool
     ack_sequence: int | None = None
+    npcap: bool = False
 
 
 @dataclass(frozen=True)
@@ -447,6 +448,7 @@ def game_connections(pids: set[int], *, exclude_mumu_control: bool = False) -> s
 
 def read_segment(
     data: bytes, connections: set[Connection], defer: Callable[[Segment], None] | None = None,
+    *, npcap: bool = False,
 ) -> tuple[Segment, Direction] | None:
     if len(data) < 40 or data[0] >> 4 != 4 or data[9] != socket.IPPROTO_TCP:
         return None
@@ -463,7 +465,7 @@ def read_segment(
     ack = bool(flags & 16)
     segment = Segment(monotonic(), src, dst, data[offset + tcp_header:size], seq,
                       bool(flags & 2), ack, bool(flags & 1), bool(flags & 4),
-                      ack_sequence if ack else None)
+                      ack_sequence if ack else None, npcap)
     owned = _match_connection(segment, connections)
     if owned is None and defer is not None and (segment.payload or segment.syn or segment.ack):
         defer(segment)
@@ -697,7 +699,7 @@ def segments(
                         if packet is None:
                             break
                         received = True
-                        result = read_segment(packet, connections, defer_game)
+                        result = read_segment(packet, connections, defer_game, npcap=True)
                         if result is not None:
                             yield result
                 except OSError:

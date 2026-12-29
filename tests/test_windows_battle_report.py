@@ -3,6 +3,10 @@ import base64
 import io
 import json
 import struct
+import subprocess
+import sys
+import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -717,6 +721,11 @@ class CaptureProtocolVectorTests(unittest.TestCase):
         for key in ('oldThenNew', 'wrongThenBuy', 'redeliver'):
             row = play(sequences[key])
             self.assertEqual((4, [-2, -2]), (row[5], [tx[1] for tx in row[10]]), key)
+        for key, balances in [('unassigned', [4, 2, 1]), ('unobserved', [2, 1]),
+                              ('otherStream', [2]), ('lateSeat', [4])]:
+            row = play(sequences[key])
+            self.assertIsNone(row[4])
+            self.assertEqual(balances, [tx[2] for tx in row[10]], key)
         self.assertEqual(0, play(sequences['oldThenNew'] + ' reset')[5])
         self.assertEqual(6, play('bought')[5])
         doll = sequences['doll']
@@ -2156,7 +2165,131 @@ class BossCaptureTests(unittest.TestCase):
         self.assertEqual(prep_rows[15]['boss_round_basis'], 'inferred')
 
 
+def checkpoint_replay(path, stage):
+    packets = json.loads((Path(__file__).parent / 'fixtures/round-ledger-vectors.json').read_text(encoding='utf8'))['frames']
+    seq = {'up': 1, 'down': 1}
+    results = []
+
+    def send(direction, payload):
+        key = OLD if direction == 'up' else OLD[::-1]
+        results.append((Segment(0, *key, payload, seq[direction], False, True, False, False, npcap=True), direction))
+        seq[direction] += len(payload)
+
+    def play(name):
+        spec = packets[name]
+        send(spec['direction'], frame(spec['id'], base64.b64decode(spec['body'])))
+
+    if stage == 'before':
+        play('special')
+        counts = [2, 2, 2, 4, 6, 6, 8, 8, 9, 8, 11, 14, 13, 5, 5]
+        waves = [bytes(1) + wire_text(f'wave_{r}_{i}') + struct.pack('!bBB', i, 1, r)
+                 for r, count in enumerate(counts, 1) for i in range(count)]
+        send('up', frame(303, struct.pack('!H', len(waves)) + b''.join(waves)))
+        for r, count in enumerate((3, 4, 4), 1):
+            body = bytearray(base64.b64decode(packets['r4Open']['body']))
+            body[2] = body[22] = r
+            send('down', frame(302, body))
+            for _ in range(count):
+                play('lock')
+                play('locked')
+        for name in ('r4Open', 'r4Buy', 'r4Bought'):
+            play(name)
+    else:
+        seq['up'] = json.loads(Path(path).read_bytes())['up_seq']
+        for name in ('refresh', 'r4Refresh', 'r4Buy2', 'r4Bought2', 'r4Bought2', 'refresh', 'r4Refresh2'):
+            play(name)
+        if stage == 'finish':
+            for number in range(5, 16):
+                send('down', boss_scene_frame(number, 3))
+                if number >= 14:
+                    send('up', preview_frame(f'boss_{number}', number))
+            send('down', boss_scene_frame(15, 8))
+    out = io.StringIO()
+    with redirect_stdout(out), redirect_stderr(io.StringIO()):
+        collect_reports(results, Event(), lambda _: None, checkpoint_path=path)
+    return [json.loads(line)['report'] for line in out.getvalue().splitlines()]
+
+
 class LiveCaptureTests(unittest.TestCase):
+    def test_checkpoint_process_restart_keeps_103_waves_and_every_r4_purchase(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'active-battle.json'
+            before = checkpoint_replay(path, 'before')[-1]
+            self.assertEqual(12, sum(len(row[10]) for row in before['round_ledger']['rounds']))
+            self.assertEqual(103, len(before['spawn_plan']))
+            self.assertEqual(5, before['round_ledger']['rounds'][-1][5])
+            run = subprocess.run([sys.executable, '-B', '-c',
+                'import json,sys; from tests.test_windows_battle_report import checkpoint_replay; '
+                'print(json.dumps(checkpoint_replay(sys.argv[1], "finish")))', str(path)],
+                capture_output=True, check=True)
+            reports = json.loads(run.stdout)
+            self.assertFalse(path.exists())
+            self.assertEqual(4, reports[0]['round_ledger']['rounds'][3][5])
+            for report in reports:
+                self.assertEqual(before['capture']['continuity'], report['capture']['continuity'])
+                self.assertEqual((1, 'mode_single_7'), (report['capture']['self'], report['battle_config']['mode_id']))
+                self.assertNotIn('server', report['capture'])
+                self.assertTrue(all(w in report['spawn_plan'] for w in before['spawn_plan']))
+            last = reports[-1]
+            self.assertEqual((15, 'end', 105), (last['capture']['round'], last['capture']['phase'], len(last['spawn_plan'])))
+            row = last['round_ledger']['rounds'][3]
+            self.assertEqual([7, 5, 4, 2, 1], [row[4], *(t[2] for t in row[10])])
+            self.assertEqual(['陨星', '夏栎'], [t[4] for t in row[10] if t[0] == 1])
+            self.assertFalse(last['round_ledger']['mid_join'])
+
+    def test_checkpoint_rejects_replaced_socket_reset_exit_stale_and_corrupt_data(self):
+        from electron.prts_battle_core.live import BattleCheckpoint
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'active-battle.json'
+            checkpoint_replay(path, 'before')
+            saved = path.read_bytes()
+            for offset in (0, 8):
+                path.write_bytes(saved)
+                a = Analyzer(checkpoint=BattleCheckpoint(path))
+                frames = json.loads((Path(__file__).parent / 'fixtures/round-ledger-vectors.json').read_bytes())['frames']
+                baseline = frame(306, base64.b64decode(frames['r4Baseline']['body']))
+                a.accept(Segment(0, *OLD[::-1], baseline, 1, False, True, False, False, npcap=True), 'down')
+                a.checkpoint.sync(a.current, force=True)
+                self.assertEqual(json.loads(saved)['up_seq'], json.loads(path.read_bytes())['up_seq'])
+                a = Analyzer(checkpoint=BattleCheckpoint(path))
+                a.accept(Segment(0, *OLD, frame(315, b''), json.loads(saved)['up_seq'] + offset,
+                                 False, True, False, False, npcap=True), 'up')
+                after = frame(306, base64.b64decode(frames['r4Refresh']['body']))
+                a.accept(Segment(0, *OLD[::-1], after, 1 + len(baseline), False, True, False, False, npcap=True), 'down')
+                self.assertEqual(1 if offset else 2, len(a.snapshot()['round_ledger']['rounds'][3][10]))
+            leave = frame(310, struct.pack('!HBBBBhBBBBi', 1, 1, 0, 3, 2, 20, 0, 0, 0, 0, 0))
+            for name, key, payload in [('other', NEW, boss_scene_frame(4, 3)),
+                    ('new', OLD, roster_frame(1, {1: ''}, seed=987)), ('R1', OLD, boss_scene_frame(1, 3)),
+                    ('end', OLD, boss_scene_frame(15, 8)), ('leave', OLD, leave),
+                    ('FIN', OLD, b''), ('RST', OLD, b''), ('SYN', OLD, b''), ('raw', OLD, boss_scene_frame(4, 3))]:
+                with self.subTest(reason=name):
+                    path.write_bytes(saved)
+                    a = Analyzer(checkpoint=BattleCheckpoint(path))
+                    a.accept(Segment(0, *key[::-1], payload, 1, name == 'SYN', True, name == 'FIN', name == 'RST',
+                                     npcap=name != 'raw'), 'down')
+                    self.assertFalse(path.exists())
+                    self.assertFalse(a.current and a.current[1].model.spawn_plan)
+                    if a.current:
+                        self.assertEqual(2, a.snapshot()['round_ledger']['v'])
+            broken = json.loads(saved)
+            del broken['plan'][0][3]['sources']
+            for content in (b'{', b'{}', json.dumps(broken).encode(),
+                            json.dumps(dict(json.loads(saved), saved=time.time() - 1801)).encode()):
+                path.write_bytes(content)
+                self.assertIsNone(BattleCheckpoint(path).pending)
+                self.assertFalse(path.exists())
+            for name, payload in [('leave', leave), ('end', boss_scene_frame(15, 8)), ('FIN', b''), ('RST', b'')]:
+                path.write_bytes(saved)
+                cp = BattleCheckpoint(path)
+                a = Analyzer(checkpoint=cp)
+                first = boss_scene_frame(4, 3)
+                a.accept(Segment(0, *OLD[::-1], first, 1, False, True, False, False, npcap=True), 'down')
+                self.assertIsNotNone(a.current[1].match_key)
+                a.accept(Segment(0, *OLD[::-1], payload, 1 + len(first), False, True,
+                                 name == 'FIN', name == 'RST', npcap=True), 'down')
+                cp.sync(a.current, force=True)
+                self.assertFalse(path.exists(), name)
+
     def test_wave_diagnostics_count_only_normal_rows_and_keep_legacy_shapes(self):
         early = preview_frame('early', 8) + preview_frame('future', 9)
         late = (preview_frame('late', 1) + preview_frame('', 10, count=0)

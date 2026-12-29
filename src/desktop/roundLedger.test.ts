@@ -126,10 +126,48 @@ test('unknown mode, mid-join, elimination, incomplete observations and old or da
   ledger.rounds[0][3] = 1;
   ledger.rounds[0][4] = null;
   assert.equal(funds(ledger).total, null);
-  for (const raw of [null, {}, { ...ledger, v: 1 }, { ...ledger, rounds: [] }, { ...ledger, rounds: [[4]] }]) {
+  for (const raw of [null, {}, { ...ledger, v: 1 }, { ...ledger, rounds: [[4]] }]) {
     assert.equal(readRoundLedger(raw), undefined);
   }
+  assert.equal(readRoundLedger({ ...ledger, rounds: [] })?.v, 2);
+  assert.deepEqual(readRoundLedger({ ...ledger, seat: null })?.rounds, []);
   assert.equal(ledgerDetail(undefined, 4), null);
+});
+
+test('跨进程按余额接点拼接一次，保留同价连买和原始开场，不补猜断点', () => {
+  const first = sample();
+  first.segment = 'first';
+  first.rounds[0][5] = 5;
+  first.rounds[0][6] = 2;
+  first.rounds[0][10] = [[1, -2, 5, 240, '陨星', 0]];
+  const next = sample();
+  next.segment = 'next';
+  next.mid_join = true;
+  next.rounds[0][4] = null;
+  next.rounds[0][5] = 4;
+  next.rounds[0][6] = 3;
+  next.rounds[0][10] = [[6, -1, 4]];
+  const baseline = structuredClone(next);
+  baseline.rounds[0][5] = 5;
+  baseline.rounds[0][6] = 2;
+  baseline.rounds[0][10] = [];
+  const partial = mergeRoundLedger(first, structuredClone(next))!;
+  assert.deepEqual(mergeRoundLedger(mergeRoundLedger(first, baseline), next), partial);
+  next.rounds[0][10].push([1, -2, 2, 196, '夏栎', 0], [6, -1, 1], [7, 0, 1], [7, 0, 1]);
+  next.rounds[0][5] = 1;
+  next.rounds[0][6] = 6;
+  const merged = mergeRoundLedger(partial, next)!;
+  assert.equal(merged.mid_join, false);
+  assert.deepEqual(merged.rounds[0].slice(4, 7), [7, 1, 6]);
+  assert.deepEqual(merged.rounds[0][10].map(tx => tx[2]), [5, 4, 2, 1, 1, 1]);
+  assert.deepEqual(mergeRoundLedger(structuredClone(merged), next), merged);
+  const gap = structuredClone(next);
+  gap.rounds[0][10].shift();
+  const incomplete = mergeRoundLedger(first, gap)!;
+  assert.equal(ledgerDetail(incomplete, 4)?.gapAt, 1);
+  assert.deepEqual(incomplete.rounds[0][10].map(tx => tx[2]), [5, 2, 1, 1, 1]);
+  assert.equal(funds(incomplete).total, null);
+  assert.deepEqual(mergeRoundLedger(incomplete, gap), incomplete);
 });
 
 test('same-match stale packets cannot erase tx/receipt, later corrections apply, new match clears the ledger', () => {
@@ -286,6 +324,15 @@ test('HUD, single-round report, Android, HTML and the PNG source document agree 
   const hud = renderHud(true, raw);
   for (const html of [hud, renderHud(false, raw)]) assert.match(html, /下轮资金 <b>17<\/b>/);
   assert.match(renderHud(true, { ...raw, round_ledger: undefined }), /未采集本局回合明细（需新版底壳）/);
+  const pending = { ...raw, capture: { ...raw.capture, self: null },
+    round_ledger: { ...ledger, seat: null, mid_join: true, rounds: [] } };
+  const pendingReport = readBattleReport(pending);
+  for (const markup of [renderHud(true, pending),
+    renderToStaticMarkup(createElement(WaveDetails, { report: pendingReport, round: 4 })),
+    renderToStaticMarkup(createElement(MobileRoundLedger, { capture: pending, round: 4 }))]) {
+    assert.match(markup, /中途接入，待确认本席/);
+    assert.doesNotMatch(markup, /需新版底壳/);
+  }
   const standbyHud = renderHud(true, null);
   assert.match(standbyHud, /等待对局开始，进局后自动记录回合明细/);
   assert.doesNotMatch(standbyHud, /需新版底壳/);

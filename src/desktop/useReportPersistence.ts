@@ -1,6 +1,9 @@
 // 青逝痕 Tenkinoko 制作
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import {
+  awaitingReportIdentity,
+  hudRecoveryChannel,
+  isTerminal,
   MAX_REPORT_HISTORY,
   mergeLoadedHistory,
   mergePreparedHistory,
@@ -11,6 +14,7 @@ import {
   resumePendingRecord,
   type ReportRecord,
   type ReportRecords,
+  type ReportSeat,
   type ReportStoreBridge,
   type ReportStoreConfig,
 } from './battleReports';
@@ -53,6 +57,9 @@ function fingerprintRecord(entry: ReportRecord): string {
     entry.report.continuity ?? '',
     entry.report.catalogVersion ?? '',
     entry.report.current ?? 0,
+    entry.report.livePhase,
+    entry.report.self,
+    entry.report.self == null ? undefined : entry.report.playerConnStates?.[entry.report.self as ReportSeat],
     JSON.stringify(entry.report.preview),
     JSON.stringify(entry.report.roundLedger),
     rounds.length,
@@ -125,6 +132,7 @@ export class ReportPersistence {
     private setError: (error: string) => void,
     private setNotice: (notice: string) => void,
     private setBusy: (busy: boolean) => void,
+    private latestRecords?: () => ReportRecords,
   ) {}
 
   start(deferInitialLoad = false, playing = false) {
@@ -173,7 +181,13 @@ export class ReportPersistence {
       if (!this.awaitingHistory.size) return true;
       // React 的 setRecords 不保证同步提交，首写也要直接用本次读取的正文认回旧 ID。
       const loaded = prepared.filter(item => !this.deleted.has(recordStorageId(item)));
-      const waiting = [...this.awaitingHistory.values()];
+      // 退出等待磁盘期间，迟到的 300 可能只触发了渲染，尚未到下一次节流保存。
+      const latest = this.latestRecords?.();
+      const waiting = [...this.awaitingHistory.values()].map(entry => {
+        if (!latest || !awaitingReportIdentity(entry.report)) return entry;
+        const current = latest.live?.key === entry.key ? latest.live : latest.history.find(item => item.key === entry.key);
+        return current?.report.continuity ? current : entry;
+      });
       this.awaitingHistory.clear();
       return this.persist(waiting.map(entry => resumePendingRecord(entry, loaded))).then(ok => {
         if (ok) for (const entry of waiting) this.saved.add(entry);
@@ -263,7 +277,8 @@ export class ReportPersistence {
           }
           if (!offset) {
             this.setConfig(batch.config);
-            publish();
+            // 同一身份的另一候选可能还在后页，不能按第一页的局部唯一性提前认领。
+            if (!prepared.some(item => item.report.continuity && !isTerminal(item.report))) publish();
           }
           await yieldToPage();
           if (gen !== this.generation) return;
@@ -331,6 +346,12 @@ export class ReportPersistence {
     if (gen === this.generation && !ok) this.setError('无法打开战报目录，请检查文件夹是否存在。');
   }
 
+  private needsHistory(entry: ReportRecord) {
+    // 不支持分页的旧壳允许推迟首次读盘；一旦开始读取，临时中途局也必须走认领队列。
+    return !this.hydrated && (entry.report.continuity || (awaitingReportIdentity(entry.report)
+      && (this.started || !this.cancelStart || this.store.loadTextBatch || entry.report.roundLedger)));
+  }
+
   persist(entries: ReportRecord[]): Promise<boolean> {
     let waitForHistory = false;
     for (const entry of entries) {
@@ -338,7 +359,7 @@ export class ReportPersistence {
       if (this.saved.has(entry) || !isPersistable(entry)) continue;
       const id = recordStorageId(entry);
       if (this.deleted.has(id)) continue;
-      if (!this.hydrated && entry.report.continuity) {
+      if (this.needsHistory(entry)) {
         this.awaitingHistory.set(id, entry);
         waitForHistory = true;
       } else this.pending.set(id, entry);
@@ -385,7 +406,8 @@ export class ReportPersistence {
       const saving = this.persist([...this.awaitingHistory.values(), ...entries]);
       this.finishPaging?.();
       if (!await saving || !this.hydrated || gen !== this.generation) return false;
-      if (latest().live === initial.live) return true;
+      const current = latest().live;
+      if (current === initial.live || (current && this.saved.has(current))) return true;
     }
     if (!this.hydrated && !initial.history.length && !isPersistable(initial.live)) return false;
     if (!await this.persist(initial.history) || gen !== this.generation) return false;
@@ -402,13 +424,13 @@ export class ReportPersistence {
     const id = recordStorageId(entry);
     this.pending.delete(id);
     if (this.saved.has(entry) || this.deleted.has(id) || this.fingerprints.get(id) === fingerprintRecord(entry)) return true;
-    if (!this.hydrated && entry.report.continuity) return this.persist([entry]);
+    if (this.needsHistory(entry)) return this.persist([entry]);
     return this.store.save({ ...entry, storageId: id }).then(result => result.ok, () => false);
   }
 
   needsIdentity(records: ReportRecords) {
     return !this.hydrated && (this.awaitingHistory.size > 0 || [records.live, ...records.history].some(entry =>
-      isPersistable(entry) && !entry.key.startsWith('saved:') && entry.report.continuity));
+      isPersistable(entry) && !entry.key.startsWith('saved:') && this.needsHistory(entry)));
   }
 
   flushOnUnload(records: ReportRecords) {
@@ -471,8 +493,21 @@ export function useReportPersistence({
   latestRecordsRef.current = records;
 
   const [hydrated, setHydrated] = useState(false);
+  const continuity = records.live?.report.continuity;
+  useEffect(() => {
+    if (disabled || !hydrated || !continuity) return;
+    // HUD 仍跟随原生实时流；只在认领完成或 HUD 后打开时补一次同局快照。
+    const channel = new BroadcastChannel(hudRecoveryChannel(continuity));
+    const send = () => {
+      const report = latestRecordsRef.current.live?.report;
+      if (report?.continuity === continuity) channel.postMessage(report);
+    };
+    channel.onmessage = event => { if (event.data === 'ready') send(); };
+    send();
+    return () => channel.close();
+  }, [disabled, hydrated, continuity, records.live?.storageId]);
   const persistence = useMemo(() => storeApi && !disabled
-    ? new ReportPersistence(storeApi, setRecords, setConfig, setHydrated, setError, setNotice, setBusy)
+    ? new ReportPersistence(storeApi, setRecords, setConfig, setHydrated, setError, setNotice, setBusy, () => latestRecordsRef.current)
     : null, [disabled, storeApi, setRecords]);
   useEffect(() => {
     if (!disabled && hydrated) rememberReportNumbers(latestRecordsRef.current);
@@ -512,7 +547,9 @@ export function useReportPersistence({
     const timer = window.setInterval(() => {
       const target = latestRecordsRef.current.live;
       if (!persistence) saveFallbackRecords(latestRecordsRef.current);
-      else if (target) void persistence.persist([target]);
+      else if (target && !(target.report.roundLedger && awaitingReportIdentity(target.report))) {
+        void persistence.persist([target]);
+      }
     }, 1200);
     return () => window.clearInterval(timer);
   }, [disabled, hydrated, persistence, records.live?.key, records.live?.storageId, !!records.live?.report.rounds.length, !!records.live?.report.telemetry?.operators?.length]);

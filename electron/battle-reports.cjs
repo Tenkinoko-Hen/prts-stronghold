@@ -475,7 +475,7 @@ function installBattleReports({
   };
   mainWindow.on('focus', onWindowFocus);
 
-  function stop() {
+  function stop(graceful = false) {
     clearTransientStatus();
     cancelLeave();
     const previous = worker;
@@ -492,7 +492,14 @@ function installBattleReports({
     lastReportPublishedAt = 0;
     if (previous) {
       try { previous.stdin.destroy(); } catch {}
-      try { previous.kill(); } catch {}
+      if (graceful) {
+        // stdin EOF 让采集器在 finally 中刷完本局检查点；不阻塞主进程退出。
+        const deadline = setTimeout(() => { try { previous.kill(); } catch {} }, 1500);
+        deadline.unref();
+        previous.once('exit', () => clearTimeout(deadline));
+      } else {
+        try { previous.kill(); } catch {}
+      }
     }
     if (state.clientSource !== 'none' || state.mumuWindow !== null || state.captureTransport) {
       if (disposed) {
@@ -573,10 +580,12 @@ function installBattleReports({
     const spawnArgs = [...args, '--battle-report'];
     const spawnOpts = {
       cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, PRTS_BATTLE_CHECKPOINT: app.getPath
+        ? path.join(app.getPath('userData'), 'active-battle.json') : '' },
     };
     if (hotCatalogDir) {
       spawnArgs.push('--catalog-dir', hotCatalogDir);
-      spawnOpts.env = { ...process.env, PRTS_CATALOG_DIR: hotCatalogDir };
+      spawnOpts.env.PRTS_CATALOG_DIR = hotCatalogDir;
     }
     let child;
     try {
@@ -1002,7 +1011,7 @@ function installBattleReports({
   return {
     start: () => start(false),
     restart: manualRestart,
-    stop,
+    stop: () => stop(true),
     stopAndWait,
     dispose() {
       disposed = true;
@@ -1010,7 +1019,7 @@ function installBattleReports({
         mainWindow.removeListener('focus', onWindowFocus);
         try { mainWindow.webContents?.removeListener?.('before-input-event', onBeforeInputEvent); } catch {}
       }
-      stop();
+      stop(true);
       for (const channel of Object.keys(handlers)) ipcMain.removeHandler(channel);
     },
   };

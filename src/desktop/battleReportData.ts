@@ -1120,7 +1120,7 @@ export function readBattleReport(input: unknown, options?: ReadBattleReportOptio
     ...observedBossRounds,
     ...defeatedBossRounds,
   ])].sort((a, b) => a - b);
-  if (!result.length && !preview.length && !mode && !bannedCovenants.length && !bannedOperators.length && !bannedCharIds.length && !telemetry && !Object.keys(lineups).length && !deckPool && !selfOperatorPeaks.length && !Object.keys(roundLineups).length && !bondStackCurves.length && !prepPace && !roundLedger) {
+  if (!result.length && !preview.length && !mode && !bannedCovenants.length && !bannedOperators.length && !bannedCharIds.length && !telemetry && !Object.keys(lineups).length && !deckPool && !selfOperatorPeaks.length && !Object.keys(roundLineups).length && !bondStackCurves.length && !prepPace && !roundLedger?.rounds.length) {
     throw new Error('战报里没有对局数据。');
   }
   const single = /^mode_single_(\d+)$/.exec(mode);
@@ -1128,7 +1128,7 @@ export function readBattleReport(input: unknown, options?: ReadBattleReportOptio
   const stageName = text(config?.stage_name);
   const catalogVersion = text(config?.catalog_version);
   const ended = capture?.ended === true || capture?.reportEnded === true || root.ended === true
-    || root.reportEnded === true || root.phase === 'end';
+    || root.reportEnded === true || root.phase === 'end' || root.phase === 'ended';
   const livePhase = ended ? 'end' : text(capture?.phase) || result.at(-1)?.phase || '';
   const liveStateRaw = capture?.state;
   const liveState = typeof liveStateRaw === 'number' && Number.isInteger(liveStateRaw) && liveStateRaw >= 0

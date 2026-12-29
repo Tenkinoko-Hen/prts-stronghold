@@ -37,6 +37,7 @@ class Connection:
     tcp_gap_details: dict[str, dict] = field(default_factory=dict)
     shop_states: dict = field(default_factory=dict)
     shop_pending: tuple | None = None
+    npcap: bool = False
 
     def explicitly_ended(self) -> bool:
         return (self.trace_scene_ended or (self.last_phase is not None and self.last_phase[1] == 'end')
@@ -68,8 +69,9 @@ def accepts_team_bans(team_mode: str, scene: dict) -> bool:
 
 
 class Analyzer:
-    def __init__(self, shop_recorder=None):
+    def __init__(self, shop_recorder=None, *, checkpoint=None):
         self.shop_recorder = shop_recorder
+        self.checkpoint = checkpoint
         self.wire_ordinal = 0
         self.connections = {}
         self.connection_generations = count(1)
@@ -118,6 +120,10 @@ class Analyzer:
             self.connections[key] = conn
         if fresh_syn:
             conn.initial_syn = segment.seq
+        if self.checkpoint:
+            if segment.payload:
+                conn.npcap = segment.npcap
+            self.checkpoint.observe_segment(key, conn, segment, direction)
         ack_sequence = getattr(segment, 'ack_sequence', None)
         if ack_sequence is not None and not (segment.syn or segment.rst):
             conn.streams['down' if direction == 'up' else 'up'].acknowledge(ack_sequence)
@@ -225,6 +231,8 @@ class Analyzer:
             if superseded and (direction != 'down' or msg.message_id not in (300, 802)):
                 continue
             self.wire_ordinal += 1
+            if self.checkpoint and msg.message_id == 300:
+                self.checkpoint.clear()
             try:
                 event = decode_message(msg)
             except WireError as exc:
@@ -332,6 +340,12 @@ class Analyzer:
         self._reset_match(draft)
 
     def _record_event(self, conn: Connection, key: tuple, message_id: int, event: dict, *, recovered=False, timestamp=None) -> None:
+        if self.checkpoint and self.checkpoint.resume(key, conn, message_id, event):
+            if conn.serial is None:
+                self.match_serial += 1
+                conn.serial = self.match_serial
+            self.matches[conn.match_key] = (conn.model, conn.serial, conn.generation)
+            self.current = (key, conn)
         self.message_count += 1
         if message_id in (300, 302, 303, 311, 313):
             self.report_events[message_id] += 1
@@ -405,7 +419,11 @@ class Analyzer:
         ledger = conn.model.ledger
         if message_id not in (802, 809) and not conn.phase_broken:
             ledger.accept(message_id, event, conn.player, conn.generation, conn.model.squads.get(conn.player, ()))
+        if self.checkpoint and message_id in (302, 303, 306, 311, 313, 320, 328, 332, 354):
+            self.checkpoint.dirty = True
         if conn.explicitly_ended():
+            if self.checkpoint and key == self.checkpoint.key:
+                self.checkpoint.clear()
             if not ledger.closed:
                 ledger.close()
             conn.ambiguous_plan = None
@@ -462,6 +480,8 @@ class Analyzer:
     def retire_connections(self, keys) -> None:
         """Use the game-owned TCP table even if the capture missed the teardown packets."""
         for key in keys:
+            if self.checkpoint and key == self.checkpoint.key:
+                self.checkpoint.clear()
             conn = self.connections.pop(key, None)
             if conn is not None:
                 conn.closed = True
@@ -495,8 +515,11 @@ class Analyzer:
         same_game = conn.match_key is not None and conn.match_key[:3] == game
         opening_draft = conn.match_key is None and max(conn.model.rounds, default=0) <= 1 and (
             0 in conn.model.banned_units or conn.ambiguous_plan is not None)
-        reset_partial = (conn.match_key is None and not opening_draft and event['phase'] == 'loading'
-                         and event['round'] == 0 and bool(conn.model.rounds))
+        reset_partial = (conn.match_key is None and not opening_draft and bool(conn.model.rounds)
+                         and (event['round'] < conn.model.current_round
+                              or (event['phase'] == 'loading' and event['round'] == 0)
+                              or (uid in range(1, 5) and conn.player and uid != conn.player
+                                  and conn.player not in conn.model.eliminated)))
         if uid not in range(1, 5):
             uid = conn.player if same_game or (conn.match_key is None and not reset_partial) else None
         elif (same_game and conn.player in range(1, 5)) or (
@@ -555,8 +578,10 @@ class Analyzer:
                     s: dict(entries) for s, entries in provisional.seat_piece_history.items()
                 }
                 model.merge_prep_trace(provisional, max_round=number, self_seat=conn.player)
+                model.ledger = provisional.ledger
                 conn.model = model
-                conn.serial = None
+                if not provisional.rounds:
+                    conn.serial = None
                 conn.local_finishes = {round_number: finish for round_number, finish in conn.local_finishes.items()
                                        if round_number <= number}
         if previous and conn.match_key is None and not reset_partial:

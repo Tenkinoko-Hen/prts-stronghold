@@ -1,8 +1,9 @@
 # 青逝痕 Tenkinoko 制作
 """Round statistics derived from decoded Garrison Protocol messages."""
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import dataclass, field
 from math import floor
+from os import urandom
 import struct
 from time import monotonic
 from typing import Iterable, Mapping
@@ -335,6 +336,8 @@ class RoundLedger:
         self.confirmed_purchases = set()
         self.revision = 0
         self.stream = None
+        self.segment = urandom(8).hex()
+        self.unassigned = deque(maxlen=64)
         self.closed = False
         self.incomplete = False
         self._clear_round()
@@ -351,6 +354,7 @@ class RoundLedger:
         self.row = None
 
     def disconnect(self):
+        self.unassigned.clear()
         self.pending.clear()
         self.refresh_base = None
         self.shop = None
@@ -425,6 +429,35 @@ class RoundLedger:
                     self.SKILL_BANDS.get(self.skill, self.candidate), strategist_skill_id=self.skill,
                     mid_join=self.rows.get(1, {}).get('start_coin') is None,
                     thrifty_dolls=dolls, rounds=[self._pack_round(row) for row in self.rows.values()])
+
+    def checkpoint(self):
+        # 只存已确认事实及当前商店，不把退出前未收到响应的请求带过进程边界。
+        return dict(segment=self.segment, rows=list(self.rows.values()), shop=self.shop, band=self.band, skill=self.skill,
+                    candidate=self.candidate, dolls=self.dolls, incomplete=self.incomplete,
+                    purchases=list(self.confirmed_purchases), seen=list(self.seen_bounties),
+                    live=self.live, kills=list(self.kills), finished=self.finished,
+                    bounties=[[*key, self.row['econ']['bounties'].index(value)]
+                              for key, value in self.bounty_candidates.items()])
+
+    def restore(self, data, seat, stream):
+        self.seat, self.stream = seat, stream
+        self.segment = data['segment']
+        self.band, self.skill, self.candidate = data['band'], data['skill'], data['candidate']
+        self.dolls, self.incomplete = data['dolls'], data['incomplete']
+        self.confirmed_purchases = set(data['purchases'])
+        self.seen_bounties = set(data['seen'])
+        self.rows = {row['r']: row for row in data['rows']}
+        if self.rows:
+            self.row = self.rows[max(self.rows)]
+            self.bonds = {bond['id']: bond for bond in self.row['bonds']}
+            self.bounty_candidates = {(effect, enemy): self.row['econ']['bounties'][index]
+                                      for effect, enemy, index in data['bounties']}
+            self.live = {int(k): v for k, v in data['live'].items()}
+            self.kills, self.finished = set(data['kills']), data['finished']
+        self.shop = data['shop']
+        if self.shop:
+            for field in ('pieces', 'piece_equips', 'equips', 'traps', 'positions', 'pos_meta'):
+                self.shop[field] = {int(k): v for k, v in self.shop[field].items()}
 
     def _begin(self, number, phase, hp, opening):
         self._clear_round()
@@ -648,12 +681,24 @@ class RoundLedger:
         self.shop = shop
 
     def accept(self, mid, event, seat, stream, squad):
-        if self.closed or seat not in range(1, 5):
+        if self.closed:
+            return
+        if seat not in range(1, 5):
+            if mid in self.REQUESTS or mid in (306, 320, 332, 376):
+                self.unassigned.append((stream, mid, event))
+            elif mid in (300, 302):
+                self.unassigned.clear()
             return
         if self.stream is not None and stream != self.stream and mid != 300:
             return
         if self.seat not in (None, seat):
             return
+        if self.unassigned:
+            waiting = list(self.unassigned)
+            self.unassigned.clear()
+            for generation, request, observed in waiting:
+                if generation == stream:
+                    self.accept(request, observed, seat, stream, squad)
         if mid == 300:
             if self.stream is not None and self.stream != stream:
                 self.confirmed_purchases.clear()

@@ -968,6 +968,15 @@ public final class VpnCodecAndWireTest {
     }
 
     private static void testLedgerContinuity(JSONObject frames, JSONObject sequences) throws Exception {
+        for (String key : new String[]{"unassigned", "unobserved", "otherStream", "lateSeat"}) {
+            JSONArray row = replayLedger(frames, sequences.getString(key));
+            JSONArray tx = row.getJSONArray(10);
+            JSONArray balances = new JSONArray();
+            for (int i = 0; i < tx.length(); i++) balances.put(tx.getJSONArray(i).getInt(2));
+            String expected = "unassigned".equals(key) ? "[4,2,1]" : "unobserved".equals(key) ? "[2,1]"
+                : "otherStream".equals(key) ? "[2]" : "[4]";
+            check(row.isNull(4) && balances.similar(new JSONArray(expected)), key + ": " + row);
+        }
         String twoFree = sequences.getString("twoFree");
         for (Object paid : sequences.getJSONArray("paid")) {
             String steps = twoFree + " " + paid + " " + paid;

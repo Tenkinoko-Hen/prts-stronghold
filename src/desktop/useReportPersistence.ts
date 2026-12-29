@@ -45,6 +45,7 @@ function fingerprintRecord(entry: ReportRecord): string {
     0,
   );
   const bossOpSig = rounds.map(r => (r.bossOfficial ?? []).map(h => h.operatorName ?? '').join(',')).join(';');
+  const telemetry = entry.report.telemetry;
   const manualNames = entry.manualNames ? JSON.stringify(entry.manualNames) : '';
   return [
     recordStorageId(entry),
@@ -65,6 +66,9 @@ function fingerprintRecord(entry: ReportRecord): string {
       [n, Object.entries(seats ?? {}).map(([id, s]) => [id, s?.activeBonds])])),
     bossKeys,
     bossOpSig,
+    telemetry?.peakDps,
+    telemetry?.peakDpsSec,
+    JSON.stringify(Object.entries(telemetry?.rounds ?? {}).map(([n, r]) => [n, r.peakDps, r.peakDpsSec])),
     Object.keys(entry.report?.eliminated ?? {}).length,
     entry.report.telemetry?.operators?.length ?? 0,
     entry.report.telemetry?.operators?.reduce((sum, op) => sum + (op.totalDamage ?? 0), 0) ?? 0,

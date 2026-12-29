@@ -179,12 +179,14 @@ export function normalizeDpsTimeline(timeline: readonly TimelinePoint[], protoco
   // 旧采样可能只有速率、没有可用的累计序列，不能把它重算成零。
   const windowed = protocol && sorted.length > 0 && sorted[sorted.length - 1].total > 0
     && sorted.every((p, i) => i === 0 || p.total >= sorted[i - 1].total);
-  if (!windowed) return { samples: sorted, windowed };
+  return { samples: windowed ? sampleProtocolDps(sorted) : sorted, windowed };
+}
 
+function sampleProtocolDps(sorted: Pick<TimelinePoint, 't' | 'total'>[]) {
   // 与协议侧 PulseWindow 一致：从 (0, 0) 起算，窗左沿只前移，缺采样时线性插值。
   let left = { t: 0, total: 0 };
   let next = 0;
-  const samples = sorted.map(p => {
+  return sorted.map(p => {
     const start = p.t - 1;
     let base = 0;
     if (start >= 0) {
@@ -194,7 +196,6 @@ export function normalizeDpsTimeline(timeline: readonly TimelinePoint[], protoco
     }
     return { ...p, dps: Math.round((p.total - base) * 10) / 10 };
   });
-  return { samples, windowed };
 }
 
 export interface DeckPoolOperator {
@@ -256,6 +257,8 @@ export interface CombatTelemetrySnapshot {
   stageDevices: StageDeviceTelemetry[];
   enemyPool: EnemyPoolTelemetry | null;
   timeline: TimelinePoint[];
+  peakDps?: number;
+  peakDpsSec?: number;
   rounds: Record<number, CombatTelemetrySnapshot>;
 }
 
@@ -412,10 +415,15 @@ export function readCombatTelemetry(raw: unknown, allowNested = true): CombatTel
       }
     }
   }
-  if (!operators.length && !stageDevices.length && !enemyPool && !Object.keys(rounds).length) {
+  // 新首领轮在首击前也占据自己的位置，不能把上一轮当成最新曲线。
+  const waitingForHit = !allowNested && coverage === 'protocol' && Array.isArray(obj.timeline) && !obj.timeline.length;
+  if (!operators.length && !stageDevices.length && !enemyPool && !timeline.length && !Object.keys(rounds).length && !waitingForHit) {
     return null;
   }
   const retained = asNum(obj.retained_round);
+  const logicSeconds = asNum(obj.logic_seconds);
+  const peakDps = asNum(obj.peak_dps);
+  const peakDpsSec = asNum(obj.peak_dps_sec);
   return {
     scope,
     source: asStr(obj.source) || 'memory_readonly',
@@ -424,15 +432,41 @@ export function readCombatTelemetry(raw: unknown, allowNested = true): CombatTel
     retainedRound: retained && retained >= 1 && retained <= 15 ? Math.trunc(retained) : null,
     stageId: asStr(obj.stage_id),
     stageName: asStr(obj.stage_name),
-    logicSeconds: asNum(obj.logic_seconds),
+    logicSeconds,
     teamTotalDamage: asNum(obj.team_total_damage) ?? operators.reduce((s, o) => s + o.totalDamage, 0),
     teamTotalHealing: asNum(obj.team_total_healing),
     operators,
     stageDevices,
     enemyPool,
     timeline,
+    ...(peakDps !== null && Number.isInteger(peakDps) && peakDpsSec !== null
+      && (logicSeconds === null || peakDpsSec <= logicSeconds) ? { peakDps, peakDpsSec } : {}),
     rounds,
   };
+}
+
+// Android 局域网快照直接把采样对放在回合中，不经过 PC 的 protocol telemetry 包装。
+export function readBossRoundCurves(rows: Obj, mode: string): CombatTelemetrySnapshot | null {
+  const rounds: Record<number, CombatTelemetrySnapshot> = {};
+  for (const [key, value] of Object.entries(rows)) {
+    const row = asObj(value);
+    const number = asRoundNo(Number(key));
+    if (!number || !row || (!Array.isArray(row.boss_timeline) && row.phase !== 'boss' && !asNum(row.boss_hp))) continue;
+    const points = asArr(row.boss_timeline).flatMap(point => {
+      if (!Array.isArray(point)) return [];
+      const t = asNum(point[0]), total = asNum(point[1]);
+      return t === null || total === null ? [] : [{ t, total }];
+    });
+    const timeline = sampleProtocolDps(points.sort((a, b) => a.t - b.t));
+    const snap = readCombatTelemetry({
+      scope: isSoloMode(mode) ? 'solo_stronghold' : 'coop_boss', source: 'protocol_wire', coverage: 'protocol',
+      logic_seconds: row.boss_duration, team_total_damage: row.boss_dealt_hp ?? timeline.at(-1)?.total,
+      peak_dps: row.peak_dps, peak_dps_sec: row.peak_dps_sec, timeline,
+    }, false);
+    if (snap) rounds[number] = snap;
+  }
+  const curves = Object.values(rounds);
+  return curves.some(s => s.timeline.length) ? { ...curves.at(-1)!, rounds } : null;
 }
 
 const asSkillIndex = (v: unknown): number | undefined =>

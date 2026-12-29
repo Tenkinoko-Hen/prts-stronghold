@@ -968,6 +968,25 @@ public final class VpnCodecAndWireTest {
     }
 
     private static void testLedgerContinuity(JSONObject frames, JSONObject sequences) throws Exception {
+        String twoFree = sequences.getString("twoFree");
+        for (Object paid : sequences.getJSONArray("paid")) {
+            String steps = twoFree + " " + paid + " " + paid;
+            JSONArray expected = new JSONArray("[[10,1],[7,0,8],[7,0,8],[6,-1,7]]");
+            if ("rollGift".equals(paid)) {
+                steps += " refresh rollFollow rollFollow";
+                expected.put(new JSONArray("[7,0,7]"));
+            }
+            JSONArray row = replayLedger(frames, steps), tx = row.getJSONArray(10);
+            check(expected.similar(tx), steps + ": " + tx);
+            int delta = 0;
+            for (int i = 1; i < tx.length(); i++) delta += tx.getJSONArray(i).getInt(1);
+            check(row.getInt(5) - row.getInt(4) == delta, "refresh balance " + paid);
+        }
+        for (Object interruption : sequences.getJSONArray("interrupted")) {
+            JSONArray row = replayLedger(frames, twoFree + " " + interruption + " rollFollow");
+            check(row.getJSONArray(10).similar(new JSONArray("[[10,1],[7,0,8],[7,0,8]]")), "stale refresh " + interruption);
+        }
+        check(replayLedger(frames, twoFree + " next rollNext").getJSONArray(10).length() == 0, "cross-round refresh");
         for (String key : new String[]{"oldThenNew", "wrongThenBuy", "redeliver"}) {
             JSONArray row = replayLedger(frames, sequences.getString(key)), tx = row.getJSONArray(10);
             check(row.getInt(5) == 4 && tx.length() == 2 && tx.getJSONArray(0).getInt(1) == -2
@@ -1924,6 +1943,7 @@ public final class VpnCodecAndWireTest {
         testPrepTrace(f306);
         testBossHitAttribution();
         testBossTimelineLimit();
+        testBossPeakWindow();
         testDefeatedBossZeroSeq();
         testMixedBossDamageSources();
         testSharedRoundLedger();
@@ -2870,6 +2890,67 @@ public final class VpnCodecAndWireTest {
             check(point.getDouble(0) > points.getJSONArray(i - 1).getDouble(0)
                 && point.getDouble(0) == point.getInt(1) / 10.0, "ordered compact samples");
         }
+    }
+
+    private static void checkBossPeak(JSONObject snapshot, JSONArray expected, int lastTick) throws Exception {
+        JSONObject round = snapshot.getJSONObject("bossRounds").getJSONObject("14");
+        for (JSONObject value : new JSONObject[]{round, snapshot.getJSONObject("boss")}) {
+            check(value.getInt("peak_dps") == expected.getInt(0)
+                && value.getDouble("peak_dps_sec") == expected.getDouble(1), "captured raw peak " + lastTick);
+        }
+        JSONArray points = round.getJSONArray("boss_timeline");
+        check(points.length() <= 900 && points.getJSONArray(0).getDouble(0) == 0.1, "bounded peak curve");
+        // 从保留曲线独立复算，20.8s 缺采样，必须保住 20.7s 和 20.9s。
+        double peak = 0, time = 0;
+        int left = 0;
+        for (int i = 0; i < points.length(); i++) {
+            JSONArray p = points.getJSONArray(i);
+            double start = p.getDouble(0) - 1, base = 0;
+            if (start >= points.getJSONArray(0).getDouble(0)) {
+                while (points.getJSONArray(left + 1).getDouble(0) <= start) left++;
+                JSONArray a = points.getJSONArray(left), b = points.getJSONArray(left + 1);
+                base = a.getInt(1) + (b.getInt(1) - a.getInt(1)) * (start - a.getDouble(0)) / (b.getDouble(0) - a.getDouble(0));
+            }
+            if (p.getInt(1) - base > peak) {
+                peak = p.getInt(1) - base;
+                time = p.getDouble(0);
+            }
+        }
+        check(Math.round(peak * 10) == expected.getInt(0) * 10 && time == expected.getDouble(1), "retained peak " + peak + "@" + time);
+        for (int j = 0; j <= 10; j++)
+            check(points.getJSONArray(points.length() - 1 - j).getDouble(0) == (lastTick - j) / 10.0, "recent window " + j);
+    }
+
+    private static void testBossPeakWindow() throws Exception {
+        JSONObject data = new JSONObject(new String(Files.readAllBytes(Paths.get("tests/fixtures/round-ledger-vectors.json")),
+            StandardCharsets.UTF_8)).getJSONObject("bossPeak");
+        JSONArray expected = data.getJSONArray("expected"), checkpoints = data.getJSONArray("checkpoints");
+        int hp = data.getInt("hp");
+        BattleCaptureState.resetMatch();
+        byte[] scene = wrapFrame(302, buildMinimalSceneBody(6, 14, 20, null, 0, 0, null, hp, null));
+        BattleCaptureState.accept(singleFrame(1, scene));
+        for (Object item : data.getJSONArray("segments")) {
+            JSONArray segment = (JSONArray) item;
+            for (int tick = segment.getInt(0); tick <= segment.getInt(1); tick++) {
+                int total = data.getInt("damagePerTick") * tick + segment.getInt(2);
+                BattleCaptureState.accept(singleFrame(1, wrapFrame(348, buildStep348Body(tick, -1, 100, 1, 4, total))));
+                if (tick == checkpoints.getInt(0) || tick == checkpoints.getInt(1)) checkBossPeak(snapshot(), expected, tick);
+            }
+        }
+        BattleCaptureState.accept(singleFrame(1, scene));
+        BattleCaptureState.accept(singleFrame(1, wrapFrame(348, buildStep348Body(1353, -1, 0, 1, 4, 3_000_000))));
+        check(snapshot().getJSONObject("boss").getDouble("peak_dps_sec") == 135.3, "same-round short resume adds new peak");
+        for (int tick : new int[]{1300, 1360})
+            BattleCaptureState.accept(singleFrame(1, wrapFrame(348, buildStep348Body(tick, 0, 0, 1, 4, -1))));
+        checkBossPeak(snapshot(), expected, 1300);
+        BattleCaptureState.accept(singleFrame(1, wrapFrame(302, buildMinimalSceneBody(6, 15, 20, null, 0, 0, null, 1000, null))));
+        BattleCaptureState.accept(singleFrame(1, wrapFrame(348, buildStep348Body(4, 900, 100, 1, 4, 300))));
+        JSONObject next = snapshot(), rounds = next.getJSONObject("bossRounds");
+        check(rounds.getJSONObject("14").getInt("peak_dps") == expected.getInt(0)
+            && rounds.getJSONObject("15").getJSONArray("boss_timeline").length() == 1
+            && next.getJSONObject("boss").getInt("peak_dps") == 300
+            && next.getJSONObject("boss").getDouble("peak_dps_sec") == 0.4, "R15 first second, same bucket takes max");
+        BattleCaptureState.resetMatch();
     }
 
     private static void testDefeatedBossZeroSeq() throws Exception {

@@ -577,6 +577,97 @@ final class BattleCaptureState {
         }
     }
 
+    private static final class BossTimeline {
+        // 百分之一秒。原始桶只用于起点校正和击破裁剪，不进入战报。
+        static final long[] ZERO = {0, 0};
+        final List<long[]> raw = new ArrayList<>();
+        final List<long[]> points = new ArrayList<>();
+        long origin, peakTime, anchorLeft, anchorRight;
+        long peak = -1;
+
+        void align(long start, long kill) {
+            boolean trim = kill > 0 && !raw.isEmpty() && raw.get(raw.size() - 1)[0] > kill;
+            if (!trim && start == origin) return;
+            if (trim) raw.removeIf(p -> p[0] > kill);
+            origin = start;
+            points.clear();
+            peak = -1;
+            for (long[] point : raw) sample(point[0], point[1], false);
+        }
+
+        void observe(long time, long total) {
+            if (!raw.isEmpty() && time / 10 <= raw.get(raw.size() - 1)[0] / 10) {
+                long[] last = raw.get(raw.size() - 1);
+                if (total <= last[1]) return;
+                time = last[0];
+                last[1] = total;
+            } else raw.add(new long[]{time, total});
+            sample(time, total, false);
+        }
+
+        static long rate(long[] point, long[] a, long[] b) {
+            long start = point[0] - 100;
+            double base = start > a[0] ? a[1] + (b[1] - a[1]) * (double)(start - a[0]) / (b[0] - a[0]) : a[1];
+            return Math.round(Math.max(0, point[1] - base) * 10);
+        }
+
+        boolean canSkip(int i) {
+            // 只检查左沿落在两邻点之间的窗口，避免插值出更高或更早的假峰。
+            long[] a = points.get(i - 1), b = points.get(i + 1);
+            for (int j = i + 1; j < points.size(); j++) {
+                long[] p = points.get(j);
+                if (p[0] - 100 >= b[0]) break;
+                if (p[0] - 100 > a[0]) {
+                    long value = rate(p, a, b);
+                    if (value > peak || (value == peak && p[0] < peakTime)) return false;
+                }
+            }
+            return true;
+        }
+
+        void sample(long time, long total, boolean settlement) {
+            if (origin > 0) time = Math.max(10, time - origin);
+            boolean replace = !points.isEmpty() && time / 10 == points.get(points.size() - 1)[0] / 10;
+            if (replace) {
+                long[] previous = points.get(points.size() - 1);
+                time = previous[0];
+                total = Math.max(previous[1], total);
+            }
+            long[] point = {time, total};
+            // 首秒不放大；其后在左沿两端的原始桶之间插值。
+            int index = replace ? points.size() - 1 : points.size();
+            int left = index - 1;
+            while (left >= 0 && points.get(left)[0] > time - 100) left--;
+            long[] a = left < 0 ? ZERO : points.get(left), b = left + 1 < index ? points.get(left + 1) : point;
+            long value = rate(point, a, b);
+            if (value > peak) {
+                if (settlement) return;
+                peak = value;
+                peakTime = time;
+                anchorLeft = a[0];
+                anchorRight = b[0];
+            }
+            if (replace) points.set(index, point);
+            else points.add(point);
+            if (points.size() > 900) {
+                List<long[]> kept = new ArrayList<>();
+                kept.add(points.get(0));
+                for (int i = 1; i < left; i++) {
+                    long[] p = points.get(i);
+                    if (kept.get(kept.size() - 1) != points.get(i - 1) || p[0] == peakTime
+                            || p[0] == anchorLeft || p[0] == anchorRight || !canSkip(i)) kept.add(p);
+                }
+                kept.addAll(points.subList(left, points.size()));
+                points.clear();
+                points.addAll(kept);
+            }
+        }
+
+        void putPeak(JSONObject row) throws org.json.JSONException {
+            if (peak >= 0) row.put("peak_dps", (peak + 5) / 10).put("peak_dps_sec", peakTime / 100.0);
+        }
+    }
+
     private static final class BossFrames {
         Integer liveHp, countdown, cleared;
         long countdownOrder = Long.MIN_VALUE, rankOrder = Long.MIN_VALUE;
@@ -592,7 +683,7 @@ final class BattleCaptureState {
         final Map<Integer, Set<Integer>> acks = new HashMap<>();
         final Map<Integer, Integer> uplink = new HashMap<>();
         final Map<BossHitKey, Long> hits = new LinkedHashMap<>();
-        final List<long[]> timeline = new ArrayList<>(); // [百分之一秒, 累计伤害]
+        final BossTimeline timeline = new BossTimeline();
         List<Integer> official = Collections.emptyList();
 
         void notePreCombat(int seq) {
@@ -634,52 +725,39 @@ final class BattleCaptureState {
             return Math.max(1.0, (endSeq() - originSeq()) / 10.0);
         }
 
-        void noteProgress(long now) {
+        void noteProgress(long now, boolean ranked) {
             long rank = 0, sent = 0, runtime = 0;
             for (int i = 2; i < official.size(); i += 3) rank += official.get(i);
             for (int damage : uplink.values()) sent += damage;
             for (int damage : bossDamageBySeat.values()) runtime += damage;
             long dealt = liveHp != null && bossMaxHp > 0 ? bossMaxHp - liveHp : 0;
             long total = Math.max(Math.max(rank, sent), Math.max(runtime, dealt));
-            if (total <= 0) return;
-            if (bossCombatStartMs == 0) bossCombatStartMs = now;
-            int step = killSeq > 0 ? Math.min(maxStepSeq, killSeq) : maxStepSeq;
-            long end = bossCombatEndMs > 0 ? bossCombatEndMs : now;
-            long time = step > 0 ? step * 10L : Math.round(Math.max(0L, end - bossCombatStartMs) / 10.0);
-            if (!timeline.isEmpty()) {
-                long[] last = timeline.get(timeline.size() - 1);
-                if (time / 10 <= last[0] / 10) {
-                    last[1] = Math.max(last[1], total);
+            List<long[]> raw = timeline.raw;
+            timeline.align(originSeq() * 10L, killSeq * 10L);
+            if (killSeq > 0 && maxStepSeq > killSeq) {
+                if (ranked && (rankOrder >> 32) > killSeq) {
+                    // 结算榜仅补正累计值，不参与击破前的峰值竞争。
+                    if (!timeline.points.isEmpty() && rank > timeline.points.get(timeline.points.size() - 1)[1])
+                        timeline.sample(killSeq * 10L, rank, true);
                     return;
                 }
+                total = dealt;
             }
-            // 对齐 PC：保留首尾，旧点隔点压缩，最近的采样仍为 10 Hz。
-            if (timeline.size() >= 900) {
-                int write = 1;
-                for (int i = 2; i < timeline.size() - 1; i += 2) timeline.set(write++, timeline.get(i));
-                timeline.subList(write, timeline.size() - 1).clear();
-            }
-            timeline.add(new long[]{time, total});
+            if (total <= 0 || (killSeq > 0 && !raw.isEmpty() && total <= raw.get(raw.size() - 1)[1])) return;
+            if (bossCombatStartMs == 0) bossCombatStartMs = now;
+            int step = killSeq > 0 ? killSeq : maxStepSeq;
+            long end = bossCombatEndMs > 0 ? bossCombatEndMs : now;
+            long time = step > 0 ? step * 10L : Math.round(Math.max(0L, end - bossCombatStartMs) / 10.0);
+            timeline.observe(time, total);
         }
 
-        JSONArray timelineJson() throws org.json.JSONException {
+        void putTimeline(JSONObject row) throws org.json.JSONException {
+            timeline.align(originSeq() * 10L, killSeq * 10L);
+            if (timeline.points.isEmpty()) return;
             JSONArray result = new JSONArray();
-            long origin = originSeq() * 10L;
-            long limit = Math.max(10, endSeq() * 10L - origin);
-            long lastBucket = -1;
-            for (long[] point : timeline) {
-                long time = point[0];
-                if (origin > 0) time = Math.max(10, time - origin);
-                if (origin > 0 || killSeq > 0) time = Math.min(limit, time);
-                if (time / 10 <= lastBucket) {
-                    JSONArray last = result.getJSONArray(result.length() - 1);
-                    last.put(1, Math.max(last.getLong(1), point[1]));
-                } else {
-                    result.put(new JSONArray().put(time / 100.0).put(point[1]));
-                    lastBucket = time / 10;
-                }
-            }
-            return result;
+            for (long[] point : timeline.points) result.put(new JSONArray().put(point[0] / 100.0).put(point[1]));
+            row.put("boss_timeline", result);
+            timeline.putPeak(row);
         }
     }
 
@@ -1234,7 +1312,7 @@ final class BattleCaptureState {
         boolean closed, incomplete, midJoin = true;
         Object stream;
         LedgerRound row;
-        StrongholdWireDecoder.Event shop;
+        StrongholdWireDecoder.Event shop, refreshBase;
         final JSONArray history = new JSONArray();
         final List<StrongholdWireDecoder.Event> pending = new ArrayList<>();
         final Set<Integer> seen = new HashSet<>();
@@ -1243,6 +1321,7 @@ final class BattleCaptureState {
 
         void disconnect() {
             pending.clear();
+            refreshBase = null;
             shop = null;
             candidate = "";
         }
@@ -1385,6 +1464,36 @@ final class BattleCaptureState {
             return result;
         }
 
+        Map<Integer, Integer> shelf(StrongholdWireDecoder.Event ev) {
+            Map<Integer, Integer> slots = new HashMap<>();
+            for (int[] item : ev.shopGoodsBySeat.get(seat)) slots.put(item[0], item[2]);
+            return slots;
+        }
+
+        void refresh(StrongholdWireDecoder.Event ev) {
+            // 315 无请求号，重复原帧可等待，第一帧有效变化必须一次性结清或作废。
+            StrongholdWireDecoder.Event base = refreshBase;
+            StrongholdWireDecoder.Economy before = base.economy.get(seat), after = ev.economy.get(seat);
+            int delta = after.coin - before.coin, spent = after.spentTotal - before.spentTotal;
+            int free = after.freeRefresh - before.freeRefresh;
+            boolean rolled = !ev.refreshSeqBySeat.get(seat).equals(base.refreshSeqBySeat.get(seat))
+                || !shelf(ev).equals(shelf(base));
+            boolean conflict = after.level != before.level || !ev.pieceIds.get(seat).equals(base.pieceIds.get(seat))
+                || !ev.equipInstToIdentBySeat.get(seat).equals(base.equipInstToIdentBySeat.get(seat))
+                || !ev.pieceEquipsBySeat.get(seat).equals(base.pieceEquipsBySeat.get(seat));
+            if (delta == 0 && spent == 0 && free == 0 && !rolled && !conflict) return;
+            refreshBase = null;
+            if (conflict || (spent != 0 && spent != -delta)) return;
+            boolean paid = delta < 0 && -delta == before.refreshCost && (rolled || free != 0 || spent > 0);
+            if (paid || (delta == 0 && (rolled || free < 0))) {
+                Map<String, Object> tx = new LinkedHashMap<>();
+                tx.put("a", paid ? "refresh" : "free_refresh");
+                tx.put("d", delta);
+                tx.put("b", after.coin);
+                row.tx.add(tx);
+            }
+        }
+
         boolean change(StrongholdWireDecoder.Event req, StrongholdWireDecoder.Event ev, Map<String, Object> tx) {
             StrongholdWireDecoder.Economy before = shop.economy.get(seat), after = ev.economy.get(seat);
             int delta = after.coin - before.coin;
@@ -1393,11 +1502,6 @@ final class BattleCaptureState {
             Map<Integer, Integer> pieces = shop.pieceIds.get(seat), next = ev.pieceIds.get(seat);
             Map<Integer, Integer> equips = shop.equipInstToIdentBySeat.get(seat), inventory = ev.equipInstToIdentBySeat.get(seat);
             switch (req.messageId) {
-                case 315:
-                    if (delta > 0 || (ev.refreshSeqBySeat.get(seat) != shop.refreshSeqBySeat.get(seat) + 1
-                            && after.freeRefresh >= before.freeRefresh)) return false;
-                    tx.put("a", delta == 0 ? "free_refresh" : "refresh");
-                    break;
                 case 321:
                     if (delta > 0 || after.level != before.level + 1) return false;
                     tx.put("a", delta == 0 ? "free_upgrade" : "upgrade");
@@ -1463,7 +1567,7 @@ final class BattleCaptureState {
                     tx.put("a", "choice");
                     tx.put("option", req.option);
                 } else if ((ev.messageId == 354 && mid == 317 && ev.reqSeq == req.reqSeq)
-                        || (ev.messageId == 306 && (mid == 315 || mid == 321 || mid == 323 || mid == 325))) {
+                        || (ev.messageId == 306 && (mid == 321 || mid == 323 || mid == 325))) {
                     if (!change(req, ev, tx)) continue;
                 } else continue;
                 pending.remove(i);
@@ -1560,6 +1664,7 @@ final class BattleCaptureState {
             String stage = scene ? ev.phase : "prep";
             if (number < 1 || number > 15 || (row != null && number < row.number)) return;
             if (economy != null && economy.round != number) economy = null;
+            if (ev.messageId != 306) refreshBase = null;
             boolean fresh = row == null || row.number != number;
             if (ev.messageId == 354) {
                 if (confirmedPurchases.contains(ev.reqSeq)) return;
@@ -1573,6 +1678,7 @@ final class BattleCaptureState {
             if (fresh) {
                 if (shop != null && economy != null) checkDolls(ev, null);
                 pending.clear();
+                refreshBase = null;
                 shop = null;
                 boolean opening = scene && ("prep".equals(stage) || "special_prep".equals(stage));
                 LedgerRound next = new LedgerRound(number, stage, observed,
@@ -1597,6 +1703,7 @@ final class BattleCaptureState {
             if (!Boolean.TRUE.equals(row.alive)) return;
             if (economy != null && (row.preparing() || row.fighting)) {
                 if (row.preparing() || atStart) {
+                    if (refreshBase != null) refresh(ev);
                     if (shop != null) checkDolls(ev, ev.messageId == 306 ? ack(ev) : null);
                     balance(ev, economy);
                 }
@@ -1665,10 +1772,19 @@ final class BattleCaptureState {
                     stateVersion++;
                 }
             }
-            if (row == null || !Boolean.TRUE.equals(row.alive)) return;
+            if (row == null || !Boolean.TRUE.equals(row.alive)) {
+                refreshBase = null;
+                return;
+            }
+            if (mid == 376 || ((mid == 320 || mid == 332) && ev.seat == seat)) refreshBase = null;
             if (row.preparing()) {
                 if (shop != null && (mid == 315 || mid == 317 || mid == 319 || mid == 321 || mid == 323
                         || mid == 325 || mid == 331)) {
+                    if (mid == 315) {
+                        refreshBase = refreshBase == null && pending.isEmpty() ? shop : null;
+                        return;
+                    }
+                    refreshBase = null;
                     if (mid == 317 && (confirmedPurchases.contains(ev.reqSeq)
                             || pending.stream().anyMatch(req -> req.messageId == 317 && req.reqSeq == ev.reqSeq))) return;
                     if (mid == 331) for (StrongholdWireDecoder.Event req : pending)
@@ -2977,7 +3093,7 @@ final class BattleCaptureState {
                             if (bossCombatEndMs == 0) bossCombatEndMs = now;
                         }
                         bossFrames.liveHp = defeatedBossRounds.contains(bossRoundNumber) ? 0 : hp;
-                        bossFrames.noteProgress(now);
+                        bossFrames.noteProgress(now, false);
                         changed = true;
                     }
                     if (group == 1 || group == 2) {
@@ -3003,11 +3119,11 @@ final class BattleCaptureState {
                     }
                     bossFrames.official = p;
                     bossFrames.rankOrder = order;
-                    bossFrames.noteProgress(now);
+                    bossFrames.noteProgress(now, true);
                     changed = true;
                 }
             }
-            if (uplink && stepHadDamage) bossFrames.noteProgress(now);
+            if (uplink && stepHadDamage) bossFrames.noteProgress(now, false);
             if (!uplink && step.seq > 0 && step.seq <= 36000 && !stepHadDamage
                     && (stepProvedZeroDamage
                         || (bossFrames.combatStartSeq == 0 && step.seq <= 30)
@@ -3350,7 +3466,7 @@ final class BattleCaptureState {
                 changed = true;
             }
             bossLastMs = now;
-            if (bossRoundNumber > 0 && currentRound == bossRoundNumber) bossFrames.noteProgress(now);
+            if (bossRoundNumber > 0 && currentRound == bossRoundNumber) bossFrames.noteProgress(now, false);
             long curSec = (bossLastMs - bossStartMs) / 1000L;
             if (curSec != prevSec) changed = true;
         }
@@ -3860,7 +3976,7 @@ final class BattleCaptureState {
                 addBossOperator(entry, hit.player, hit.attacker, hit);
                 uplinkRows.put(entry);
             }
-            if (!bossFrames.timeline.isEmpty()) row.put("boss_timeline", bossFrames.timelineJson());
+            bossFrames.putTimeline(row);
             for (Map.Entry<Integer, Set<Integer>> e : bossFrames.acks.entrySet()) {
                 if (e.getValue().isEmpty()) continue;
                 int matched = 0;
@@ -4340,6 +4456,7 @@ final class BattleCaptureState {
             bossObj.put("teamDamage", snap.boss.teamDamage);
             bossObj.put("teamDps", snap.boss.teamDps);
             bossObj.put("elapsedSec", snap.boss.elapsedSec);
+            if (currentRound == bossRoundNumber) bossFrames.timeline.putPeak(bossObj);
             JSONArray bpArr = new JSONArray();
             for (BossPlayerRow bp : snap.boss.players) {
                 bpArr.put(new JSONObject()

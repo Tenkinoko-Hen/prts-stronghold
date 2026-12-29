@@ -701,6 +701,19 @@ class CaptureProtocolVectorTests(unittest.TestCase):
                     self.assertEqual(1, analyzer.tcp_gap_resumes)
             return analyzer.snapshot(False)['round_ledger']['rounds'][-1]
 
+        for paid in sequences['paid']:
+            steps = f"{sequences['twoFree']} {paid} {paid}"
+            expected = [[10, 1], [7, 0, 8], [7, 0, 8], [6, -1, 7]]
+            if paid == 'rollGift':
+                steps += ' refresh rollFollow rollFollow'
+                expected.append([7, 0, 7])
+            row = play(steps)
+            self.assertEqual(expected, row[10], paid)
+            self.assertEqual(row[5] - row[4], sum(tx[1] for tx in row[10] if tx[0] != 10))
+        for interruption in sequences['interrupted']:
+            row = play(f"{sequences['twoFree']} {interruption} rollFollow")
+            self.assertEqual([[10, 1], [7, 0, 8], [7, 0, 8]], row[10], interruption)
+        self.assertEqual([], play(sequences['twoFree'] + ' next rollNext')[10])
         for key in ('oldThenNew', 'wrongThenBuy', 'redeliver'):
             row = play(sequences[key])
             self.assertEqual((4, [-2, -2]), (row[5], [tx[1] for tx in row[10]]), key)
@@ -1583,6 +1596,57 @@ class RealtimeFrameTests(unittest.TestCase):
         sparse = build_protocol_telemetry({'rounds': {14: {'boss_hp': 10_000, 'boss_timeline': [[4, 4001]]}}})
         self.assertEqual(sparse['timeline'][0]['dps'], 1000.3)
 
+    def test_boss_raw_peak_survives_compaction_reconnect_and_retroactive_kill(self):
+        from electron.prts_battle_core.combat_meter import build_protocol_telemetry
+
+        vector = json.loads((Path(__file__).parent / 'fixtures/round-ledger-vectors.json').read_text(encoding='utf8'))['bossPeak']
+        match = MatchStats()
+        match.set_phase(14, 'boss')
+        match.set_boss_hp(14, vector['hp'])
+
+        def check_curve():
+            report = match.snapshot()
+            row = report['rounds'][14]
+            telemetry = build_protocol_telemetry(report)
+            for snap in (row, telemetry, telemetry['rounds']['14']):
+                self.assertEqual(vector['expected'], [snap['peak_dps'], snap['peak_dps_sec']])
+            points = row['boss_timeline']
+            self.assertLessEqual(len(points), 900)
+            self.assertTrue({0.1, 20.7, 20.9, 21.8}.issubset(t for t, _ in points))
+            peak = max(telemetry['timeline'], key=lambda p: p['dps'])
+            self.assertEqual(vector['expected'], [peak['dps'], peak['t']])
+            return points
+
+        for begin, end, extra in vector['segments']:
+            for seq in range(begin, end + 1):
+                total = vector['damagePerTick'] * seq + extra
+                match.add_step(14, seq, [(20, (1, 42, total))])
+                if seq in vector['checkpoints']:
+                    points = check_curve()
+                    self.assertEqual([seq / 10, total], points[-1])
+                    self.assertEqual([s / 10 for s in range(seq - 10, seq + 1)], [t for t, _ in points[-11:]])
+
+        resumed = MatchStats()
+        resumed.set_phase(14, 'boss')
+        resumed.add_step(14, 1353, [(20, (1, 42, 3_000_000))])
+        match.merge_reconnect(resumed)
+        self.assertEqual(135.3, match.snapshot()['rounds'][14]['peak_dps_sec'])
+        match.add_step(14, 1300, [(8, (0, 1))])
+        match.add_step(14, 1360, [(8, (0, 1))])
+        self.assertEqual([130.0, vector['hp']], check_curve()[-1])
+        match.merge_reconnect(resumed)
+        self.assertEqual([130.0, vector['hp']], check_curve()[-1])
+
+        match.set_phase(15, 'boss')
+        waiting = build_protocol_telemetry(match.snapshot())
+        self.assertNotIn('peak_dps', waiting)
+        self.assertEqual([], waiting['timeline'])
+        match.set_boss_hp(15, 1000)
+        match.add_step(15, 4, [(8, (900, 1)), (20, (1, 42, 300))])
+        tele = build_protocol_telemetry(match.snapshot())
+        self.assertEqual(vector['expected'][0], tele['rounds']['14']['peak_dps'])
+        self.assertEqual((300, 0.4, 1), (tele['peak_dps'], tele['peak_dps_sec'], len(tele['timeline'])))
+
     def test_kill_confirmation_skips_flat_tail_but_keeps_late_damage(self):
         match = MatchStats()
         match.set_phase(14, 'boss')
@@ -1595,6 +1659,9 @@ class RealtimeFrameTests(unittest.TestCase):
         self.assertEqual(row['boss_timeline'], [[1.0, 1000.0]])
         match.add_step(14, 31, [(20, (1, 42, 1100))])
         self.assertEqual(match.snapshot()['rounds'][14]['boss_timeline'], [[1.0, 1000.0], [2.0, 1100.0]])
+        match.add_step(14, 32, [(20, (1, 42, 5000))])
+        row = match.snapshot()['rounds'][14]
+        self.assertEqual((1000, 1.0), (row['peak_dps'], row['peak_dps_sec']))
 
     def test_live_shop_upgrade_and_board_without_piece_ids(self):
         match = MatchStats()

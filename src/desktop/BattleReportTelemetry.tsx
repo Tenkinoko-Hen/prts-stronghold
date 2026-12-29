@@ -104,7 +104,7 @@ export interface DpsAreaChartModel {
   mode: 'sparse' | 'high_freq';
   samples: TimelinePoint[];
   windowed: boolean;
-  peakPt: TimelinePoint;
+  peakPt: DpsSeriesPoint & { total?: number };
   sustainedPoints: DpsSeriesPoint[];
   envelopePoints: DpsSeriesPoint[] | null;
   showPointMarkers: boolean;
@@ -161,6 +161,7 @@ export function buildDpsAreaChartModel(
   timeline: TimelinePoint[],
   targetBuckets?: number,
   protocol = true,
+  recordedPeak?: DpsSeriesPoint,
 ): DpsAreaChartModel {
   const series = normalizeDpsTimeline(timeline, protocol);
   const sorted = series.samples;
@@ -168,7 +169,7 @@ export function buildDpsAreaChartModel(
     return {
       ...series,
       mode: 'sparse',
-      peakPt: { t: 0, dps: 0, total: 0 },
+      peakPt: recordedPeak ?? { t: 0, dps: 0, total: 0 },
       sustainedPoints: [],
       envelopePoints: null,
       showPointMarkers: false,
@@ -177,10 +178,10 @@ export function buildDpsAreaChartModel(
     };
   }
 
-  const peakPt = sorted.reduce((best, p) => (p.dps > best.dps ? p : best));
+  const peakPt = recordedPeak ?? sorted.reduce((best, p) => (p.dps > best.dps ? p : best));
   const firstT = Math.max(0, sorted[0].t);
   const lastT = Math.max(firstT, sorted[sorted.length - 1].t);
-  const maxT = Math.max(1, lastT);
+  const maxT = Math.max(1, lastT, peakPt.t);
 
   if (sorted.length <= 20) {
     const sustainedPoints: DpsSeriesPoint[] = sorted.map(p => ({
@@ -1399,7 +1400,9 @@ export function buildDpsReadout(
 ) {
   const protocol = snapshot?.coverage === 'protocol' || snapshot?.source === 'protocol_wire';
   const teamReference = protocol && seatFilter !== 'all';
-  const model = buildDpsAreaChartModel(snapshot?.timeline ?? [], undefined, protocol);
+  const peak = snapshot?.peakDps !== undefined && snapshot.peakDpsSec !== undefined
+    ? { dps: snapshot.peakDps, t: snapshot.peakDpsSec } : undefined;
+  const model = buildDpsAreaChartModel(snapshot?.timeline ?? [], undefined, protocol, peak);
   const attributed = (snapshot?.operators ?? []).reduce((sum, op) => sum + op.totalDamage, 0);
   let chartAvgDps = avgDps;
   if (protocol) {
@@ -1411,7 +1414,7 @@ export function buildDpsReadout(
   }
   const last = model.samples.at(-1);
   const noSamples = protocol ? null : avgDps;
-  const peakDps = last ? model.peakPt.dps : noSamples;
+  const peakDps = last || peak ? model.peakPt.dps : noSamples;
   const currentDps = live ? last?.dps ?? noSamples
     : model.samples.reduce<number | null>((rate, p) => p.dps > 0 ? p.dps : rate, null);
   const title = teamReference ? '全队 DPS 走势（单席无独立逐秒曲线）' : live ? '实时 DPS 走势' : 'DPS 走势';
@@ -1551,6 +1554,7 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
     && !isBossDefeated && !activeBossRow?.bossEnded
     && (!protocolBoss || (report.current === activeBossRoundNo && report.livePhase === 'boss'));
   const dps = buildDpsReadout(chartSnap, seatFilter, liveDps, avgDps);
+  const curveOnly = !visibleOps.length && protocolBoss && dps.model.samples.length >= 2;
   const roundPrefix = cumulative ? `R${activeBossRoundNo} ` : '';
   const roundTime = chartSnap?.logicSeconds != null ? `${secFmt.format(chartSnap.logicSeconds)}s` : '时长未采集';
   const chartTitle = protocolBoss ? `${dps.title} · R${activeBossRoundNo} 首领 (${roundTime})` : dps.title;
@@ -1733,11 +1737,11 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
       )}
 
       {/* Dual Visual Charts: Trend Area SVG + Composition Donut SVG */}
-      {visibleOps.length > 0 && (
-        <div className="d-tele-charts-grid">
+      {(visibleOps.length > 0 || curveOnly) && (
+        <div className={curveOnly ? undefined : 'd-tele-charts-grid'}>
           <DpsAreaChart model={dps.model} title={chartTitle} operators={visibleOps} avgDps={dps.chartAvgDps}
             averageLabel={dps.teamReference || cumulative ? '本轮全队均值' : '全程均值'} chart={chart} />
-          <CompositionDonut operators={visibleOps} totalDamage={totalMetricSum} shareDenom={operatorShareDenom} metric={metric} midstream={midstream} isProtocolPartial={isCoopBossProtocolTele} chart={chart} />
+          {!curveOnly && <CompositionDonut operators={visibleOps} totalDamage={totalMetricSum} shareDenom={operatorShareDenom} metric={metric} midstream={midstream} isProtocolPartial={isCoopBossProtocolTele} chart={chart} />}
         </div>
       )}
 
@@ -1960,7 +1964,7 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
         </section>
       )}
 
-      {visibleOps.length === 0 && (
+      {visibleOps.length === 0 && !curveOnly && (
         <section className="d-tele-empty is-compact">
           <Cpu size={18} />
           <div>

@@ -4,6 +4,7 @@ import reportEnemyNames from '../mobile/reportEnemyNames.json';
 import { getActiveSeasonCatalog } from '../data/seasonCatalog';
 import strongholdChessCatalogJson from '../data/strongholdChessCatalog.json';
 import {
+  readBossRoundCurves,
   readCombatTelemetry,
   readDeckPool,
   readSeatLineups,
@@ -998,7 +999,7 @@ export function readBattleReport(input: unknown, options?: ReadBattleReportOptio
     }
   }
   const deckPool = readDeckPool(root.deck_pool);
-  const telemetry = readCombatTelemetry(root.telemetry);
+  const telemetry = readCombatTelemetry(root.telemetry) ?? readBossRoundCurves(rounds, mode);
   const selfOperatorPeaks: SelfOperatorPeak[] = array(root.self_operator_peaks ?? root.selfOperatorPeaks).flatMap(item => {
     const row = object(item);
     if (!row) return [];

@@ -26,6 +26,109 @@ MIN_ACTIVE_DIVISOR = 1.0 / LOGIC_TICKS_PER_SECOND
 MIN_PULSE_DIVISOR = 0.25
 
 
+class BossTimeline:
+    """按百分之一秒记时；原始桶只供击破裁剪、重连和起点校正，战报只写保留点。"""
+
+    def __init__(self):
+        self.raw: list[tuple[int, int]] = []
+        self.points: list[tuple[int, int]] = []
+        self.origin = 0
+        self.peak = -1
+        self.peak_time = 0
+        self.anchors = ()
+
+    def observe(self, time, total):
+        if self.raw and time // 10 <= self.raw[-1][0] // 10:
+            time, previous = self.raw[-1]
+            if total <= previous:
+                return
+            self.raw[-1] = (time, total)
+        else:
+            self.raw.append((time, total))
+        self._sample(time, total)
+
+    def align(self, origin, kill, incoming=()):
+        if not incoming and origin == self.origin and not (kill and self.raw and self.raw[-1][0] > kill):
+            return
+        raw = sorted(self.raw + incoming) if incoming else self.raw
+        self.raw = []
+        self.points.clear()
+        self.peak = -1
+        self.origin = origin
+        for time, total in raw:
+            if kill and time > kill:
+                break
+            if incoming and self.raw and total < self.raw[-1][1]:
+                continue
+            self.observe(time, total)
+
+    @staticmethod
+    def _rate(point, left, right):
+        time, total = point
+        start = time - 100
+        t0, d0 = left
+        t1, d1 = right
+        base = d0 + (d1 - d0) * (start - t0) / (t1 - t0) if start > t0 else d0
+        return int(max(0, total - base) * 10 + 0.5)
+
+    def _can_skip(self, i):
+        # 删点只会影响左沿落在两邻点之间的窗口，不能插值出更高或更早的假峰。
+        a, b = self.points[i - 1], self.points[i + 1]
+        for j in range(i + 1, len(self.points)):
+            p = self.points[j]
+            if p[0] - 100 >= b[0]:
+                break
+            if p[0] - 100 > a[0]:
+                rate = self._rate(p, a, b)
+                if rate > self.peak or (rate == self.peak and p[0] < self.peak_time):
+                    return False
+        return True
+
+    def _sample(self, time, total, *, settlement=False):
+        points = self.points
+        if self.origin:
+            time = max(10, time - self.origin)
+        replace = points and time // 10 == points[-1][0] // 10
+        if replace:
+            time, previous = points[-1]
+            total = max(previous, total)
+        point = (time, total)
+        # 只回看最近一秒及其左邻点。首秒用整秒作分母，缺点时在左沿线性插值。
+        index = len(points) - 1 if replace else len(points)
+        left = index - 1
+        while left >= 0 and points[left][0] > time - 100:
+            left -= 1
+        a = points[left] if left >= 0 else (0, 0)
+        b = points[left + 1] if left + 1 < index else point
+        rate = self._rate(point, a, b)
+        if rate > self.peak:
+            if settlement:
+                return
+            self.peak, self.peak_time = rate, time
+            self.anchors = (a[0], b[0], time)
+        if replace:
+            points[-1] = point
+        else:
+            points.append(point)
+        if len(points) > 900:
+            kept = [points[0]]
+            for i in range(1, left):
+                if kept[-1] != points[i - 1] or points[i][0] in self.anchors or not self._can_skip(i):
+                    kept.append(points[i])
+            self.points = kept + points[left:]
+
+    def settle(self, time, total):
+        # 结算榜能补正最后的累计伤害，但不能提供击破前逐秒伤害的证据。
+        if self.points and total > self.points[-1][1]:
+            self._sample(time, total, settlement=True)
+
+    def snapshot(self):
+        if not self.points:
+            return {}
+        return dict(boss_timeline=[[t / 100, d] for t, d in self.points],
+                    peak_dps=(self.peak + 5) // 10, peak_dps_sec=self.peak_time / 100)
+
+
 @dataclass
 class UnitSample:
     """Single-frame snapshot of one allied unit or stage device."""
@@ -604,7 +707,7 @@ def build_protocol_telemetry(match_snapshot: Mapping) -> dict | None:
 
     operator_totals: dict[tuple[int, str], dict] = {}
     round_snaps: dict[str, dict] = {}
-    latest_timeline: list[dict] = []
+    latest_curve = {"timeline": []}
     enemy_pool = None
     defeated_rounds = {int(r) for r in (match_snapshot.get("defeated_boss_rounds") or ()) if str(r).isdigit()}
 
@@ -627,9 +730,6 @@ def build_protocol_telemetry(match_snapshot: Mapping) -> dict | None:
                 dps = v if t < 1.0 else window.rate_at(t)
                 # 非负速率按前端 Math.round 取一位，避免 Python 半偶舍入造成跨端差异。
                 round_tl.append({"t": t, "dps": int(dps * 10 + 0.5) / 10, "total": v})
-        if round_tl:
-            latest_timeline = round_tl
-
         # Merge official ranked rows (op=20) with uplink hits (341 op=3) per round without
         # dropping seats absent from boss_official or double-counting operators present in both.
         round_ops: dict[tuple[int, str], dict] = {}
@@ -765,7 +865,10 @@ def build_protocol_telemetry(match_snapshot: Mapping) -> dict | None:
         r_boss_hp = row.get("boss_hp")
         if not isinstance(r_boss_hp, (float, int)) or r_boss_hp <= 0:
             r_boss_hp = None
-        if round_ops or r_boss_hp:
+        if round_ops or r_boss_hp or round_tl or (round_snaps and row.get("phase") == "boss"):
+            latest_curve = {"timeline": round_tl}
+            if "peak_dps" in row and "peak_dps_sec" in row:
+                latest_curve.update(peak_dps=row["peak_dps"], peak_dps_sec=row["peak_dps_sec"])
             r_list = sorted(round_ops.values(), key=lambda r: (-r["total_damage"], r["char_id"], r["seat"]))
             r_total = round(sum(r["total_damage"] for r in r_list), 1)
             for r in r_list:
@@ -807,7 +910,7 @@ def build_protocol_telemetry(match_snapshot: Mapping) -> dict | None:
                 "operators": r_list,
                 "stage_devices": [],
                 "enemy_pool": r_pool,
-                "timeline": round_tl,
+                **latest_curve,
                 "rounds": {},
             }
 
@@ -835,7 +938,7 @@ def build_protocol_telemetry(match_snapshot: Mapping) -> dict | None:
         "operators": operators,
         "stage_devices": [],
         "enemy_pool": enemy_pool,
-        "timeline": latest_timeline,
+        **latest_curve,
         "rounds": round_snaps,
     }
 
@@ -958,7 +1061,8 @@ class ArenaTelemetryCoordinator:
             history = {**protocol_rounds, **{str(k): v for k, v in self._round_archives.items()}}
             for key in authoritative & protocol_rounds.keys():
                 wire = protocol_rounds[key]
-                fields = {field: wire[field] for field in ("enemy_pool", "timeline", "team_total_damage")}
+                fields = {field: wire[field] for field in (
+                    "enemy_pool", "timeline", "team_total_damage", "peak_dps", "peak_dps_sec") if field in wire}
                 history[key] = {**history[key], **fields}
                 if use_live and str(round_no) == key:
                     telemetry.update(fields)

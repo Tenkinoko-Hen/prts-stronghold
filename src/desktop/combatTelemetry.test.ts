@@ -20,6 +20,8 @@ import {
 import { BossDamage } from './BattleReportPanels';
 import { NpcapSetupBanner } from './NpcapSetupBanner';
 import { updateLiveReport } from './battleReports';
+import { ReportPersistence } from './useReportPersistence';
+import { bossPeak } from '../../tests/fixtures/round-ledger-vectors.json';
 import { SeatTelemetryStrip } from './SeatTelemetryStrip';
 import {
   SCOPE_LABELS,
@@ -1663,6 +1665,85 @@ test('协议新旧战报共用 1s 窗：开场不放大、跨采样插值、旧�
   })));
   assert.equal(burst.maxDps, 336_000);
   assert.equal(burst.peakPt.dps, burst.maxDps);
+});
+
+test('协议首领原始峰值独立于抽稀曲线，旧战报与无效峰值仍按留存采样计算', () => {
+  const timeline = bossPeak.segments.flatMap(([begin, end, extra]) =>
+    Array.from({ length: end - begin + 1 }, (_, i) => ({
+      t: (begin + i) / 10, total: (begin + i) * bossPeak.damagePerTick + extra, dps: 0,
+    })));
+  assert.equal(timeline.length, 1351);
+  const [peak_dps, peak_dps_sec] = bossPeak.expected;
+  const raw = { source: 'protocol_wire', coverage: 'protocol', scope: 'coop_boss', logic_seconds: 135.2 };
+  for (const [index, tick] of bossPeak.checkpoints.entries()) {
+    const kept = timeline.filter((p, i) => p.t <= tick / 10 &&
+      (i % (2 << index) === 0 || [20.7, 20.9, 21.8].includes(p.t) || p.t >= tick / 10 - 1));
+    assert.ok(kept.length <= 900);
+    const sampled = buildDpsAreaChartModel(kept).peakPt;
+    assert.deepEqual([sampled.dps, sampled.t], bossPeak.expected);
+  }
+  const sparse = [timeline[0], timeline.at(-1)!];
+  const readout = (extra: object) => buildDpsReadout(
+    readCombatTelemetry({ ...raw, timeline: sparse, ...extra }), 'all', false, null);
+  const captured = readout({ peak_dps, peak_dps_sec });
+  assert.equal(captured.peakDps, peak_dps);
+  assert.equal(captured.model.peakPt.t, peak_dps_sec);
+  const sampled = buildDpsAreaChartModel(sparse).peakPt.dps;
+  assert.notEqual(sampled, peak_dps);
+  for (const extra of [{}, { peak_dps }, { peak_dps: -1, peak_dps_sec }, { peak_dps, peak_dps_sec: 136 }]) {
+    assert.equal(readout(extra).peakDps, sampled);
+  }
+  assert.equal(readout({ peak_dps: 0, peak_dps_sec: 0 }).peakDps, 0);
+  const report = readBattleReport({
+    capture: { match: 12, round: 14, phase: 'boss' }, players: { 1: '' },
+    rounds: { 14: { phase: 'boss', boss_duration: 135.2, peak_dps, peak_dps_sec, boss_timeline: sparse.map(p => [p.t, p.total]) } },
+  });
+  assert.equal(report.telemetry!.rounds[14].peakDpsSec, 21.8);
+  assert.ok(renderToStaticMarkup(createElement(BattleReportTelemetry, { report }))
+    .includes(`峰值 ${formatTelemetryRate(peak_dps)} @ 21.8s`));
+  const legacy = readBattleReport({
+    capture: { match: 12, round: 14, phase: 'boss' }, players: { 1: '' },
+    rounds: { 14: { phase: 'boss', boss_duration: 135.2, boss_timeline: sparse.map(p => [p.t, p.total]) } },
+  });
+  assert.equal(legacy.telemetry!.rounds[14].peakDps, undefined);
+  assert.equal(buildDpsReadout(legacy.telemetry, 'all', false, null).peakDps, sampled);
+  const waiting = readBattleReport({
+    capture: { match: 12, round: 15, phase: 'boss' }, players: { 1: '' },
+    rounds: {
+      14: { phase: 'settle', peak_dps, peak_dps_sec, boss_timeline: sparse.map(p => [p.t, p.total]) },
+      15: { phase: 'boss', boss_hp: 2_000_000 },
+    },
+  }).telemetry!;
+  assert.equal(waiting.rounds[14].peakDps, peak_dps);
+  assert.equal(waiting.peakDps, undefined);
+  assert.equal(buildDpsReadout(waiting.rounds[15], 'all', true, null).peakDps, null);
+});
+
+test('保存指纹识别只变更峰值或时刻的单轮与最新轮快照，重复快照不重写', async () => {
+  const config = { dir: '', defaultDir: '', isCustom: false, count: 0, maxCount: 100 };
+  let saves = 0;
+  const noop = () => {};
+  const persistence = new ReportPersistence({
+    load: async () => ({ config, records: [] }),
+    save: async () => { saves++; return { ok: true }; },
+    remove: async () => ({ ok: true }), openDir: async () => true, resetDir: async () => ({ config }),
+    chooseDir: async () => ({ config, canceled: true, migratedCount: 0 }),
+  }, noop, noop, noop, noop, noop, noop);
+  await persistence.restore('load');
+  const entry = updateLiveReport({ history: [] }, bossDpsFixture(), 1, 1000).live!;
+  const persist = () => persistence.persist([structuredClone(entry)]);
+  await persist();
+  const snap = entry.report.telemetry!;
+  Object.assign(snap.rounds[14], { peakDps: 2000, peakDpsSec: 1 });
+  await persist();
+  snap.rounds[14].peakDpsSec = 1.1;
+  await persist();
+  Object.assign(snap, { peakDps: 3000, peakDpsSec: 2 });
+  await persist();
+  snap.peakDps = 4000;
+  await persist();
+  await persist();
+  assert.equal(saves, 5);
 });
 
 function bossDpsFixture() {

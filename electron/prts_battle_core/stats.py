@@ -7,6 +7,7 @@ import struct
 from time import monotonic
 from typing import Iterable, Mapping
 from . import operator_catalog as _op_catalog
+from .combat_meter import BossTimeline
 from .operator_catalog import (
     CHESS_BY_IDENTIFIER,
     TRAP_BY_IDENTIFIER,
@@ -223,8 +224,12 @@ class RoundStats:
     boss_last_at: float | None = None
     boss_combat_started_at: float | None = None
     boss_combat_ended_at: float | None = None
-    boss_timeline: list[tuple[float, float]] = field(default_factory=list)
+    boss_timeline: BossTimeline = field(default_factory=BossTimeline)
     seat_loadouts: dict[int, dict] = field(default_factory=dict)
+
+    def align_boss_timeline(self, incoming=()):
+        origin, _, _ = self.resolve_boss_combat_window()
+        self.boss_timeline.align(origin * 10, (self.boss_kill_seq or 0) * 10, incoming)
 
     def note_boss_pre_combat_seq(self, seq: int) -> None:
         if not (0 < seq <= 36000):
@@ -336,6 +341,7 @@ class RoundLedger:
 
     def _clear_round(self):
         self.shop = None
+        self.refresh_base = None
         self.pending = []
         self.bonds = {}
         self.live = {}
@@ -346,6 +352,7 @@ class RoundLedger:
 
     def disconnect(self):
         self.pending.clear()
+        self.refresh_base = None
         self.shop = None
         self.candidate = ''
 
@@ -474,17 +481,31 @@ class RoundLedger:
         return dict(k='equip' if equip else 'op', id=ident, n=meta['name'] if meta else '',
                     g=meta['is_golden'] if meta else None)
 
+    def _refresh(self, new):
+        # 315 没有请求号。只允许完全相同的重播帧继续等待，不能滚动扣款基线。
+        old = self.refresh_base
+        delta = new['coin'] - old['coin']
+        spent = new['spent_total'] - old['spent_total']
+        free = new['free_refresh_cnt'] - old['free_refresh_cnt']
+        rolled = (new['refresh_seq'] != old['refresh_seq']
+                  or {g['slot']: g['chess_id'] for g in new['shop']} != {g['slot']: g['chess_id'] for g in old['shop']})
+        conflict = any(new[k] != old[k] for k in ('shop_level', 'pieces', 'equips', 'piece_equips'))
+        if not (delta or spent or free or rolled or conflict):
+            return
+        self.refresh_base = None
+        if conflict or spent not in (0, -delta):
+            return
+        paid = delta < 0 and -delta == old['refresh_cost'] and (rolled or free != 0 or spent > 0)
+        if paid or (delta == 0 and (rolled or free < 0)):
+            self.row['tx'].append(dict(a='refresh' if paid else 'free_refresh', d=delta, b=new['coin']))
+            self.revision += 1
+
     def _change(self, mid, req, new):
         old = self.shop
         delta = new['coin'] - old['coin']
         tx = dict(d=delta, b=new['coin'])
         econ = self.row['econ']
-        if mid == 315:
-            if delta > 0 or (new['refresh_seq'] != old['refresh_seq'] + 1
-                             and new['free_refresh_cnt'] >= old['free_refresh_cnt']):
-                return
-            tx['a'] = 'refresh' if delta else 'free_refresh'
-        elif mid == 321:
+        if mid == 321:
             if delta > 0 or new['shop_level'] != old['shop_level'] + 1:
                 return
             tx.update(a='upgrade' if delta else 'free_upgrade', lv=new['shop_level'])
@@ -537,7 +558,7 @@ class RoundLedger:
             elif mid == 332 and request == 331 and event['option'] == req['option']:
                 tx = dict(a='choice', option=req['option'])
             elif ((mid == 354 and request == 317 and event['req_seq'] == req['req_seq'])
-                  or (mid == 306 and request in (315, 321, 323, 325))):
+                  or (mid == 306 and request in (321, 323, 325))):
                 tx = self._change(request, req, shop)
             else:
                 continue
@@ -650,6 +671,8 @@ class RoundLedger:
         status = event.get('player_status', {}).get(seat, {})
         if mid == 310 and self.row:
             self._observe_alive(status.get('hp'), status.get('finished'))
+        if mid == 376 or (mid in (320, 332) and event['seat'] == seat):
+            self.refresh_base = None
         if scene or shop:
             number = event['round'] if scene else shop['round']
             stage = event['phase'] if scene else 'prep'
@@ -657,6 +680,8 @@ class RoundLedger:
                 return
             if shop and shop['round'] != number:
                 shop = None
+            if mid != 306:
+                self.refresh_base = None
             fresh = number not in self.rows
             if mid == 354:
                 seq = event['req_seq']
@@ -686,10 +711,13 @@ class RoundLedger:
                     self.pending.clear()
                 row.update(stage=stage, fighting=stage in self.FIGHT)
             if not row['alive']:
+                self.refresh_base = None
                 return
             if shop and (row['stage'] in self.PREP or row['fighting']):
                 if row['stage'] in self.PREP or at_start:
                     if self.shop:
+                        if self.refresh_base is not None:
+                            self._refresh(shop)
                         req = self._ack(mid, event, shop) if mid == 306 else None
                         self._check_dolls(shop, req.get('equip_inst') if req else None)
                     self._balance(shop)
@@ -704,9 +732,14 @@ class RoundLedger:
                         self._raw(raw)
                 self._raw(event.get('scene_bonds', {}).get(seat, ()))
         if not self.row or not self.row['alive']:
+            self.refresh_base = None
             return
         if self.row['stage'] in self.PREP:
             if mid in self.REQUESTS and self.shop:
+                if mid == 315:
+                    self.refresh_base = self.shop if self.refresh_base is None and not self.pending else None
+                    return
+                self.refresh_base = None
                 if mid == 317 and (event['req_seq'] in self.confirmed_purchases or any(
                         m == 317 and req['req_seq'] == event['req_seq'] for m, req in self.pending)):
                     return
@@ -961,7 +994,7 @@ class MatchStats:
             return base[0]
         return base[1] if len(base) >= 2 else min(15, base[0] + 1)
 
-    def _note_boss_progress(self, data: RoundStats) -> None:
+    def _note_boss_progress(self, data: RoundStats, *, ranked=False) -> None:
         now = monotonic()
         if data.boss_started_at is None:
             data.boss_started_at = now
@@ -971,29 +1004,26 @@ class MatchStats:
         total_runtime = sum(data.boss_totals.values())
         total_settle = sum(data.boss_settlement.values())
         dealt = data.boss_hp - data.boss_live_hp if data.boss_hp and data.boss_live_hp is not None else 0
-        current_total = float(max(total_settle, total_runtime, total_official, total_uplink, dealt))
+        current_total = max(total_settle, total_runtime, total_official, total_uplink, dealt)
+        timeline = data.boss_timeline
+        kill = data.boss_kill_seq
+        data.align_boss_timeline()
+        if kill and data.boss_max_step_seq > kill:
+            # 迟到的击破证明只确认当刻血量，不能把此前看到的未来榜单挪到击破桶。
+            if ranked and data.boss_rank_sequence[0] > kill:
+                timeline.settle(kill * 10, total_official)
+                return
+            current_total = dealt
         if current_total <= 0:
             return
-        if data.boss_kill_seq is not None and data.boss_timeline and current_total <= data.boss_timeline[-1][1]:
+        if kill and timeline.raw and current_total <= timeline.raw[-1][1]:
             return
         if data.boss_combat_started_at is None:
             data.boss_combat_started_at = now
         wall_end = data.boss_combat_ended_at if data.boss_combat_ended_at is not None else now
-        wall_elapsed = max(0.0, round(wall_end - data.boss_combat_started_at, 2))
-        eff_step = data.boss_max_step_seq
-        if data.boss_kill_seq is not None and data.boss_kill_seq > 0:
-            eff_step = min(eff_step, data.boss_kill_seq) if eff_step > 0 else data.boss_kill_seq
-        step_elapsed = round(eff_step * 0.1, 2) if eff_step > 0 else 0.0
-        elapsed = step_elapsed if step_elapsed > 0 else wall_elapsed
-        if not data.boss_timeline:
-            data.boss_timeline.append((elapsed, current_total))
-        elif int(elapsed * 10) > int(data.boss_timeline[-1][0] * 10):
-            if len(data.boss_timeline) >= 900:
-                # 压缩较早的点，后续 10Hz 更新仍保留完整时间顺序。
-                data.boss_timeline[1:-1] = data.boss_timeline[2:-1:2]
-            data.boss_timeline.append((elapsed, current_total))
-        elif current_total > data.boss_timeline[-1][1]:
-            data.boss_timeline[-1] = (data.boss_timeline[-1][0], current_total)
+        step = kill or data.boss_max_step_seq
+        elapsed = step * 10 if step else max(0, round((wall_end - data.boss_combat_started_at) * 100))
+        timeline.observe(elapsed, current_total)
 
     def set_roster_squads(self, squads: Mapping | None, banned_units: Mapping | None = None) -> None:
         if squads:
@@ -1580,8 +1610,7 @@ class MatchStats:
                 row.boss_combat_ended_at is None or incoming.boss_combat_ended_at < row.boss_combat_ended_at
             ):
                 row.boss_combat_ended_at = incoming.boss_combat_ended_at
-            if len(incoming.boss_timeline) > len(row.boss_timeline):
-                row.boss_timeline = list(incoming.boss_timeline)
+            row.align_boss_timeline(incoming.boss_timeline.raw)
             if row.phase == 'other' or (row.phase in ('prep', 'special_prep')
                                         and incoming.phase in ('self', 'assist', 'boss', 'settle', 'end')) or (
                     row.phase == 'boss' and incoming.boss_ended and incoming.phase in ('settle', 'end')):
@@ -1986,7 +2015,7 @@ class MatchStats:
                         data.boss_official = [{'player': player, 'identifier': identifier, 'damage': damage} for player, identifier, damage in zip(params[::3], params[1::3], params[2::3])]
                         data.boss_rank_sequence = sequence
                         data.boss_round_basis = "inferred" if inferred and data.boss_round_basis != "confirmed" else "confirmed"
-                        self._note_boss_progress(data)
+                        self._note_boss_progress(data, ranked=True)
                         self.set_players(dict.fromkeys(params[::3], ''))
                 if (
                     0 < seq <= 36000
@@ -2665,21 +2694,8 @@ class MatchStats:
                 result["boss_duration"] = round(max(1.0, end_ts - data.boss_combat_started_at), 2)
             elif data.boss_started_at is not None and data.boss_last_at is not None:
                 result["boss_duration"] = round(max(1.0, data.boss_last_at - data.boss_started_at), 2)
-            if data.boss_timeline:
-                if data.boss_max_step_seq > 0 and (origin_seq > 0 or (data.boss_kill_seq is not None and data.boss_kill_seq > 0)):
-                    origin_sec = origin_seq * 0.1
-                    max_rel = round(max(0.1, (end_seq - origin_seq) * 0.1), 2) if end_seq > origin_seq else 0.1
-                    shifted: list[list[float]] = []
-                    for t, d in data.boss_timeline:
-                        t_rel = round(min(max_rel, max(0.1, t - origin_sec)), 2) if origin_seq > 0 else round(min(max_rel, t), 2)
-                        if shifted and int(t_rel * 10) <= int(shifted[-1][0] * 10):
-                            if d > shifted[-1][1]:
-                                shifted[-1][1] = d
-                        else:
-                            shifted.append([t_rel, d])
-                    result["boss_timeline"] = shifted
-                else:
-                    result["boss_timeline"] = [[t, d] for t, d in data.boss_timeline]
+            data.align_boss_timeline()
+            result.update(data.boss_timeline.snapshot())
             damage, usable_settlement = boss_player_damage(result)
             result["boss_damage"] = damage
             ratios = dict(data.boss_ratios)

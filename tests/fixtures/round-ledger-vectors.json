@@ -1,4 +1,11 @@
 {
+  "bossPeak": {
+    "hp": 1931000,
+    "damagePerTick": 1000,
+    "segments": [[1,207,0], [209,217,2000], [218,880,280369], [881,890,282369], [891,1352,561369]],
+    "checkpoints": [902,1352],
+    "expected": [289369,21.8]
+  },
   "frames": {
     "team": {"id":802,"direction":"down","body":"AAAAAAAAAAAAAAAADW1vZGVfc2luZ2xlXzcAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAApiYW5kX2FtaXlhAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAACmJhbmRfYW1peWEAAAAAAAA="},
     "pick": {"id":809,"direction":"up","body":"AAALYmFuZF9jYW5ub3Q="},
@@ -32,6 +39,17 @@
     "sellLee": {"id":325,"direction":"up","body":"AAAADwA="},
     "leeGone": {"id":306,"direction":"down","body":"AQAUAQIIBwEAAQAAAAIAAgAAAA0AAQAAAD0AigAAAAAAABAAAABnAAAAAAEAAAA9ATkAAAAAAAIBACgAABABAQAFAAALAQAAAAAAAAAEAAEAAAABAAAMdmFsdWVfdGFyZ2V0AAIAAAACAAAAAwAAABBhY2VmZmVjdF9iYW5kXzIwAAAAAAAAAAAAAAAAAA=="},
     "refresh": {"id":315,"direction":"up","body":""},
+    "rollStart": {"id":306,"direction":"down","body":"AQAUAQIIBwEAAgAAAQECAJ4AAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="},
+    "rollFirst": {"id":306,"direction":"down","body":"AQAUAQIIBwEAAQAAAQECAMAAAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="},
+    "rollSecond": {"id":306,"direction":"down","body":"AQAUAQIIBwEAAAAAAQECAJ4ABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="},
+    "rollGift": {"id":306,"direction":"down","body":"AQAUAQIHBwEAAQAAAQECAJ4ABAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAA="},
+    "rollJump": {"id":306,"direction":"down","body":"AQAUAQIHBwEAAAAAAQECAJ4ABgAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAA="},
+    "rollSame": {"id":306,"direction":"down","body":"AQAUAQIHBwEAAAAAAQECAMAABAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAA="},
+    "rollNormal": {"id":306,"direction":"down","body":"AQAUAQIHBwEAAAAAAQECAJ4ABQAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAA="},
+    "rollFollow": {"id":306,"direction":"down","body":"AQAUAQIHBwEAAAAAAQECAMAABQAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAA="},
+    "rollDebit": {"id":306,"direction":"down","body":"AQAUAQIHBwEAAAAAAQECAJ4ABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="},
+    "rollOther": {"id":306,"direction":"down","body":"AQAUAQIFBwEAAAAAAQECAMAABQAAAAAAAAAAAAAAAAAAAAAAAwAAAAAAAAAAAAAAAAAAAAAAAAA="},
+    "rollNext": {"id":306,"direction":"down","body":"AQAUAgIABwEAAAAAAQECAMAAAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="},
     "same": {"id":306,"direction":"down","body":"AQAUAQIIBwEAAQAAAAIAAgAAAA0AAQAAAD0AigAAAAAAABAAAABnAAAAAAEAAAA9ATkAAAAAAAIBACgAABABAQAFAAALAQAAAAAAAAAEAAEAAAABAAAMdmFsdWVfdGFyZ2V0AAIAAAACAAAAAwAAABBhY2VmZmVjdF9iYW5kXzIwAAAAAAAAAAAAAAAAAA=="},
     "foreign": {"id":306,"direction":"down","body":"AQAUAQIHBwEAAQAAAAMAAgAAAA0AAQAAAD0AigAAAAAAABAAAABnAAAAAAEAAAA9ATkAAAAAAAIBACgAABABAQAFAAALAQAAAAAAAAAEAAEAAAABAAAMdmFsdWVfdGFyZ2V0AAIAAAACAAAAAwAAABBhY2VmZmVjdF9iYW5kXzIwAAAAAAAAAAAAAAAAAA==","other":true},
     "freeRefresh": {"id":306,"direction":"down","body":"AQAUAQIIBwEAAQAAAAMAAgAAAA0AAQAAAD0AigAAAAAAABAAAABnAAAAAAEAAAA9ATkAAAAAAAIBACgAABABAQAFAAALAQAAAAAAAAAEAAEAAAABAAAMdmFsdWVfdGFyZ2V0AAIAAAACAAAAAwAAABBhY2VmZmVjdF9iYW5kXzIwAAAAAAAAAAAAAAAAAA=="},
@@ -77,6 +95,9 @@
     "stack": {"id":341,"direction":"up","body":"AAAADwEAAQwABQAAAAEAAAAQAAAAAAAAAAEAAAAK"}
   },
   "sequences": {
+    "twoFree": "special lock locked rollStart refresh rollStart peer rollFirst rollFirst refresh rollSecond refresh",
+    "paid": ["rollGift", "rollJump", "rollSame", "rollNormal"],
+    "interrupted": ["buy", "sell", "equip", "upgrade", "refresh", "rollDebit", "rollOther"],
     "oldThenNew": "special B:special B:prep B:buy B:bought special prep B:buyGear B:gear",
     "wrongThenBuy": "special prep buy bought buyGear wrongSeq gear",
     "redeliver": "special prep buy bought buyGear gear bought buy bought",

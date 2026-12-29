@@ -64,6 +64,8 @@ import {
   type MobileCaptureWave,
 } from './MobileCapturePanel';
 import { buildMobileReportMetrics, MobileLeakPills, MobileReportMatrix } from './MobileReportMatrix';
+import { MobileRoundLedger } from '../desktop/RoundLedgerPanel';
+import '../desktop/battleReports.css';
 import './telemetryMobile.css';
 import './mobileClosureTheme.css';
 import './mobileTerminalThemes.css';
@@ -535,6 +537,7 @@ function TelemetryWorkspace() {
               </section>
             )}
 
+            <MobileRoundLedger capture={capture} round={effectiveRound} />
             {/* 2.5 Leaked Enemies Strip (本回合/累计高漏怪种) */}
             <MobileLeakEnemiesPanel
               enemies={leakEnemies}
@@ -674,6 +677,7 @@ function TelemetryWorkspace() {
               />
             )}
             <div hidden={reportSubTab !== 'match'} style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+            <MobileRoundLedger capture={capture} round={effectiveRound} />
             {rounds.length > 0 ? (
               <MobileReportMatrix capture={capture} lite />
             ) : (

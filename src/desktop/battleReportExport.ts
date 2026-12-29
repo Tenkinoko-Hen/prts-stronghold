@@ -14,6 +14,7 @@ import { formatCovenantChipLabel, formatCovenantChipTitle, visibleSeatCovenants 
 import { formatModuleBadgeLabel, resolveUniequipModule } from '../data/uniequipModuleMap';
 import { REPORT_BRAND, type ReportBrand } from '../brand/productBrand';
 import type { ReportRecord } from './battleReports';
+import { ledgerDetail } from './roundLedger';
 
 const digits = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 20 });
 const ratio = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
@@ -545,6 +546,7 @@ export function summarizeBattleReport(
     : '卫戍协议 · 局内详情战报';
   return { title, name: entry.label, difficulty: report.difficulty || '', start: localTime(new Date(entry.seenAt)), exported: localTime(at),
     filename: `${brand.exportPrefix}_${safeName}_${year}${month}${day}-${hour}${minute}`, rounds, bosses, hasPartial,
+    ledger: report.roundLedger?.rounds.map(([r]) => ledgerDetail(report.roundLedger, r)!) ?? [],
     solo, soloStage, telemetryOperators, telemetryStageDeviceDamage, telemetryStageDeviceText, telemetryCoopBossFullDenom,
     players: players.map(p => ({ ...p, top: most > 0 && p.helps?.value === most ? (allHelpsKnown ? '协防最多' : '已记录协防最多') : '' })),
     clean: rounds.filter(row => row.tone === 'clean').length, gross, helps, net };

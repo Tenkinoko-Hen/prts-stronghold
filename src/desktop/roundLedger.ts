@@ -1,0 +1,263 @@
+// 青逝痕 Tenkinoko 制作
+import { mapBondIdToCovenant } from './covenantBonds';
+
+type Observation = number | null;
+type Bounty = { inst: Observation; enemy_id: string; coin: number; status: 'pending' | 'confirmed' | 'escaped' };
+export interface RoundEconomy {
+  mlynar?: number;
+  greed_normal?: number;
+  greed_gold?: number;
+  thrifty_normal?: number;
+  thrifty_gold?: number;
+  lee_normal?: boolean;
+  lee_gold?: boolean;
+  sold_next_1?: number;
+  sold_next_2?: number;
+  bounties?: Bounty[];
+  vision_active?: boolean;
+  vision_auto_stacker?: boolean;
+  vision_start?: number;
+  vision_open?: number;
+  unknown_bonus?: boolean;
+}
+
+type ItemFields = [delta: number, balance: number, id: number, name: string, grade: -1 | 0 | 1];
+type Transaction = [1 | 2 | 4, ...ItemFields] | [3, ...ItemFields, gear: 0 | 1]
+  | [5, ...ItemFields, consumed: 0 | 1, target: string] | [6 | 7, number, number]
+  | [8 | 9, number, number, level: number] | [10 | 11, number];
+type Bond = [id: string, start: Observation, open: Observation, peak?: number, permanent?: number, temporary?: number];
+// 归档保留原始紧凑元组，只对正在看的回合解码，避免历史预热时展开整库流水。
+type PackedRound = [
+  r: number, stage: string, fighting: 0 | 1, alive: 0 | 1 | null, start: Observation, end: Observation,
+  spent: Observation, upgrade: Observation, refresh: Observation, receipt: Observation,
+  transactions: Transaction[], bonds: Bond[], econ: RoundEconomy,
+];
+export interface RoundLedger {
+  v: 2;
+  seat: number;
+  mode_id: string;
+  strategist_band_id: string;
+  strategist_skill_id: string;
+  mid_join: boolean;
+  thrifty_dolls: { normal: number; gold: number };
+  rounds: PackedRound[];
+}
+
+const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+const observed = (n: unknown) => n === null || count(n);
+const bit = (n: unknown) => n === 0 || n === 1;
+function validTx(t: unknown) {
+  if (!Array.isArray(t) || !count(t[0]) || t[0] < 1 || t[0] > 11) return false;
+  const code = t[0];
+  if (code >= 10) return t.length === 2 && count(t[1]);
+  if (!Number.isSafeInteger(t[1]) || !count(t[2])) return false;
+  if (code >= 8) return t.length === 4 && count(t[3]);
+  if (code >= 6) return t.length === 3;
+  if (!count(t[3]) || typeof t[4] !== 'string' || !(bit(t[5]) || t[5] === -1)) return false;
+  if (code === 5) return t.length === 8 && bit(t[6]) && typeof t[7] === 'string';
+  return code === 3 ? t.length === 7 && bit(t[6]) : t.length === 6;
+}
+
+function validRound(row: unknown): row is PackedRound {
+  if (!Array.isArray(row) || row.length !== 13) return false;
+  const [r, stage, fighting, alive, , , , , , , tx, bonds, econ] = row;
+  return count(r) && r >= 1 && r <= 15 && typeof stage === 'string' && bit(fighting)
+    && (alive === null || bit(alive)) && row.slice(4, 10).every(observed)
+    && Array.isArray(tx) && tx.every(validTx)
+    && Array.isArray(bonds) && bonds.every(b => Array.isArray(b) && typeof b[0] === 'string'
+      && observed(b[1]) && observed(b[2]) && (b.length === 3 || (b.length === 6 && b.slice(3).every(count))))
+    && econ != null && typeof econ === 'object' && !Array.isArray(econ)
+    && Object.entries(econ).every(([key, value]) => {
+      if (key === 'bounties') return Array.isArray(value) && value.every(b => b && count(b.coin)
+        && typeof b.enemy_id === 'string' && observed(b.inst) && ['pending', 'escaped', 'confirmed'].includes(b.status));
+      return ['vision_active', 'vision_auto_stacker', 'lee_normal', 'lee_gold', 'unknown_bonus'].includes(key)
+        ? typeof value === 'boolean' : count(value);
+    });
+}
+
+export function readRoundLedger(raw: unknown): RoundLedger | undefined {
+  const ledger = raw as RoundLedger | null;
+  if (ledger?.v !== 2 || ![1, 2, 3, 4].includes(ledger.seat) || !Array.isArray(ledger.rounds)
+    || !ledger.rounds.length || typeof ledger.mode_id !== 'string' || typeof ledger.strategist_band_id !== 'string'
+    || typeof ledger.mid_join !== 'boolean' || !ledger.rounds.every(validRound)) return undefined;
+  return ledger;
+}
+
+// 同一实例的逃逸证据优先于击破；备战期尚无实例的候选则以开战快照为准。
+function mergeSettlement(old: PackedRound, next: PackedRound): PackedRound {
+  const prev = old[12], econ = next[12];
+  if (econ.unknown_bonus) return next;
+  let merged = econ;
+  for (const key of ['unknown_bonus', 'mlynar', 'vision_start', 'greed_normal', 'greed_gold',
+    'sold_next_1', 'sold_next_2', 'thrifty_normal', 'thrifty_gold'] as const) {
+    if (prev[key] != null && econ[key] == null) merged = { ...merged, [key]: prev[key] };
+  }
+  // 旧帧可能连同远见开关一起缺失；开战时不能用休整中的层数冒充开战实测。
+  if (prev.vision_active && econ.vision_open == null) {
+    merged = { ...merged, vision_active: true };
+    if (prev.vision_auto_stacker) merged.vision_auto_stacker = true;
+  }
+  if (prev.vision_open != null && econ.vision_open == null && old[1] === next[1]) {
+    merged = { ...merged, vision_open: prev.vision_open };
+  }
+  for (const bounty of prev.bounties ?? []) {
+    const entries = merged.bounties ?? [];
+    if (bounty.inst == null) {
+      if (isPrep(next[1]) && !entries.some(b => b.enemy_id === bounty.enemy_id)) {
+        merged = { ...merged, bounties: [...entries, bounty] };
+      }
+      continue;
+    }
+    const current = entries.find(b => b.inst === bounty.inst);
+    if (!current) merged = { ...merged, bounties: [...entries, bounty] };
+    else if (bounty.status !== 'pending' && (current.status === 'pending' || (bounty.status === 'escaped' && current.status !== 'escaped'))) {
+      merged = { ...merged, bounties: entries.map(b => b === current ? bounty : b) };
+    }
+  }
+  if (merged === econ) return next;
+  const result: PackedRound = [...next];
+  result[12] = merged;
+  return result;
+}
+
+export function mergeRoundLedger(previous?: RoundLedger, incoming?: RoundLedger): RoundLedger | undefined {
+  if (!previous) return incoming;
+  if (!incoming || previous.seat !== incoming.seat) return previous;
+  const oldLast = previous.rounds.at(-1)!;
+  if (incoming.rounds.at(-1)![0] < oldLast[0]) return previous;
+  const rows = new Map(incoming.rounds.map(row => [row[0], row]));
+  let changed = false;
+  for (const old of previous.rounds) {
+    const next = rows.get(old[0]);
+    if (!next) {
+      rows.set(old[0], old);
+      changed = true;
+      continue;
+    }
+    // 同轮快照会更正余额、零层、悬赏逃逸；仅阻止缺帧或倒序快照抹掉已有证据。
+    const regressed = (old[2] && !next[2] && isPrep(next[1])) || old[10].length > next[10].length
+      || (old[4] != null && next[4] == null) || (old[5] != null && next[5] == null)
+      || (old[9] != null && next[9] == null) || old[11].length > next[11].length
+      || old[11].some(([id, , , peak]) => peak != null && (next[11].find(b => b[0] === id)?.[3] ?? -1) < peak);
+    let row = next;
+    if (regressed) {
+      row = [...old];
+      row[9] = next[9] ?? old[9];
+      if (next[12].unknown_bonus) row[12] = { ...old[12], unknown_bonus: true };
+    } else {
+      row = mergeSettlement(old, next);
+    }
+    if (row !== next) {
+      rows.set(old[0], row);
+      changed = true;
+    }
+  }
+  if (!changed && (incoming.mode_id || !previous.mode_id) && (incoming.strategist_band_id || !previous.strategist_band_id)
+    && (incoming.strategist_skill_id || !previous.strategist_skill_id)) return incoming;
+  return { ...incoming, mode_id: incoming.mode_id || previous.mode_id,
+    strategist_band_id: incoming.strategist_band_id || previous.strategist_band_id,
+    strategist_skill_id: incoming.strategist_skill_id || previous.strategist_skill_id,
+    rounds: [...rows.values()].sort((a, b) => a[0] - b[0]) };
+}
+
+const isPrep = (phase: string) => phase === 'prep' || phase === 'special_prep';
+const difference = (start: Observation, end: Observation) => start == null || end == null ? null : end - start;
+export const signedLedgerValue = (value: Observation) => value == null ? '—' : value > 0 ? `+${value}` : String(value);
+const actions = ['', '购买干员', '购买装备', '免费选取', '出售', '装备', '刷新', '免费刷新', '升本', '免费升本', '锁店', '特殊选择'];
+function decodeTransaction(tx: Transaction) {
+  const code = tx[0];
+  const item = tx.length >= 6;
+  const kind = !item ? null : code === 2 || code === 5 || (code === 3 && tx[6] === 1) ? 'equip' : 'op';
+  const name = item ? tx[4] : undefined;
+  const gold = !item || tx[5] === -1 ? null : tx[5] === 1;
+  const consumed = code === 5 && tx[6] === 1;
+  let label = actions[code];
+  if (item) label = `${consumed ? '使用' : label} ${name || '未识别'}${gold ? ' ★' : ''}`;
+  if (code === 5 && !consumed) label += ` → ${tx[7] || '未识别'}`;
+  if (code === 8 || code === 9) label += ` ${tx[3]}本`;
+  if (code === 10) label = tx[1] ? '锁店' : '解除锁店';
+  if (code === 11) label += ` ${tx[1]}`;
+  return { code, label, kind, name, gold, delta: code >= 10 ? null : tx[1], balance: tx[2] ?? null,
+    id: item ? tx[3] : undefined, level: code === 8 || code === 9 ? tx[3] : undefined,
+    consumed, target: code === 5 ? tx[7] : undefined, locked: code === 10 ? tx[1] : undefined,
+    option: code === 11 ? tx[1] : undefined };
+}
+
+function baseFunds(mode: string, next: number): Observation {
+  switch (mode) {
+    case 'mode_single_7': case 'mode_single_9': case 'mode_single_15':
+    case 'mode_multi_normal': case 'mode_multi_hard': case 'mode_multi_abyss':
+      return next <= 15 ? Math.min(next + 3, 11) : null;
+    case 'mode_single_funny': return next <= 9 ? Math.min(next + 5, 11) : null;
+    case 'mode_training_2': return [3, 9, 10, 10][next - 1] ?? null;
+    default: return null;
+  }
+}
+
+function nextFunds(ledger: RoundLedger, row: PackedRound) {
+  const [r, stage, , alive, start, end, , , , receipt, , , econ] = row;
+  const next = r + 1;
+  const band = ledger.strategist_band_id;
+  const modeBase = baseFunds(ledger.mode_id, next);
+  const base = modeBase == null || (!band && next <= 3) ? null
+    : band === 'band_lmlee' && next <= 3 ? [0, 0, 15][next - 1] : modeBase;
+  const sources: string[] = [];
+  let known = base != null && alive === 1 && start != null && end != null && !ledger.mid_join
+    && !econ.unknown_bonus && (Boolean(band) || end === 0);
+  let sum = base ?? 0;
+  const add = (name: string, amount: number) => {
+    if (!amount) return;
+    sources.push(`${name} +${amount}`);
+    sum += amount;
+  };
+  const pending = (reason: string) => { known = false; sources.push(reason); };
+  if (base != null && alive === 1) sources.push(`基础 ${base}`);
+  if (band === 'band_cannot' && end != null) {
+    add('坎诺特结余', end);
+    if (end >= 5) add('利息', 1);
+  }
+  if (stage !== 'special_prep' && econ.mlynar) add('玛恩纳', econ.mlynar);
+  if (band === 'band_mlynar' && stage !== 'special_prep' && econ.mlynar == null) pending('玛恩纳计数未采集');
+  add('见钱眼开玩偶', (econ.greed_normal ?? 0) * 2 + (econ.greed_gold ?? 0) * 4);
+  add('出售返利', (econ.sold_next_1 ?? 0) + (econ.sold_next_2 ?? 0) * 2);
+  for (const b of econ.bounties ?? []) {
+    if (b.status === 'confirmed') add('悬赏击破', b.coin);
+    else if (b.status === 'escaped') sources.push('悬赏已逃逸');
+    else pending(`悬赏 ${b.coin} 待结算`);
+  }
+  if (econ.vision_active) {
+    const { vision_start: from, vision_open: to } = econ;
+    if (from != null && to != null) add('远见', Math.max(0, Math.floor(to / 10) - Math.floor(from / 10)) * 2);
+    if (from == null || to == null || econ.vision_auto_stacker || (!row[2] && stage !== 'settle' && stage !== 'end')) {
+      pending('远见叠层待结算');
+    }
+  }
+  if (econ.thrifty_normal || econ.thrifty_gold) {
+    const dolls = [econ.thrifty_normal && `普通×${econ.thrifty_normal}`, econ.thrifty_gold && `精锐×${econ.thrifty_gold}`];
+    pending(`精打细算玩偶已激活（${dolls.filter(Boolean).join('、')}）· 待实测核验`);
+  }
+  // 老鲤在休整结束时触发，v2 只有在场标记，没有触发数。
+  if (econ.lee_normal || econ.lee_gold) pending('干员老鲤 · 休整结束收益待核验');
+  const total = known ? sum : null;
+  return { next, sources, total, receipt, summary: receipt != null ? `已到账 ${receipt}` : `合计 ${total ?? '—'}` };
+}
+
+const phases: Record<string, string> = { prep: '休整', special_prep: '特殊休整', self: '交战', assist: '协防',
+  boss: '首领战', settle: '结算', end: '结束', pause: '暂停', battle_wait: '等待交战', boss_wait: '等待首领战' };
+export function ledgerDetail(ledger: RoundLedger | undefined, number: number) {
+  const row = ledger?.rounds.find(([r]) => r === number);
+  if (!row || !ledger) return null;
+  const [r, stage, fighting, alive, start, end, spent, upgradeCost, refreshCost, receipt, tx, bonds, econ] = row;
+  return {
+    r, stage, phase: phases[stage] ?? '未采集', fighting, alive, seat: ledger.seat,
+    start, end, spent, upgradeCost, refreshCost, receipt, econ, net: difference(start, end),
+    balanceLabel: isPrep(stage) ? '当前' : '开战', transactions: tx.map(decodeTransaction),
+    bonds: bonds.map(([id, s, o, p, pb, pt]) => ({
+      id, name: mapBondIdToCovenant(id) || id, start: s, open: o, delta: difference(s, o),
+      peak: p ?? null, permanent: pb ?? null, temporary: pt ?? null,
+      parts: p == null ? '未采集' : `永久 ${pb} + 临时 ${pt}`,
+    })),
+    funds: nextFunds(ledger, row),
+  };
+}
+export type LedgerDetail = NonNullable<ReturnType<typeof ledgerDetail>>;

@@ -33,7 +33,8 @@ export interface ReportStorageController {
 
 function isPersistable(entry: ReportRecord | undefined): entry is ReportRecord {
   if (!entry || entry.key.startsWith('demo:')) return false;
-  return (entry.report?.rounds?.length ?? 0) > 0 || (entry.report?.telemetry?.operators?.length ?? 0) > 0;
+  return (entry.report?.rounds?.length ?? 0) > 0 || (entry.report?.telemetry?.operators?.length ?? 0) > 0
+    || Boolean(entry.report?.roundLedger?.rounds.length);
 }
 
 function fingerprintRecord(entry: ReportRecord): string {
@@ -52,6 +53,7 @@ function fingerprintRecord(entry: ReportRecord): string {
     entry.report.catalogVersion ?? '',
     entry.report.current ?? 0,
     JSON.stringify(entry.report.preview),
+    JSON.stringify(entry.report.roundLedger),
     rounds.length,
     lastRound?.phase ?? '',
     lastRound?.leaksStatus ?? '',

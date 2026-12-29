@@ -16,6 +16,7 @@ import type {
   HudLeftCompanionStyle,
 } from './hudTelemetryViewModel';
 import type { GameOverlayBridge } from './shopTargetStore';
+import { mergeRoundLedger, readRoundLedger } from './roundLedger';
 
 export type ReportStatus = 'starting' | 'waiting' | 'connecting' | 'listening' | 'permission' | 'paused' | 'unavailable' | 'incompatible' | 'failed';
 export type ClientSource = 'none' | 'pc' | 'mumu' | 'ldplayer';
@@ -653,7 +654,8 @@ export function resumePendingRecord(entry: ReportRecord, loaded: ReportRecord[])
 
 export function prepareHistoryRecord(item: ReportRecord, saved?: WeakSet<ReportRecord>): ReportRecord {
   const repaired = repairReportDiyOperators(item.report, { seenAt: item.seenAt });
-  const report = withFallbackDeckPool(repaired);
+  const roundLedger = readRoundLedger(repaired.roundLedger);
+  const report = withFallbackDeckPool(roundLedger === repaired.roundLedger ? repaired : { ...repaired, roundLedger });
   const next = report === item.report && item.storageId ? item : { ...item, report, storageId: recordStorageId(item) };
   // 推导牌库只用于展示。干员修复或之后的重编号产生新对象，需正常回写。
   if (repaired === item.report) saved?.add(next);
@@ -979,6 +981,8 @@ function mergeSameMatch(previous: BattleReport, incoming: BattleReport): BattleR
   if (autopilot !== Boolean(incoming.autopilot)) {
     changed = true;
   }
+  const roundLedger = mergeRoundLedger(previous.roundLedger, incoming.roundLedger);
+  if (roundLedger !== incoming.roundLedger) changed = true;
   let bondStackCurves = incoming.bondStackCurves ?? [];
   if (bondStackCurves.length === 0 && (previous.bondStackCurves?.length ?? 0) > 0) {
     bondStackCurves = previous.bondStackCurves;
@@ -1025,6 +1029,7 @@ function mergeSameMatch(previous: BattleReport, incoming: BattleReport): BattleR
     ...(prepTraceTruncated ? { prepTraceTruncated: true } : {}),
     ...(autopilot ? { autopilot: true } : {}),
     bondStackCurves,
+    ...(roundLedger ? { roundLedger } : {}),
     ...(seatBondStacks ? { seatBondStacks } : {}),
     bossRounds,
     ...(bannedBonds?.length ? { bannedBonds } : {}),

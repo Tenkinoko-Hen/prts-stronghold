@@ -1,0 +1,222 @@
+// 青逝痕 Tenkinoko 制作
+import assert from 'node:assert/strict';
+import { register } from 'node:module';
+import test from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { vectors } from '../../tests/fixtures/round-ledger-vectors.json';
+import { readBattleReport } from './battleReportData';
+import { updateLiveReport } from './battleReports';
+import { summarizeBattleReport } from './battleReportExport';
+import { renderBattleReportHtml } from './battleReportDocument';
+import { WaveDetails } from './BattleReportRounds';
+import { MobileRoundLedger } from './RoundLedgerPanel';
+import { ledgerDetail, mergeRoundLedger, readRoundLedger, type RoundEconomy, type RoundLedger } from './roundLedger';
+
+const cssLoader = `export async function load(url, context, next) {
+  if (url.endsWith('.css')) return { format: 'module', shortCircuit: true, source: 'export default {};' };
+  return next(url, context);
+}`;
+register(`data:text/javascript;base64,${Buffer.from(cssLoader).toString('base64')}`, import.meta.url);
+
+function sample(r = 4, econ: RoundEconomy = {}, band = 'band_amiya', mode = 'mode_single_7'): RoundLedger {
+  return { v: 2, mode_id: mode, seat: 1, mid_join: false, strategist_band_id: band, strategist_skill_id: '',
+    thrifty_dolls: { normal: 0, gold: 0 },
+    rounds: [[r, 'prep', 0, 1, 7, 6, 1, 5, 1, null, [[6, -1, 6]], [], econ]] };
+}
+const funds = (ledger: RoundLedger) => ledgerDetail(ledger, ledger.rounds[0][0])!.funds;
+
+test('native v2 vectors retain all eleven transaction codes, zero observations and same-tick peaks', () => {
+  const codes = new Set<number>();
+  for (const { expect } of vectors) {
+    const ledger = readRoundLedger(expect);
+    assert.deepEqual(ledger, expect);
+    for (const [n] of ledger!.rounds) {
+      for (const tx of ledgerDetail(ledger, n)!.transactions) codes.add(tx.code);
+    }
+  }
+  assert.deepEqual([...codes].sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  const ledger = readRoundLedger(vectors[0].expect);
+  const row = ledgerDetail(ledger, 1)!;
+  assert.deepEqual([row.start, row.end, row.net, row.spent, row.upgradeCost, row.refreshCost], [8, 0, -8, 12, 7, 1]);
+  const tx = row.transactions;
+  assert.deepEqual([tx[0].option, tx[1].locked], [2, 1]);
+  assert.deepEqual(tx.slice(0, 2).map(t => [t.delta, t.balance]), [[null, null], [null, null]]);
+  assert.deepEqual([tx[2].id, tx[3].kind, tx[4].kind, tx[5].target, tx[6].consumed, tx[7].gold, tx[8].delta],
+    [158, 'equip', 'op', '空弦', true, true, 1]);
+  assert.deepEqual(tx.slice(-3).map(t => [t.delta, t.balance]), [[0, 8], [-1, 7], [-7, 0]]);
+  assert.deepEqual(row.bonds.map(b => [b.name, b.delta, b.peak, b.parts]),
+    [['远见', 10, 60, '永久 50 + 临时 10'], ['精准', -5, 0, '永久 0 + 临时 0']]);
+  assert.equal(row.funds.summary, '已到账 0');
+  assert.equal(ledgerDetail(ledger, 2)!.econ.mlynar, 0);
+  assert.equal(ledgerDetail(ledger, 3)!.net, null);
+  assert.equal(ledgerDetail(ledger, 4), null);
+  const zeros = ledgerDetail(readRoundLedger(vectors.at(-1)!.expect), 1)!;
+  assert.deepEqual(zeros.econ, { mlynar: 0, vision_start: 0, vision_open: 0 });
+  assert.equal(zeros.transactions[0].kind, 'equip');
+  assert.equal(zeros.transactions[1].gold, null);
+  assert.equal(zeros.transactions[2].level, 3);
+  assert.equal(zeros.funds.total, 5);
+  assert.equal(funds(sample(1, {}, 'band_mlynar')).total, null);
+});
+
+test('only verified modes project a next round; strategist overrides and live interest use this balance', () => {
+  for (const mode of ['mode_single_7', 'mode_single_9', 'mode_single_15', 'mode_multi_normal', 'mode_multi_hard', 'mode_multi_abyss']) {
+    assert.deepEqual([1, 7, 14, 15].map(r => funds(sample(r, {}, undefined, mode)).total), [5, 11, 11, null]);
+  }
+  assert.deepEqual([1, 5, 8, 9].map(r => funds(sample(r, {}, undefined, 'mode_single_funny')).total), [7, 11, 11, null]);
+  assert.deepEqual([1, 2, 3, 4].map(r => funds(sample(r, {}, undefined, 'mode_training_2')).total), [9, 10, 10, null]);
+  assert.deepEqual([1, 2, 3].map(r => funds(sample(r, {}, 'band_lmlee')).total), [0, 15, 7]);
+  const live = sample(4, {}, 'band_cannot');
+  for (const [balance, expected] of [[5, 14], [4, 12], [0, 8], [null, null]]) {
+    live.rounds[0][5] = balance;
+    assert.equal(funds(live).total, expected);
+  }
+  const noBand = sample(4, {}, '');
+  assert.equal(funds(noBand).total, null);
+  noBand.rounds[0][5] = 0;
+  assert.equal(funds(noBand).total, 8);
+  noBand.rounds[0][0] = 2;
+  assert.equal(funds(noBand).total, null);
+});
+
+test('confirmed sources survive uncertainty; special prep does not double count the previous Mlynar counter', () => {
+  const ledger = sample(4, { mlynar: 2, greed_normal: 1, greed_gold: 2, sold_next_1: 2, sold_next_2: 1,
+    bounties: [{ inst: 1, enemy_id: 'a', coin: 3, status: 'confirmed' }, { inst: 2, enemy_id: 'b', coin: 4, status: 'escaped' }] });
+  assert.equal(funds(ledger).total, 27);
+  assert.deepEqual(funds(ledger).sources, ['基础 8', '玛恩纳 +2', '见钱眼开玩偶 +10', '出售返利 +4', '悬赏击破 +3', '悬赏已逃逸']);
+  ledger.rounds[0][1] = 'special_prep';
+  assert.equal(funds(ledger).total, 25);
+  ledger.rounds[0][12].bounties!.push({ inst: null, enemy_id: 'c', coin: 2, status: 'pending' });
+  assert.equal(funds(ledger).total, null);
+  assert.ok(funds(ledger).sources.includes('悬赏 2 待结算'));
+  assert.ok(funds(ledger).sources.includes('悬赏击破 +3'));
+});
+
+test('vision counts crossed tens, not temporary peaks; unsettled stackers and conditional bonuses withhold the total', () => {
+  const ledger = sample(4, { vision_active: true, vision_start: 9, vision_open: 21 });
+  assert.equal(funds(ledger).total, null);
+  assert.ok(funds(ledger).sources.includes('远见 +4'));
+  ledger.rounds[0][1] = 'self';
+  ledger.rounds[0][2] = 1;
+  ledger.rounds[0][11] = [['visiShip', 9, 21, 60, 21, 39]];
+  assert.equal(funds(ledger).total, 12);
+  ledger.rounds[0][12].vision_auto_stacker = true;
+  assert.equal(funds(ledger).total, null);
+  assert.ok(funds(ledger).sources.includes('远见 +4'));
+  for (const econ of [{ vision_active: true, vision_start: 0 }, { vision_active: true, vision_open: 0 },
+    { thrifty_gold: 1 }, { thrifty_normal: 1 }, { lee_normal: true }, { lee_gold: true }, { unknown_bonus: true }]) {
+    ledger.rounds[0][12] = { ...econ, greed_gold: 1 };
+    assert.equal(funds(ledger).total, null);
+    assert.ok(funds(ledger).sources.includes('见钱眼开玩偶 +4'));
+  }
+  assert.match(funds(sample(4, { thrifty_gold: 1 })).sources.join(), /已激活.*待实测核验/);
+});
+
+test('unknown mode, mid-join, elimination, incomplete observations and old or damaged packets never invent funds', () => {
+  const ledger = sample(4, { mlynar: 1 });
+  for (const input of [{ ...ledger, mid_join: true }, { ...ledger, mode_id: 'mode_single_99' }]) {
+    assert.equal(funds(input).summary, '合计 —');
+    assert.ok(funds(input).sources.includes('玛恩纳 +1'));
+  }
+  for (const alive of [0, null] as const) {
+    ledger.rounds[0][3] = alive;
+    assert.equal(funds(ledger).total, null);
+  }
+  ledger.rounds[0][3] = 1;
+  ledger.rounds[0][4] = null;
+  assert.equal(funds(ledger).total, null);
+  for (const raw of [null, {}, { ...ledger, v: 1 }, { ...ledger, rounds: [] }, { ...ledger, rounds: [[4]] }]) {
+    assert.equal(readRoundLedger(raw), undefined);
+  }
+  assert.equal(ledgerDetail(undefined, 4), null);
+});
+
+test('same-match stale packets cannot erase tx/receipt, later corrections apply, new match clears the ledger', () => {
+  const raw = (match: number, ledger?: unknown) => readBattleReport({
+    capture: { match, round: 4, phase: 'prep', self: 1 }, players: { 1: '' }, rounds: { 4: { phase: 'prep' } }, round_ledger: ledger,
+  });
+  const initial = sample();
+  initial.rounds[0][9] = 0;
+  let state = updateLiveReport({ history: [] }, raw(1, initial), 1, 100);
+  for (const older of [undefined, { ...initial, rounds: [] }, sample(3), sample()]) {
+    state = updateLiveReport(state, raw(1, older), 1, 110);
+    assert.deepEqual(state.live!.report.roundLedger, initial);
+  }
+  const correction = structuredClone(initial);
+  correction.rounds[0][12].mlynar = 0;
+  state = updateLiveReport(state, raw(1, correction), 1, 120);
+  assert.deepEqual(state.live!.report.roundLedger, correction);
+  state = updateLiveReport(state, raw(2), 1, 130);
+  assert.equal(state.live!.report.roundLedger, undefined);
+});
+
+test('same-length late packets retain the observed peak and settlement; escape and explicit zero override a kill', () => {
+  const older = sample(4, { mlynar: 2, bounties: [{ inst: 8, enemy_id: 'e', coin: 2, status: 'confirmed' }] });
+  const row = older.rounds[0];
+  row[1] = 'self';
+  row[2] = 1;
+  row[11] = [['visiShip', 0, 7, 15, 7, 8]];
+  const partial = structuredClone(older);
+  partial.rounds[0][12] = {};
+  assert.deepEqual(mergeRoundLedger(older, partial), older);
+  partial.rounds[0][11] = [['visiShip', 0, 7]];
+  assert.deepEqual(mergeRoundLedger(older, partial), older);
+  const escaped = structuredClone(older);
+  escaped.rounds[0][12] = { mlynar: 0, bounties: [{ inst: 8, enemy_id: 'e', coin: 2, status: 'escaped' }] };
+  assert.deepEqual(mergeRoundLedger(older, escaped), escaped);
+  assert.equal(funds(mergeRoundLedger(older, escaped)!).total, 8);
+});
+
+test('an older sparse frame cannot turn pending funds into a known total or revive a discarded prep candidate', () => {
+  const candidate = { inst: null, enemy_id: 'e', coin: 2, status: 'pending' } as const;
+  const instantiated = { ...candidate, inst: 707 };
+  const vision = { vision_active: true, vision_start: 0, vision_open: 10 };
+  for (const econ of [{ bounties: [candidate] }, { bounties: [instantiated] }, { unknown_bonus: true }, vision]) {
+    const original = sample(4, econ);
+    const merged = mergeRoundLedger(original, sample())!;
+    assert.deepEqual(funds(merged), funds(original));
+    assert.equal(funds(merged).total, null);
+  }
+  const combat = sample();
+  combat.rounds[0][1] = 'self';
+  combat.rounds[0][2] = 1;
+  const atStart = (econ: RoundEconomy) => funds(mergeRoundLedger(sample(4, econ), combat)!);
+  assert.equal(atStart({ bounties: [candidate] }).total, 8);
+  assert.equal(atStart({ bounties: [instantiated] }).total, null);
+  assert.equal(atStart(vision).total, null);
+  combat.rounds[0][12] = { vision_open: 0, vision_start: 0, bounties: [{ ...instantiated, status: 'confirmed' }] };
+  assert.equal(atStart({ ...vision, bounties: [candidate] }).total, 10);
+});
+
+test('HUD, single-round report, Android, HTML and the PNG source document agree without leaking into cumulative views', async () => {
+  const { default: HudStripApp, resolveHudV2EffectiveTab } = await import('./HudStripApp');
+  assert.equal(resolveHudV2EffectiveTab('stacks', false), 'round');
+  assert.equal(resolveHudV2EffectiveTab('stacks', true), 'intel');
+  const ledger = sample(4, { greed_normal: 1 }, 'band_cannot');
+  ledger.rounds[0][11] = [['visiShip', 0, 4]];
+  ledger.rounds[0][10].push([1, -1, 5, 1, '<甲&乙>', 1]);
+  const raw = { capture: { match: 7, round: 4, self: 1, phase: 'prep' }, players: { 1: '' }, battle_config: { mode_id: ledger.mode_id },
+    rounds: { 4: { phase: 'prep' } }, round_ledger: ledger };
+  const report = readBattleReport(raw);
+  const renderHud = (expanded: boolean, report: unknown) => renderToStaticMarkup(createElement(HudStripApp, {
+    previewState: { open: true, locked: false, leftMode: 'auto', shortcut: '', status: 'listening', report,
+      guide: { round: 4, compTitle: '', paceTip: '', suggestedOperators: [] } },
+    ribbonV2: true, initialExpanded: expanded, initialRibbonTab: 'ledger',
+  }));
+  const hud = renderHud(true, raw);
+  for (const html of [hud, renderHud(false, raw)]) assert.match(html, /下轮资金 <b>17<\/b>/);
+  assert.match(renderHud(true, { ...raw, round_ledger: undefined }), /未采集本局回合明细（需新版底壳）/);
+  const wave = (round: number | 'all') => renderToStaticMarkup(createElement(WaveDetails, { report, round }));
+  const mobile = (round: number) => renderToStaticMarkup(createElement(MobileRoundLedger, { capture: raw, round }));
+  const summary = summarizeBattleReport({ label: '测试', seenAt: 1000 }, report, true, new Date(2000));
+  const doc = renderBattleReportHtml(summary, '');
+  for (const html of [hud, wave(4), mobile(4), doc]) {
+    assert.match(html, /合计 17/);
+    assert.match(html, /见钱眼开玩偶 \+2/);
+    assert.match(html, /&lt;甲&amp;乙&gt; ★/);
+    assert.doesNotMatch(html, /<甲&乙>/);
+  }
+  assert.doesNotMatch(wave('all') + mobile(0), /资金与叠层/);
+  assert.match(mobile(3), /未采集本回合明细/);
+});

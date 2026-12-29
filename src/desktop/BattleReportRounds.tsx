@@ -11,6 +11,7 @@ import { formatTelemetryRate, formatTelemetryTotal, isSoloMode } from './combatT
 import { useDesktopTheme, type DesktopThemeId } from './desktopTheme';
 import { formatAxisNumber, getThemeChartPalette, niceTicks, PRTS_FONT_NUM } from './prtsChartKit';
 import { useChartFontScale, useChartHostWidth } from './useChartViewport';
+import { RoundLedgerFold } from './RoundLedgerPanel';
 
 const icons = { clean: ShieldCheck, assisting: Clock3, covered: CheckCheck, partial: ShieldAlert, breached: ShieldOff, unknown: CircleHelp };
 function OutcomeLabel({ tone, label, note }: ReturnType<typeof roundOutcome>) {
@@ -503,6 +504,8 @@ export function WaveDetails({ report, round, seat = report.self, live = false }:
         );
       })}
     </div>
+
+    {active && <RoundLedgerFold ledger={report.roundLedger} round={active.number} />}
 
     {roundTelemetry && roundTelemetry.operators.length > 0 && (
       <div className="d-round-dps-summary">

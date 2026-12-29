@@ -17,6 +17,7 @@ import {
 } from './combatTelemetry';
 import { mapBannedBondsToCovenants, mapBondIdToCovenant, normalizeOperatorName } from './covenantBonds';
 import { buildDeckPoolFallback } from './deckPoolFallback';
+import { readRoundLedger, type RoundLedger } from './roundLedger';
 
 export const REPORT_SEATS = [1, 2, 3, 4] as const;
 export type ReportSeat = (typeof REPORT_SEATS)[number];
@@ -396,6 +397,7 @@ export interface BattleReport {
   autopilot?: boolean;
   broadcastMilestones?: BroadcastMilestone[];
   bondStackCurves: BondStackCurve[];
+  roundLedger?: RoundLedger;
   seatBondStacks?: Partial<Record<ReportSeat, BondStackCurve[]>>;
   rounds: BattleRound[];
   preview: Spawn[];
@@ -1102,6 +1104,7 @@ export function readBattleReport(input: unknown, options?: ReadBattleReportOptio
   const broadcastMilestones = readBroadcastMilestones(root.broadcast_milestones ?? root.broadcastMilestones);
   const fallbackStackSeat: ReportSeat = (self !== null ? seat(self) : null) as ReportSeat || 1;
   const bondStackCurves = readBondStackCurves(root.bond_stack_curves ?? root.bondStackCurves, fallbackStackSeat);
+  const roundLedger = readRoundLedger(root.round_ledger ?? root.roundLedger);
   const seatBondStacks = readSeatBondStacks(root.seat_bond_stacks ?? root.seatBondStacks);
   const stageId = text(config?.stage_id) || text(root.stage_id);
   const declaredBossRounds = [...new Set(array(root.boss_rounds).flatMap(v => {
@@ -1116,7 +1119,7 @@ export function readBattleReport(input: unknown, options?: ReadBattleReportOptio
     ...observedBossRounds,
     ...defeatedBossRounds,
   ])].sort((a, b) => a - b);
-  if (!result.length && !preview.length && !mode && !bannedCovenants.length && !bannedOperators.length && !bannedCharIds.length && !telemetry && !Object.keys(lineups).length && !deckPool && !selfOperatorPeaks.length && !Object.keys(roundLineups).length && !bondStackCurves.length && !prepPace) {
+  if (!result.length && !preview.length && !mode && !bannedCovenants.length && !bannedOperators.length && !bannedCharIds.length && !telemetry && !Object.keys(lineups).length && !deckPool && !selfOperatorPeaks.length && !Object.keys(roundLineups).length && !bondStackCurves.length && !prepPace && !roundLedger) {
     throw new Error('战报里没有对局数据。');
   }
   const single = /^mode_single_(\d+)$/.exec(mode);
@@ -1155,6 +1158,7 @@ export function readBattleReport(input: unknown, options?: ReadBattleReportOptio
     ...(autopilot ? { autopilot: true } : {}),
     ...(broadcastMilestones.length ? { broadcastMilestones } : {}),
     bondStackCurves,
+    ...(roundLedger ? { roundLedger } : {}),
     ...(seatBondStacks ? { seatBondStacks } : {}),
     rounds: result,
     preview: preview.sort((a, b) => a.round - b.round),

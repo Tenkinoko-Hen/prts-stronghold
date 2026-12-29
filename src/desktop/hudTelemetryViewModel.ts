@@ -1549,6 +1549,12 @@ export interface PrepReadySummary {
   bySeat: Partial<Record<ReportSeat, PrepReadySeatBadge>>;
 }
 
+export function prepWaitLabel(state: PrepReadySummary, narrow: boolean): string {
+  const seat = state.soloBottleneckSeat;
+  if (seat === null) return '';
+  return narrow ? `${seat}号未准` : `${state.readyCount}/${state.aliveCount} · ${seat}号未准备`;
+}
+
 function computePrepReadyFromMaps(params: {
   aliveSeats: readonly ReportSeat[];
   gameStates: Partial<Record<ReportSeat, number>>;

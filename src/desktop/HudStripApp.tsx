@@ -3,8 +3,10 @@ import { OverlayDiagnosticButton } from '../shared/OverlayDiagnosticButton';
 import { OverlayHelp } from '../shared/OverlayHelp';
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../shared/escapeStack';
 import { toggledLeftMode, useRememberLeftMode } from '../shared/leftMarkerMode';
-import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Filter, Lock, PanelRightOpen, RotateCcw, Settings2, Skull, Unlock, X, Zap } from 'lucide-react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { RoundLedgerPanel } from './RoundLedgerPanel';
+import { ledgerDetail } from './roundLedger';
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Filter, Lock, PanelLeft, PanelRightOpen, RotateCcw, Settings2, Skull, Unlock, X, Zap } from 'lucide-react';
 import { flyingWaveAlert } from '../shared/flyingWaveAlert';
 import { describeWaveCoverage } from '../shared/waveCoverage';
 import { useWaveListFocus } from '../shared/useWaveListFocus';
@@ -69,6 +71,7 @@ import {
   computeHudV2BossStageKey,
   computePrepReadyState,
   computePrepReminders,
+  prepWaitLabel,
   formatHudCnNumber,
   isBossSeatBelowThreshold,
   isHudPointInsideRect,
@@ -149,15 +152,15 @@ import './closureTheme.css';
 import './terminalThemes.css';
 
 export type HudNormalPage = 'intel' | 'peers' | 'leak' | 'dps';
-export type HudRibbonTab = 'round' | 'global' | 'equip' | 'waves' | 'telem' | 'targets' | 'intel' | 'stacks';
+export type HudRibbonTab = 'round' | 'global' | 'equip' | 'waves' | 'telem' | 'ledger' | 'targets' | 'intel';
 type HudTab = 'intel' | 'leak' | 'dps';
 type HudDpsSub = 'team' | 'ops';
 
 export const HUD_V2_TABS_LITE: ReadonlyArray<readonly [HudRibbonTab, string]> = [
   ['intel', '牌池·出怪'],
   ['telem', '漏兜·DPS'],
+  ['ledger', '回合明细'],
   ['targets', '描框预选'],
-  ['stacks', '叠层曲线'],
 ];
 
 export const HUD_V2_TABS_FULL: ReadonlyArray<readonly [HudRibbonTab, string]> = [
@@ -166,8 +169,8 @@ export const HUD_V2_TABS_FULL: ReadonlyArray<readonly [HudRibbonTab, string]> = 
   ['equip', '出装'],
   ['waves', '出怪预告'],
   ['telem', '漏兜·DPS'],
+  ['ledger', '回合明细'],
   ['targets', '描框预选'],
-  ['stacks', '叠层曲线'],
 ];
 
 export const HUD_V2_SESSION_STORAGE_KEY = 'prts:hud-v2-session-state:v1';
@@ -179,14 +182,11 @@ interface HudV2SessionSnapshot {
   telemSubView?: 'auto' | 'leak' | 'dps';
   targetCatalogKind?: 'operator' | 'equip';
   targetTierFilter?: number;
-  selectedStackBondId?: string;
   globalPhaseOverride?: number | null;
   waveScope?: 'all' | 'near';
   leakCumulative?: boolean;
   leakSelectedRound?: number;
 }
-
-const VALID_HUD_V2_TABS = new Set<HudRibbonTab>(['round', 'global', 'equip', 'waves', 'telem', 'targets', 'intel', 'stacks']);
 
 function readSavedHudV2Session(isLiteBrand: boolean): HudV2SessionSnapshot | null {
   try {
@@ -195,9 +195,7 @@ function readSavedHudV2Session(isLiteBrand: boolean): HudV2SessionSnapshot | nul
     if (!raw) return null;
     const obj = JSON.parse(raw) as Record<string, unknown>;
     if (!obj || typeof obj !== 'object') return null;
-    const allowedTabs = isLiteBrand ? new Set<HudRibbonTab>(['intel', 'telem', 'targets', 'stacks']) : VALID_HUD_V2_TABS;
-    const rawTab = typeof obj.ribbonTab === 'string' ? (obj.ribbonTab as HudRibbonTab) : undefined;
-    const ribbonTab = rawTab && allowedTabs.has(rawTab) ? rawTab : undefined;
+    const ribbonTab = typeof obj.ribbonTab === 'string' ? resolveHudV2EffectiveTab(obj.ribbonTab, isLiteBrand) : undefined;
     const telemSubView = obj.telemSubView === 'auto' || obj.telemSubView === 'leak' || obj.telemSubView === 'dps'
       ? obj.telemSubView
       : undefined;
@@ -210,7 +208,6 @@ function readSavedHudV2Session(isLiteBrand: boolean): HudV2SessionSnapshot | nul
       targetTierFilter: typeof obj.targetTierFilter === 'number' && Number.isFinite(obj.targetTierFilter)
         ? Math.max(0, Math.min(6, Math.trunc(obj.targetTierFilter)))
         : undefined,
-      selectedStackBondId: typeof obj.selectedStackBondId === 'string' ? obj.selectedStackBondId.slice(0, 80) : undefined,
       globalPhaseOverride: typeof obj.globalPhaseOverride === 'number' && Number.isFinite(obj.globalPhaseOverride)
         ? Math.max(0, Math.trunc(obj.globalPhaseOverride))
         : obj.globalPhaseOverride === null ? null : undefined,
@@ -235,13 +232,11 @@ function writeSavedHudV2Session(snapshot: HudV2SessionSnapshot): void {
 }
 
 export function resolveHudV2EffectiveTab(
-  ribbonTab: HudRibbonTab,
+  ribbonTab: string,
   isTelemetryProduct: boolean,
 ): HudRibbonTab {
-  if (isTelemetryProduct) {
-    return ribbonTab === 'telem' || ribbonTab === 'targets' || ribbonTab === 'stacks' ? ribbonTab : 'intel';
-  }
-  return ribbonTab === 'intel' ? 'round' : ribbonTab;
+  const tabs = isTelemetryProduct ? HUD_V2_TABS_LITE : HUD_V2_TABS_FULL;
+  return tabs.find(([key]) => key === ribbonTab)?.[0] ?? tabs[0][0];
 }
 
 const HUD_PAGE_STORAGE_KEY = 'prts:hud-normal-page:v2';
@@ -1851,11 +1846,6 @@ export default function HudStripApp({
     }
   }, []);
   useEffect(() => () => stopGuideFontHold(), [stopGuideFontHold]);
-  const [selectedStackBondId, setSelectedStackBondId] = useState<string>(() => savedHudV2?.selectedStackBondId ?? '');
-  const [showTempEnvelope, setShowTempEnvelope] = useState<boolean>(true);
-  const [hoveredStackRound, setHoveredStackRound] = useState<number | null>(null);
-  const [pinnedStackRound, setPinnedStackRound] = useState<number | null>(null);
-  const stacksGradUid = useId().replace(/:/g, '');
   const initialIsLiveBoss = Boolean(
     parsed && (
       roundNo >= 14
@@ -1974,12 +1964,9 @@ export default function HudStripApp({
     if (lastPersistedMatchKeyRef.current && matchKey !== lastPersistedMatchKeyRef.current) {
       setGlobalPhaseOverride(null);
       setCovenantFilter(null);
-      setSelectedStackBondId('');
       setLeakCumulative(true);
       setLeakSelectedRound(1);
       setExpandedBondSeat(null);
-      setHoveredStackRound(null);
-      setPinnedStackRound(null);
       if (!isLiveHudReport) {
         setTelemSubView('auto');
         setDpsSub('team');
@@ -1996,7 +1983,6 @@ export default function HudStripApp({
       telemSubView,
       targetCatalogKind,
       targetTierFilter,
-      selectedStackBondId,
       globalPhaseOverride,
       waveScope: showAllWaves ? 'all' : 'near',
       leakCumulative,
@@ -2011,7 +1997,6 @@ export default function HudStripApp({
     previewState,
     ribbonExpanded,
     ribbonTab,
-    selectedStackBondId,
     showAllWaves,
     targetCatalogKind,
     targetTierFilter,
@@ -2051,28 +2036,9 @@ export default function HudStripApp({
     }
   };
 
-  const bondStackCurves = useMemo(
-    () => [...(parsed?.bondStackCurves ?? [])].sort(
-      (a, b) => b.currentTotal - a.currentTotal || b.currentBase - a.currentBase || a.bondId.localeCompare(b.bondId),
-    ),
-    [parsed?.bondStackCurves],
-  );
-
-  const activeStackCurve = useMemo(() => {
-    if (bondStackCurves.length === 0) return null;
-    if (selectedStackBondId) {
-      const found = bondStackCurves.find(c => c.bondId === selectedStackBondId);
-      if (found) return found;
-    }
-    return bondStackCurves[0];
-  }, [bondStackCurves, selectedStackBondId]);
-
-  useEffect(() => {
-    setHoveredStackRound(null);
-    setPinnedStackRound(null);
-  }, [activeStackCurve?.bondId, matchKey]);
-
   const effectiveRibbonRound = Math.max(1, Math.min(15, roundNo));
+  const ledger = useMemo(() => ledgerDetail(parsed?.roundLedger, effectiveRibbonRound),
+    [parsed?.roundLedger, effectiveRibbonRound]);
   const isRibbonBossRound = isLiveHudReport && (effectiveRibbonRound >= 14 || activeRound?.phase === 'boss' || bossRoundSet.has(effectiveRibbonRound));
   const livePhaseLower = (parsed?.livePhase ?? '').toLowerCase();
   const isLiveBossCombat = Boolean(
@@ -2609,7 +2575,8 @@ export default function HudStripApp({
       ro?.disconnect();
     };
   }, [
-    bondStackCurves.length,
+    ledger?.transactions.length,
+    ledger?.bonds.length,
     companionCalOpen,
     deckPoolAlerts.length,
     dock,
@@ -2627,10 +2594,8 @@ export default function HudStripApp({
     ribbonExpanded,
     ribbonTab,
     summaryPopover.open,
-    selectedStackBondId,
     showPrepRemindersBar,
     flyingAlert?.roundKey,
-    showTempEnvelope,
     state.open,
     targetCatalogKind,
     targetTierFilter,
@@ -3364,353 +3329,6 @@ export default function HudStripApp({
       );
     };
 
-    const renderStacksSection = () => {
-      if (!activeStackCurve) {
-        return (
-          <div className="d-hud-v2-empty d-hud-v2-stacks-empty" data-testid="hud-v2-stacks-empty">
-            // 暂无盟约叠层采样 · 进入战斗触发叠层后实时绘制
-          </div>
-        );
-      }
-
-      const series = activeStackCurve.series.length > 0
-        ? activeStackCurve.series
-        : [{
-            round: Math.max(1, roundNo),
-            base: activeStackCurve.currentBase,
-            temp: activeStackCurve.currentTemp,
-            total: activeStackCurve.currentTotal,
-            delta: activeStackCurve.peakDelta,
-          }];
-
-      const firstRound = series[0]?.round ?? 1;
-      const lastRound = series[series.length - 1]?.round ?? firstRound;
-      const topGen = activeStackCurve.generators[0] ?? null;
-
-      const W = isLiteBrand ? 504 : 604;
-      const H = 148;
-      const padL = 36;
-      const padR = 14;
-      const padT = 12;
-      const padB = 22;
-      const plotW = W - padL - padR;
-      const plotH = H - padT - padB;
-      const baselineY = padT + plotH;
-
-      const maxDataY = Math.max(
-        1,
-        ...series.map(pt => (showTempEnvelope ? Math.max(pt.total, pt.base) : pt.base)),
-      );
-      const rawTicks = niceTicks(maxDataY, 4).ticks.map((v: number) => Math.max(0, Math.round(v)));
-      const yTicks: number[] = Array.from(new Set(rawTicks)).sort((a, b) => a - b);
-      if (yTicks.length === 0 || yTicks[0] !== 0) yTicks.unshift(0);
-      if (yTicks[yTicks.length - 1] < maxDataY) yTicks.push(Math.ceil(maxDataY));
-      const yMax = Math.max(1, yTicks[yTicks.length - 1]);
-
-      const xForIndex = (idx: number) =>
-        series.length <= 1 ? padL + plotW * 0.5 : padL + (idx / (series.length - 1)) * plotW;
-      const yForVal = (val: number) =>
-        baselineY - (Math.max(0, Math.min(yMax, val)) / yMax) * plotH;
-
-      const basePts = series.map((pt, idx) => ({ x: xForIndex(idx), y: yForVal(pt.base) }));
-      const totalPts = series.map((pt, idx) => ({ x: xForIndex(idx), y: yForVal(pt.total) }));
-
-      const baseLinePath = buildSmoothSplinePath(basePts);
-      const totalLinePath = buildSmoothSplinePath(totalPts);
-      const closeArea = (linePath: string, pts: Array<{ x: number; y: number }>) => {
-        if (!linePath || pts.length < 2) return '';
-        const first = pts[0];
-        const last = pts[pts.length - 1];
-        return `${linePath} L ${last.x.toFixed(1)} ${baselineY.toFixed(1)} L ${first.x.toFixed(1)} ${baselineY.toFixed(1)} Z`;
-      };
-      const baseAreaPath = closeArea(baseLinePath, basePts);
-      const totalAreaPath = closeArea(totalLinePath, totalPts);
-
-      const activeRoundTarget = hoveredStackRound ?? pinnedStackRound;
-      const activeIdx = activeRoundTarget !== null
-        ? Math.max(0, series.findIndex(pt => pt.round === activeRoundTarget))
-        : series.length - 1;
-      const readoutPt = series[activeIdx] ?? series[series.length - 1];
-      const readoutX = xForIndex(activeIdx);
-
-      const xTickStep = series.length > 10 ? 2 : 1;
-      const envGradId = `hud-stack-env-${stacksGradUid}`;
-      const baseGradId = `hud-stack-base-${stacksGradUid}`;
-      const topGenerators = activeStackCurve.generators.slice(0, 4);
-      const maxGenShare = Math.max(1, ...topGenerators.map(g => g.sharePct || g.totalAdded));
-
-      return (
-        <div className="d-hud-v2-stacks" data-testid="hud-v2-stacks-panel">
-          <div className="d-hud-v2-stacks-head">
-            <div className="d-hud-v2-stacks-chips" role="tablist" aria-label="盟约叠层切换">
-              {bondStackCurves.map((curve) => {
-                const isSel = curve.bondId === activeStackCurve.bondId;
-                return (
-                  <button
-                    key={curve.bondId}
-                    type="button"
-                    role="tab"
-                    aria-selected={isSel}
-                    className={`d-hud-v2-stack-chip${isSel ? ' is-active' : ''}`}
-                    onClick={() => setSelectedStackBondId(curve.bondId)}
-                  >
-                    <span>{curve.name}</span>
-                    <b>{curve.currentTotal}</b>
-                  </button>
-                );
-              })}
-            </div>
-            <label className="d-hud-v2-stacks-toggle">
-              <input
-                type="checkbox"
-                checked={showTempEnvelope}
-                onChange={(e) => setShowTempEnvelope(e.target.checked)}
-              />
-              <span>显示临时层包络</span>
-            </label>
-          </div>
-
-          <div className="d-hud-v2-stacks-kpis">
-            <div className="d-hud-v2-stack-kpi">
-              <span className="d-hud-v2-stack-kpi-lbl">当前总层</span>
-              <strong className="d-hud-v2-stack-kpi-val" style={{ color: chart.blue }}>
-                {activeStackCurve.currentTotal}
-              </strong>
-              <small className="d-hud-v2-stack-kpi-sub">
-                永久 {activeStackCurve.currentBase} + 临时 {activeStackCurve.currentTemp}
-              </small>
-            </div>
-            <div className="d-hud-v2-stack-kpi">
-              <span className="d-hud-v2-stack-kpi-lbl">单回合峰值净增</span>
-              <strong className="d-hud-v2-stack-kpi-val" style={{ color: chart.ochreBright }}>
-                {activeStackCurve.peakDelta > 0 ? `+${activeStackCurve.peakDelta}` : '—'}
-              </strong>
-              <small className="d-hud-v2-stack-kpi-sub">
-                {activeStackCurve.peakDelta > 0 && activeStackCurve.peakDeltaRound > 0
-                  ? `R${String(activeStackCurve.peakDeltaRound).padStart(2, '0')}`
-                  : '—'}
-              </small>
-            </div>
-            <div className="d-hud-v2-stack-kpi">
-              <span className="d-hud-v2-stack-kpi-lbl">头号产层发动机</span>
-              <strong
-                className="d-hud-v2-stack-kpi-val is-text"
-                title={topGen ? `${topGen.name} · ${topGen.sharePct}%` : '回合结算驱动'}
-              >
-                {topGen ? `${topGen.name} · ${topGen.sharePct}%` : '回合结算驱动'}
-              </strong>
-              <small className="d-hud-v2-stack-kpi-sub">
-                {topGen
-                  ? `+${topGen.permAdded}永${topGen.tempAdded > 0 ? ` / +${topGen.tempAdded}临` : ''}`
-                  : '备战/结算自动累计'}
-              </small>
-            </div>
-            <div className="d-hud-v2-stack-kpi">
-              <span className="d-hud-v2-stack-kpi-lbl">采样回合区间</span>
-              <strong className="d-hud-v2-stack-kpi-val">
-                R{String(firstRound).padStart(2, '0')}–R{String(lastRound).padStart(2, '0')}
-              </strong>
-              <small className="d-hud-v2-stack-kpi-sub">{series.length} 回合</small>
-            </div>
-          </div>
-
-          <div className="d-hud-v2-stacks-chart-box">
-            <svg
-              className="d-hud-v2-stacks-svg"
-              viewBox={`0 0 ${W} ${H}`}
-              width="100%"
-              height={H}
-              role="img"
-              aria-label={`${activeStackCurve.name} 叠层趋势图`}
-            >
-              <defs>
-                <linearGradient id={envGradId} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor={chart.ochre} stopOpacity={0.22} />
-                  <stop offset="58%" stopColor={chart.ochre} stopOpacity={0.08} />
-                  <stop offset="100%" stopColor={chart.ochre} stopOpacity={0.01} />
-                </linearGradient>
-                <linearGradient id={baseGradId} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor={chart.blue} stopOpacity={0.54} />
-                  <stop offset="55%" stopColor={chart.blue} stopOpacity={0.24} />
-                  <stop offset="100%" stopColor={chart.blue} stopOpacity={0.03} />
-                </linearGradient>
-              </defs>
-
-              {yTicks.map((tick) => {
-                const ty = yForVal(tick);
-                return (
-                  <g key={`yt-${tick}`}>
-                    <line
-                      x1={padL}
-                      y1={ty}
-                      x2={W - padR}
-                      y2={ty}
-                      stroke={tick === 0 ? chart.axisLine : chart.gridLine}
-                      strokeWidth={tick === 0 ? 1 : 0.75}
-                    />
-                    <text
-                      x={padL - 5}
-                      y={ty + 3}
-                      textAnchor="end"
-                      fill={chart.labelMuted}
-                      fontSize={9.5}
-                      fontFamily={PRTS_FONT_NUM}
-                    >
-                      {formatAxisNumber(tick)}
-                    </text>
-                  </g>
-                );
-              })}
-
-              {showTempEnvelope && totalAreaPath && (
-                <path d={totalAreaPath} fill={`url(#${envGradId})`} />
-              )}
-              {showTempEnvelope && totalLinePath && (
-                <path
-                  d={totalLinePath}
-                  fill="none"
-                  stroke={chart.ochre}
-                  strokeWidth={1.5}
-                  strokeDasharray="4 3"
-                />
-              )}
-
-              {baseAreaPath && <path d={baseAreaPath} fill={`url(#${baseGradId})`} />}
-              {baseLinePath && (
-                <path
-                  d={baseLinePath}
-                  fill="none"
-                  stroke={chart.blue}
-                  strokeWidth={2}
-                />
-              )}
-
-              <line
-                x1={readoutX}
-                y1={padT}
-                x2={readoutX}
-                y2={baselineY}
-                stroke={chart.axisLine}
-                strokeWidth={1}
-                strokeDasharray="2 2"
-              />
-
-              {series.map((pt, idx) => {
-                const isSelectedPt = idx === activeIdx;
-                const bp = basePts[idx];
-                const tp = totalPts[idx];
-                const colWidth = series.length <= 1 ? plotW : plotW / Math.max(1, series.length - 1);
-                const hitX = Math.max(padL, bp.x - colWidth / 2);
-                const hitW = Math.min(W - padR - hitX, colWidth);
-                const showXLabel = idx === 0 || idx === series.length - 1 || idx % xTickStep === 0;
-                return (
-                  <g key={`sp-${pt.round}`}>
-                    {showXLabel && (
-                      <text
-                        x={bp.x}
-                        y={H - 5}
-                        textAnchor="middle"
-                        fill={isSelectedPt ? chart.labelStrong : chart.labelMuted}
-                        fontSize={9.5}
-                        fontWeight={isSelectedPt ? 700 : 500}
-                        fontFamily={PRTS_FONT_NUM}
-                      >
-                        R{String(pt.round).padStart(2, '0')}
-                      </text>
-                    )}
-                    {showTempEnvelope && pt.temp > 0 && (
-                      <circle
-                        cx={tp.x}
-                        cy={tp.y}
-                        r={isSelectedPt ? 3 : 1.9}
-                        fill={chart.ochre}
-                        stroke={chart.plotBg}
-                        strokeWidth={1}
-                      />
-                    )}
-                    <circle
-                      cx={bp.x}
-                      cy={bp.y}
-                      r={isSelectedPt ? 3.4 : 2.1}
-                      fill={chart.blue}
-                      stroke={chart.plotBg}
-                      strokeWidth={1}
-                    />
-                    <rect
-                      x={hitX}
-                      y={padT}
-                      width={Math.max(8, hitW)}
-                      height={plotH}
-                      fill="transparent"
-                      style={{ cursor: 'pointer' }}
-                      onMouseEnter={() => setHoveredStackRound(pt.round)}
-                      onMouseLeave={() => setHoveredStackRound(null)}
-                      onClick={() => setPinnedStackRound(prev => (prev === pt.round ? null : pt.round))}
-                    />
-                  </g>
-                );
-              })}
-            </svg>
-
-            <div className="d-hud-v2-stacks-readout" data-testid="hud-v2-stacks-readout">
-              <span>
-                R{String(readoutPt.round).padStart(2, '0')} · 总计 {readoutPt.total} 层（永久 {readoutPt.base} / 临时 {readoutPt.temp}） · 本回合净增{' '}
-                {readoutPt.delta >= 0 ? `+${readoutPt.delta}` : readoutPt.delta}
-              </span>
-              <span className="d-hud-v2-stacks-legend">
-                <i style={{ background: chart.blue }} />永久层
-                {showTempEnvelope && (
-                  <>
-                    <i className="is-dashed" style={{ borderColor: chart.ochre }} />含临时包络
-                  </>
-                )}
-              </span>
-            </div>
-          </div>
-
-          <div className="d-hud-v2-panel-box">
-            <div className="d-hud-v2-sec-head">
-              <span>// 本机产层发动机 TOP 4（本机实测归因）</span>
-              <span>{topGenerators.length > 0 ? `共 ${activeStackCurve.generators.length} 个来源` : '回合结算驱动'}</span>
-            </div>
-            {topGenerators.length > 0 ? (
-              <div className="d-hud-v2-stacks-gens">
-                {topGenerators.map((gen) => {
-                  const barPct = Math.max(8, Math.min(100, ((gen.sharePct || gen.totalAdded) / maxGenShare) * 100));
-                  return (
-                    <div key={`gen-${gen.charId || gen.name}`} className="d-hud-v2-stack-gen-row">
-                      <span className="d-hud-v2-stack-gen-ico">
-                        {gen.isEquip ? (
-                          <EquipIcon trapId={gen.charId} name={gen.name} size={18} />
-                        ) : (
-                          <CompactOperatorBadge charId={gen.charId} name={gen.name} size={18} />
-                        )}
-                      </span>
-                      <div className="d-hud-v2-stack-gen-main">
-                        <div className="d-hud-v2-stack-gen-top">
-                          <span className="d-hud-v2-stack-gen-name" title={gen.name}>{gen.name}</span>
-                          <span className="d-hud-v2-stack-gen-num">
-                            +{gen.permAdded}永{gen.tempAdded > 0 ? ` / +${gen.tempAdded}临` : ''} · {gen.sharePct}%
-                          </span>
-                        </div>
-                        <div className="d-hud-v2-meter">
-                          <div className="d-hud-v2-fill" style={{ width: `${barPct.toFixed(1)}%`, background: chart.blue }} />
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="d-hud-v2-stacks-settle-note">
-                本盟约层数由备战/回合结算自动增长，无战斗内干员独立触发帧
-              </div>
-            )}
-          </div>
-        </div>
-      );
-    };
-
     const primaryRoundDirective = activeRibbonComp
       ? (activeCompPace?.currentAction || state.guide.paceTip || activeRibbonComp.strategistTip || '按当前商店等级稳步搜核心牌')
       : '';
@@ -3838,6 +3456,7 @@ export default function HudStripApp({
         data-hud-version="v2"
         data-theme={themeId}
         data-brand={isLiteBrand ? 'lite' : 'full'}
+        data-scale={activeScale}
         data-dock={dock}
         style={{
           visibility: picking && pickerHasInput ? 'hidden' : undefined,
@@ -3867,6 +3486,13 @@ export default function HudStripApp({
             <span className={`d-hud-v2-round-step${isRibbonBossRound ? ' is-boss' : ''}`} data-testid="hud-v2-round-badge">
               <span>{ribbonRoundLabel}</span>
             </span>
+            <button type="button" className="d-hud-v2-funds" data-testid="hud-v2-funds"
+              title="查看回合明细" onClick={() => {
+                handleSelectRibbonTab('ledger');
+                if (!ribbonExpanded) setRibbonExpandedAnimated(true, { preserveTab: true });
+              }}>
+              下轮资金 <b>{ledger?.funds.total ?? '—'}</b>
+            </button>
 
             {!ribbonExpanded && isLiveBossRibbon ? (
               <button
@@ -3978,7 +3604,10 @@ export default function HudStripApp({
                   if (!ribbonExpanded) setRibbonExpandedAnimated(true, { preserveTab: true });
                 }}
               >
-                <span className="d-hud-v2-pool-alert-chip-label">{deckPoolAlerts[0].ribbonLabel}</span>
+                <span className="d-hud-v2-pool-alert-chip-label">
+                  <span className="rl-wide">{deckPoolAlerts[0].ribbonLabel}</span>
+                  <span className="rl-narrow">{deckPoolAlerts[0].name} {deckPoolAlerts[0].severity === 'empty' ? '库空' : '告急'}</span>
+                </span>
                 {deckPoolAlerts.length > 1 && (
                   <em className="d-hud-v2-pool-alert-chip-count">+{deckPoolAlerts.length - 1}</em>
                 )}
@@ -3995,9 +3624,8 @@ export default function HudStripApp({
                 data-testid="hud-v2-prep-solo"
                 title={`当前 ${prepReadyState.readyCount}/${prepReadyState.aliveCount} 人已就绪，仅剩 ${prepReadyState.soloBottleneckSeat}号未准备`}
               >
-                {hasPoolAlertConcurrency
-                  ? `${prepReadyState.readyCount}/${prepReadyState.aliveCount}·等${prepReadyState.soloBottleneckSeat}号`
-                  : `${prepReadyState.readyCount}/${prepReadyState.aliveCount} · ${prepReadyState.soloBottleneckSeat}号未准备`}
+                <span className="rl-wide">{prepWaitLabel(prepReadyState, false)}</span>
+                <span className="rl-narrow">{prepWaitLabel(prepReadyState, true)}</span>
               </span>
             )}
 
@@ -4034,7 +3662,8 @@ export default function HudStripApp({
               title={leftEnabled ? '左侧 4 队友伴生条已开启（点击关闭）' : '左侧 4 队友伴生条已关闭（点击开启）'}
               onClick={handleToggleLeftMode}
             >
-              {leftEnabled ? '左标开' : '左标关'}
+              <PanelLeft size={13} aria-hidden />
+              <span>{leftEnabled ? '左标开' : '左标关'}</span>
             </button>}
 
             {gameOverlayApi && gameOverlayState && !isOverlaySafeGpu && (
@@ -4046,7 +3675,8 @@ export default function HudStripApp({
                 title={shopOverlayEnabled ? '商店描框已开启（点击关闭）' : '商店描框已关闭（点击开启）'}
                 onClick={() => void gameOverlayApi.updatePrefs({ enabled: !shopOverlayEnabled })}
               >
-                {shopOverlayEnabled ? '⊕描框' : '描框关'}
+                <Crosshair size={13} aria-hidden />
+                <span>{shopOverlayEnabled ? '⊕描框' : '描框关'}</span>
               </button>
             )}
             <OverlayHelp />
@@ -4068,11 +3698,14 @@ export default function HudStripApp({
               className={`d-hud-v2-expand-btn${ribbonExpanded ? ' is-open' : ''}${!ribbonExpanded && isLiveBossRibbon ? ' is-boss' : ''}`}
               data-testid="hud-v2-expand-btn"
               aria-expanded={ribbonExpanded}
+                aria-label={ribbonExpanded ? '收起' : '展开详情'}
+                title={ribbonExpanded ? '收起' : '展开详情'}
               onClick={() => {
                 setRibbonExpandedAnimated(!ribbonExpanded);
               }}
             >
-              {ribbonExpanded ? '收起 ▴' : (isLiveBossRibbon ? '首领战况 ▾' : isLiteBrand ? '战报/详情 ▾' : '阵容/详情 ▾')}
+              <ChevronDown size={14} aria-hidden />
+              <span>{ribbonExpanded ? '收起 ▴' : (isLiveBossRibbon ? '首领战况 ▾' : isLiteBrand ? '战报/详情 ▾' : '阵容/详情 ▾')}</span>
             </button>
 
           </div>
@@ -4162,6 +3795,7 @@ export default function HudStripApp({
                         type="button"
                         role="tab"
                         aria-selected={isTabActive}
+                        title={key === 'ledger' ? '资金流水与盟约叠层（原叠层曲线页）' : undefined}
                         className={`d-hud-v2-tab${isTabActive ? ' is-active' : ''}`}
                         onClick={() => handleSelectRibbonTab(key)}
                       >
@@ -4706,7 +4340,7 @@ export default function HudStripApp({
 
                 {effectiveTabV2 === 'telem' && renderTelemSection()}
 
-                {effectiveTabV2 === 'stacks' && renderStacksSection()}
+                {effectiveTabV2 === 'ledger' && <RoundLedgerPanel detail={ledger} missingLedger={!parsed?.roundLedger} />}
               </div>
               )}
             </section>

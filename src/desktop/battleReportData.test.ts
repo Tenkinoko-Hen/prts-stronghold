@@ -8,6 +8,7 @@ import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { heavyReportHistory } from '../../tests/reportHistoryFixture';
+import { vectors } from '../../tests/fixtures/round-ledger-vectors.json';
 import { ReportPersistence } from './useReportPersistence';
 import { BossDamage, LeaderInlineBar } from './BattleReportPanels';
 import { NpcapSetupBanner } from './NpcapSetupBanner';
@@ -3555,6 +3556,27 @@ function historyStore(records: ReportRecord[], overrides: Partial<ReportStoreBri
 }
 
 const nextTask = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+
+test('a ledger-only settlement change is written to disk and survives a cold read', async t => {
+  const { createReportStore } = createRequire(import.meta.url)('../../electron/report-store.cjs');
+  const dir = mkdtempSync(join(tmpdir(), 'prts-ledger-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const options = { userDataDir: dir, defaultDir: join(dir, 'reports'), asyncIo: true };
+  const disk = createReportStore(options);
+  const { persistence } = historyStore([], { save: disk.saveRecord });
+  await persistence.restore('load');
+  const report = readBattleReport({ capture: { match: 1, round: 3, self: 1 }, players: { 1: '' }, rounds: { 3: { phase: 'prep' } },
+    round_ledger: vectors[0].expect });
+  const entry = updateLiveReport({ history: [] }, report, 1, 1000).live!;
+  const first = structuredClone(entry);
+  first.report.roundLedger!.rounds[0][9] = null;
+  assert.equal(await persistence.persist([first]), true);
+  assert.equal(await persistence.persist([entry]), true);
+  const loaded = await createReportStore(options).loadRecordsAsync();
+  const cold = mergeLoadedHistory({ history: [] }, loaded.records);
+  assert.equal(cold.history.length, 1);
+  assert.deepEqual(cold.history[0].report.roundLedger, vectors[0].expect);
+});
 
 test('text bridge round-trips an actual saveRecord file without reparsing the wire format', async t => {
   const { createReportStore } = createRequire(import.meta.url)('../../electron/report-store.cjs');

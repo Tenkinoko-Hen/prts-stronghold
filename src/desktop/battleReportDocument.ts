@@ -16,6 +16,7 @@ import {
 import { formatTelemetryTotal } from './combatTelemetry';
 import type { ExportPortraitStrip } from './battleReportPortraits';
 import ranks from './reportEnemyRanks.json';
+import { signedLedgerValue, type LedgerDetail } from './roundLedger';
 
 const elite = new Set(ranks.elite), boss = new Set(ranks.boss);
 const entities: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
@@ -411,6 +412,20 @@ function roundRow(row: Round, iconSlots: Map<string, number>, iconCount: number,
 <td class="${links ? 'details' : 'empty'}" data-col="协防链路">${links || '—'}</td><td class="${enemies ? 'details' : 'empty'}" data-col="怪种明细">${enemies || '—'}</td></tr>`;
 }
 
+// PNG 直接使用这份文档的排版，峰值拆解也需在无悬浮交互时可见。
+function ledgerRound(row: LedgerDetail) {
+  const { funds, balanceLabel } = row;
+  const transactions = row.transactions.map(tx =>
+    `<div><span>${html(tx.label)}</span><b>${signedLedgerValue(tx.delta)}</b><b>${tx.balance ?? '—'}</b></div>`).join('');
+  const bonds = row.bonds.map(b =>
+    `<div><span>${html(b.name)}</span><b>${signedLedgerValue(b.delta)}</b><b>${b.open ?? '—'}</b><b>${b.peak ?? '—'}${b.peak != null ? `（${b.parts}）` : ''}</b></div>`).join('');
+  return `<article class="ledger-round">
+<div class="ledger-line"><strong>R${row.r} · ${html(row.phase)}</strong><span>本人 ${row.seat}号 · 休整开场 ${row.start ?? '—'}</span><span>${balanceLabel}余额 ${row.end ?? '—'}</span><span>净变化 ${signedLedgerValue(row.net)}</span></div>
+<div class="ledger-columns"><div><div><b>资金流水</b><span>变化</span><span>余额</span></div>${transactions || '<p>暂无流水记录</p>'}</div>
+<div><div><b>盟约</b><span>休整新增</span><span>${balanceLabel}</span><span>战斗峰值</span></div>${bonds || '<p>未采集到有效叠层</p>'}</div></div>
+<div class="ledger-line"><b>R${funds.next} 资金</b>${funds.sources.map(s => `<span>${html(s)}</span>`).join('')}<strong>${funds.summary}</strong></div></article>`;
+}
+
 export function renderBattleReportHtml(
   r: ReportSummary,
   css: string,
@@ -452,6 +467,8 @@ export function renderBattleReportHtml(
 ${bossHtml}
 ${teleHtml}<section>${sectionHead(nextSection, '逐回合实战与协防明细')}<table class="rounds" aria-label="逐回合实战与协防明细"><colgroup><col class="c-round"><col class="c-lanes"><col class="c-links"><col></colgroup>
 <thead><tr><th scope="col">回合</th><th scope="col">战况与席位</th><th scope="col">全部协防链路</th><th scope="col">怪种明细</th></tr></thead><tbody>${r.rounds.map(row => roundRow(row, iconSlots, iconCount, r.solo)).join('')}</tbody></table></section>`;
+  const ledgerHtml = r.ledger.length
+    ? `<section>${sectionHead(nextSection + (r.soloStage ? 0 : 1), '资金与叠层')}${r.ledger.map(ledgerRound).join('')}</section>` : '';
   const csp = allowDataFonts
     ? "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'"
     : "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'";
@@ -464,5 +481,6 @@ ${teleHtml}<section>${sectionHead(nextSection, '逐回合实战与协防明细')
 <div class="meta"><strong>${html(r.name)}</strong><span>开始时间 <time>${html(r.start)}</time></span><span>导出时间 <time>${html(r.exported)}</time></span></div></div>
 <dl class="kpis" aria-label="对局概览">${kpis.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl></header>
 ${bodySections}
+${ledgerHtml}
 <footer>${html(brand.footer)}</footer></main></body></html>`;
 }

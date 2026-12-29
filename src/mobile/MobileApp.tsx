@@ -92,6 +92,7 @@ import {
 import { matchesConfirmedBans } from '../desktop/banSyncEvidence';
 import { mobileMatchState } from './mobileCaptureMatch';
 import { buildMobileReportMetrics, MobileLeakPills, MobileReportMatrix } from './MobileReportMatrix';
+import { MobileRoundLedger } from '../desktop/RoundLedgerPanel';
 import { isOverlayRuntime, parseOverlayExpandEvent, readBestNativeLiveRound, resetRoundSync, useRoundScannerSync, type RoundSyncProgress } from './RoundSync';
 import { StrategyBadge } from '../components/StrategyBadge';
 import { OperatorAvatar } from '../components/OperatorAvatar';
@@ -133,6 +134,7 @@ import { workshopLineupToMetaCompGuide } from '../desktop/lineupWorkshopModel';
 import { applyDesktopTheme, getTerminalThemeMeta, nextTerminalTheme, readDesktopTheme, subscribeDesktopTheme, TERMINAL_THEMES, type DesktopThemeId } from '../desktop/desktopTheme';
 import { applyFontScale, FONT_SCALES, readFontScale, subscribeFontScale, type FontScaleId } from '../shared/fontScale';
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../shared/escapeStack';
+import '../desktop/battleReports.css';
 import './mobile.css';
 import '../desktop/careerArchive.css';
 import { MobileHotUpdateControl, type MobileHotUpdateSummary } from './MobileHotUpdateControl';
@@ -1310,6 +1312,7 @@ function MobileWorkspace(props: MobileAppProps) {
               <MobileLeakPills totals={totals} />
             </div>
             <MobileSeatCards seats={dispSeats} maxMetric={maxM} prepReady={computeMobilePrepReadyState(cap)} />
+            <MobileRoundLedger capture={cap} round={effRound} />
             <MobileLeakEnemiesPanel
               enemies={leakEnemies}
               cumulative={reportCum}
@@ -2184,6 +2187,7 @@ function MobileWorkspace(props: MobileAppProps) {
                   <MobileLeakPills totals={totals} />
                 </div>
                 <MobileSeatCards seats={dispSeats} maxMetric={maxM} prepReady={computeMobilePrepReadyState(cap)} />
+                <MobileRoundLedger capture={cap} round={effRound} />
               </>
             )}
             <MobileLeakEnemiesPanel

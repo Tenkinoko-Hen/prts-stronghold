@@ -2861,17 +2861,17 @@ test('computePrepReminders matches 3 self-contained conditions only in prep, exi
   }
 });
 
-test('HudStripApp v2 renders 3-waiting-1 ribbon chip, prep reminder bar, and stacks dual-layer area tab (Full & Lite tab contracts)', async () => {
+test('HudStripApp v2 shows the waiting seat, prep reminders and ledger, and migrates the old stacks tab', async () => {
   const { default: HudStripApp, HUD_V2_TABS_FULL, HUD_V2_TABS_LITE, resolveHudV2EffectiveTab } = await import('./HudStripApp');
 
   // Verify Full (7 tabs with 全局跟打) & Lite (4 tabs including 描框预选) contracts
-  assert.deepEqual(HUD_V2_TABS_LITE.map(t => t[0]), ['intel', 'telem', 'targets', 'stacks']);
-  assert.deepEqual(HUD_V2_TABS_LITE.map(t => t[1]), ['牌池·出怪', '漏兜·DPS', '描框预选', '叠层曲线']);
-  assert.deepEqual(HUD_V2_TABS_FULL.map(t => t[0]), ['round', 'global', 'equip', 'waves', 'telem', 'targets', 'stacks']);
-  assert.deepEqual(HUD_V2_TABS_FULL.map(t => t[1]), ['本回合跟打', '全局跟打', '出装', '出怪预告', '漏兜·DPS', '描框预选', '叠层曲线']);
-  assert.equal(resolveHudV2EffectiveTab('stacks', true), 'stacks');
+  assert.deepEqual(HUD_V2_TABS_LITE.map(t => t[0]), ['intel', 'telem', 'ledger', 'targets']);
+  assert.deepEqual(HUD_V2_TABS_LITE.map(t => t[1]), ['牌池·出怪', '漏兜·DPS', '回合明细', '描框预选']);
+  assert.deepEqual(HUD_V2_TABS_FULL.map(t => t[0]), ['round', 'global', 'equip', 'waves', 'telem', 'ledger', 'targets']);
+  assert.deepEqual(HUD_V2_TABS_FULL.map(t => t[1]), ['本回合跟打', '全局跟打', '出装', '出怪预告', '漏兜·DPS', '回合明细', '描框预选']);
+  assert.equal(resolveHudV2EffectiveTab('stacks', true), 'intel');
   assert.equal(resolveHudV2EffectiveTab('targets', true), 'targets');
-  assert.equal(resolveHudV2EffectiveTab('stacks', false), 'stacks');
+  assert.equal(resolveHudV2EffectiveTab('stacks', false), 'round');
   assert.equal(resolveHudV2EffectiveTab('global', true), 'intel');
   assert.equal(resolveHudV2EffectiveTab('global', false), 'global');
   assert.equal(resolveHudV2EffectiveTab('round', true), 'intel');
@@ -2938,53 +2938,23 @@ test('HudStripApp v2 renders 3-waiting-1 ribbon chip, prep reminder bar, and sta
     assert.match(folded, report.prep_reminders ? /hud-v2-prep-reminders-toggle/ : /hud-v2-prep-solo/);
     assert.doesNotMatch(folded, /hud-v2-summary/);
   }
-  const stacksHtml = renderToStaticMarkup(createElement(HudStripApp, {
+  const ledgerHtml = renderToStaticMarkup(createElement(HudStripApp, {
     previewState: basePreview,
     ribbonV2: true,
     initialExpanded: true,
-    initialRibbonTab: 'stacks',
+    initialRibbonTab: 'ledger',
   }));
-  assert.match(stacksHtml, /data-testid="hud-v2-prep-solo"[^>]*>3\/4 · 2号未准备/);
-  assert.match(stacksHtml, /data-testid="hud-v2-prep-reminders-toggle"[^>]*>⚡ 主动技未用 \+1 ▴/);
-  assert.match(stacksHtml, /data-testid="hud-v2-prep-reminders-bar"/);
-  assert.match(stacksHtml, /⚡ 策略主动技可用（3费 · 0\/1）/);
-  assert.match(stacksHtml, /↻ 免费刷新 ×2/);
-  assert.match(stacksHtml, /✕ 关闭提示/);
-  assert.match(stacksHtml, /叠层曲线/);
-  assert.match(stacksHtml, /data-testid="hud-v2-stacks-panel"/);
-  assert.match(stacksHtml, /伊比利亚/);
-  assert.match(stacksHtml, /显示临时层包络/);
-  assert.match(stacksHtml, /stroke-dasharray="4 3"/);
-  assert.match(stacksHtml, /\/\/ 本机产层发动机 TOP 4（本机实测归因）/);
-  assert.match(stacksHtml, /艾丽妮/);
-  assert.match(stacksHtml, /\+168永 \/ \+24临 · 57\.5%/);
-  assert.match(stacksHtml, /R07 · 总计 334 层（永久 290 \/ 临时 44） · 本回合净增 \+102/);
-
-  // Empty bond_stack_curves renders clean empty state
-  const emptyStacksHtml = renderToStaticMarkup(createElement(HudStripApp, {
-    previewState: { ...basePreview, report: { ...rawPrep, bond_stack_curves: [] } },
-    ribbonV2: true,
-    initialExpanded: true,
-    initialRibbonTab: 'stacks',
-  }));
-  assert.match(emptyStacksHtml, /data-testid="hud-v2-stacks-empty"/);
-  assert.match(emptyStacksHtml, /\/\/ 暂无盟约叠层采样 · 进入战斗触发叠层后实时绘制/);
-
-  // Settlement-driven curve (generators = []) renders honest '回合结算驱动' copy
-  const settleGenHtml = renderToStaticMarkup(createElement(HudStripApp, {
-    previewState: {
-      ...basePreview,
-      report: {
-        ...rawPrep,
-        bond_stack_curves: [{ ...rawPrep.bond_stack_curves[0], generators: [] }],
-      },
-    },
-    ribbonV2: true,
-    initialExpanded: true,
-    initialRibbonTab: 'stacks',
-  }));
-  assert.match(settleGenHtml, /回合结算驱动/);
-  assert.match(settleGenHtml, /本盟约层数由备战\/回合结算自动增长，无战斗内干员独立触发帧/);
+  assert.match(ledgerHtml, /3\/4 · 2号未准备/);
+  assert.match(ledgerHtml, /2号未准</);
+  assert.match(ledgerHtml, /data-testid="hud-v2-prep-reminders-toggle"[^>]*>⚡ 主动技未用 \+1 ▴/);
+  assert.match(ledgerHtml, /data-testid="hud-v2-prep-reminders-bar"/);
+  assert.match(ledgerHtml, /⚡ 策略主动技可用（3费 · 0\/1）/);
+  assert.match(ledgerHtml, /↻ 免费刷新 ×2/);
+  assert.match(ledgerHtml, /✕ 关闭提示/);
+  assert.match(ledgerHtml, /下轮资金 <b>—<\/b>/);
+  assert.match(ledgerHtml, /未采集本局回合明细（需新版底壳）/);
+  assert.doesNotMatch(ledgerHtml, /hud-v2-stacks-panel|总计 334 层/);
+  assert.equal(readBattleReport(rawPrep).bondStackCurves[0].currentTotal, 334);
 
   // Switching to 'self' defense wave removes prep-solo badge and prep reminder bar immediately
   const selfPhaseHtml = renderToStaticMarkup(createElement(HudStripApp, {
@@ -3002,8 +2972,8 @@ test('HudStripApp v2 renders 3-waiting-1 ribbon chip, prep reminder bar, and sta
   assert.doesNotMatch(selfPhaseHtml, /hud-v2-prep-solo|hud-v2-prep-reminders-bar|hud-v2-prep-reminders-toggle/);
 
   // Top ribbon has no ◀/▶ round stepper buttons, and subbar has no 主题 button
-  assert.doesNotMatch(stacksHtml, /d-hud-v2-mini-arrow|aria-label="上一回合"|aria-label="下一回合"/);
-  assert.doesNotMatch(stacksHtml, /title="切换四套终端主题"/);
+  assert.doesNotMatch(ledgerHtml, /d-hud-v2-mini-arrow|aria-label="上一回合"|aria-label="下一回合"/);
+  assert.doesNotMatch(ledgerHtml, /title="切换四套终端主题"/);
 
   // 全局跟打 (Scheme C) renders empty state when unlocked, and full stage switcher + op cards + notes when locked
   const globalEmptyHtml = renderToStaticMarkup(createElement(HudStripApp, {
@@ -3280,7 +3250,8 @@ test('HUD 2.0 prioritizes pool-alert chip when deck alerts concur with 3-waiting
   assert.doesNotMatch(html, /data-testid="hud-v2-comp-title"/);
   assert.match(html, /data-testid="hud-v2-pool-alert-chip"/);
   assert.match(html, /✕ 维什戴尔 库空\(0\/5\)/);
-  assert.match(html, /data-testid="hud-v2-prep-solo"[^>]*>3\/4·等3号/);
+  assert.match(html, /3\/4 · 3号未准备/);
+  assert.match(html, /3号未准</);
   assert.match(html, /data-testid="hud-v2-prep-reminders-toggle"[^>]*>⚡×2 ▴/);
 });
 

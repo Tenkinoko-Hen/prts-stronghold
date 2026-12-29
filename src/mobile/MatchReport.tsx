@@ -8,6 +8,7 @@ import atlas from '../desktop/enemyPortraits.json';
 import atlasUrl from '../desktop/enemyPortraits.webp';
 import catalog from './reportEnemyNames.json';
 import {PRODUCT_BRAND, REPORT_BRAND} from '../brand/productBrand';
+import { MobileRoundLedger } from '../desktop/RoundLedgerPanel';
 import './matchReport.css';
 
 type Spawn = {id:string;name:string;batch:number;count:number};
@@ -480,6 +481,8 @@ export default function MatchReport({
             }
           }}><ScanText size={14}/>解析填入</button>
         </div>
+        {/* 手动记牌与实时抓包没有共同局标识，只读取本条记录，不能借用当前对局。 */}
+        <MobileRoundLedger capture={match} round={round} />
         <form key={`${match.started}-${round}`} onSubmit={e=>{
           e.preventDefault();const form=new FormData(e.currentTarget);
           const data=Object.fromEntries(fields.map(k=>[k,form.get(k)===''?null:Number(form.get(k))]));

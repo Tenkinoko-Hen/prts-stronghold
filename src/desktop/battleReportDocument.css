@@ -210,7 +210,19 @@ thead th { background:var(--panel-inner); color:var(--muted); font-size:12px; fo
 .quiet .outcome { font-size:12.5px; font-weight:600; }
 .quiet-note { margin-left:12px; font-size:12.5px; opacity:.85; }
 
+.ledger-round { margin-top:10px; border-left:3px solid var(--rule); background:var(--panel-inner); font-size:13px; break-inside:avoid; }
+.ledger-line { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 16px; padding:5px 9px; background:var(--surface-hi); }
+.ledger-line strong { color:var(--rule); }
+.ledger-line strong:last-child { margin-left:auto; }
+.ledger-columns { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; padding:4px 9px; }
+.ledger-columns > div > div { display:grid; grid-template-columns:minmax(0,1fr) 4em 4em; text-align:right; gap:4px; padding:2px 0; }
+.ledger-columns > div:last-child > div { grid-template-columns:minmax(0,1fr) 4.2em 3em minmax(6em,13em); }
+.ledger-columns > div > div:first-child { color:var(--muted); border-bottom:1px solid var(--line); }
+.ledger-columns > div > div > :first-child { text-align:left; }
+.ledger-columns p { color:var(--muted); padding:4px 0; }
 @media screen and (max-width:850px) {
+  .ledger-columns { grid-template-columns:minmax(0,1fr); }
+  .ledger-columns > div:last-child > div { grid-template-columns:minmax(0,1fr) 4.2em 3em 6em; }
   main { padding:18px; }
   .mast { grid-template-columns:1fr; gap:12px; }
   .boss-wave.has-ops .boss-body { grid-template-columns:minmax(0,1fr); }

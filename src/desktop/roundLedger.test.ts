@@ -286,6 +286,28 @@ test('HUD, single-round report, Android, HTML and the PNG source document agree 
   const hud = renderHud(true, raw);
   for (const html of [hud, renderHud(false, raw)]) assert.match(html, /下轮资金 <b>17<\/b>/);
   assert.match(renderHud(true, { ...raw, round_ledger: undefined }), /未采集本局回合明细（需新版底壳）/);
+  const standbyHud = renderHud(true, null);
+  assert.match(standbyHud, /等待对局开始，进局后自动记录回合明细/);
+  assert.doesNotMatch(standbyHud, /需新版底壳/);
+  const preRoundHud = renderHud(true, {
+    capture: { match: 7, round: 0, self: 1, phase: 'loading' },
+    players: { 1: '' },
+    battle_config: { mode_id: ledger.mode_id, banned_covenants: ['visiShip'] },
+    rounds: {},
+    round_ledger: { v: 2, seat: null, mode_id: ledger.mode_id, strategist_band_id: '', strategist_skill_id: '', mid_join: true, rounds: [] },
+  });
+  assert.match(preRoundHud, /等待第 1 回合休整开始/);
+  assert.doesNotMatch(preRoundHud, /需新版底壳/);
+  assert.equal(renderToStaticMarkup(createElement(MobileRoundLedger, {
+    capture: { round: 0, round_ledger: { v: 2, seat: null, rounds: [] } },
+    round: 1,
+  })), '');
+  const emptyNewMobile = renderToStaticMarkup(createElement(MobileRoundLedger, {
+    capture: { round: 1, round_ledger: { v: 2, seat: null, rounds: [] } },
+    round: 1,
+  }));
+  assert.match(emptyNewMobile, /等待本回合明细采集/);
+  assert.doesNotMatch(emptyNewMobile, /需新版底壳/);
   const wave = (round: number | 'all') => renderToStaticMarkup(createElement(WaveDetails, { report, round }));
   const mobile = (round: number) => renderToStaticMarkup(createElement(MobileRoundLedger, { capture: raw, round }));
   const summary = summarizeBattleReport({ label: '测试', seenAt: 1000 }, report, true, new Date(2000));

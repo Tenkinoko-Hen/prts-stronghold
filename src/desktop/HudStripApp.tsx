@@ -4340,7 +4340,17 @@ export default function HudStripApp({
 
                 {effectiveTabV2 === 'telem' && renderTelemSection()}
 
-                {effectiveTabV2 === 'ledger' && <RoundLedgerPanel detail={ledger} missingLedger={!parsed?.roundLedger} />}
+                {effectiveTabV2 === 'ledger' && (
+                  <RoundLedgerPanel
+                    detail={ledger}
+                    missingLedger={Boolean(parsed && parsed.rounds.length > 0 && !parsed.roundLedger)}
+                    emptyText={!parsed
+                      ? '等待对局开始，进局后自动记录回合明细'
+                      : !parsed.rounds.length
+                        ? '等待第 1 回合休整开始'
+                        : undefined}
+                  />
+                )}
               </div>
               )}
             </section>

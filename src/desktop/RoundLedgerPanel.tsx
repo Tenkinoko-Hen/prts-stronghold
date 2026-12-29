@@ -18,9 +18,11 @@ function ActionIcon({ tx }: { tx: LedgerDetail['transactions'][number] }) {
   return <Icon size={15} aria-hidden />;
 }
 
-export function RoundLedgerPanel({ detail, missingLedger }: { detail: LedgerDetail | null; missingLedger: boolean }) {
-  if (!detail) return <div className="rl-empty">{missingLedger
-    ? '未采集本局回合明细（需新版底壳）' : '未采集本回合明细'}</div>;
+export function RoundLedgerPanel({ detail, missingLedger, emptyText }: {
+  detail: LedgerDetail | null; missingLedger: boolean; emptyText?: string;
+}) {
+  if (!detail) return <div className="rl-empty">{emptyText ?? (missingLedger
+    ? '未采集本局回合明细（需新版底壳）' : '未采集本回合明细')}</div>;
   const { r, phase, seat, start, end, net, balanceLabel, transactions, bonds, funds } = detail;
   return <div className="round-ledger" aria-label="回合明细">
     <div className="rl-head">
@@ -62,17 +64,25 @@ export function RoundLedgerPanel({ detail, missingLedger }: { detail: LedgerDeta
   </div>;
 }
 
-export function RoundLedgerFold({ ledger, round, mobile = false }: {
-  ledger?: RoundLedger; round: number; mobile?: boolean;
+export function RoundLedgerFold({ ledger, round, mobile = false, emptyText }: {
+  ledger?: RoundLedger; round: number; mobile?: boolean; emptyText?: string;
 }) {
   return <details className="rl-fold" key={round} open={mobile} data-mobile={mobile}>
     <summary><Coins size={14} />资金与叠层<ChevronDown size={14} /></summary>
-    <RoundLedgerPanel detail={ledgerDetail(ledger, round)} missingLedger={!ledger} />
+    <RoundLedgerPanel detail={ledgerDetail(ledger, round)} missingLedger={!ledger} emptyText={emptyText} />
   </details>;
 }
 
 export function MobileRoundLedger({ capture, round }: { capture: object | null | undefined; round: number }) {
   if (!capture || !round) return null;
-  const ledger = readRoundLedger('round_ledger' in capture ? capture.round_ledger : undefined);
-  return <RoundLedgerFold ledger={ledger} round={round} mobile />;
+  if ('round' in capture && typeof capture.round === 'number' && capture.round <= 0) return null;
+  const rawLedger = 'round_ledger' in capture ? capture.round_ledger : undefined;
+  const ledger = readRoundLedger(rawLedger);
+  const hasNewShellLedger = rawLedger != null && typeof rawLedger === 'object' && 'v' in rawLedger && rawLedger.v === 2;
+  return <RoundLedgerFold
+    ledger={ledger}
+    round={round}
+    mobile
+    emptyText={!ledger && hasNewShellLedger ? '等待本回合明细采集' : undefined}
+  />;
 }

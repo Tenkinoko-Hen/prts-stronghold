@@ -195,7 +195,7 @@ def collect_reports(results, stopped: Event, status, *, inspector: PcBattleInspe
                     analyzer.report_events[311], analyzer.report_events[313],
                     len(model.squads), len(model.seat_loadouts), model.loadout_revision, tuple(sorted(model.player_game_states.items())),
                     tuple(sorted(model.player_conn_states.items())), model.prep_force_end_ts,
-                    model.reminders.get(conn.player), model.bond_stacks_revision, last_telemetry_tick)
+                    model.reminders.get(conn.player), model.bond_stacks_revision, model.ledger.revision, last_telemetry_tick)
         if progress == last_progress and not telemetry_changed and (analyzer.message_count == last_count or (not force and now < next_report)):
             return
         if conn.closed and last_report is None and last_progress and last_progress[:3] == progress[:3]:
@@ -233,7 +233,7 @@ def collect_reports(results, stopped: Event, status, *, inspector: PcBattleInspe
                 identity = json.dumps(conn.match_key[:2], separators=(",", ":"))
                 report["capture"]["continuity"] = hashlib.sha256(identity.encode()).hexdigest()[:32]
             # Keep display names only in the local renderer feed; diagnostics contain counts, not names.
-            encoded = json.dumps({"kind": "report", "report": report}, ensure_ascii=False, allow_nan=False)
+            encoded = json.dumps({"kind": "report", "report": report}, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
             if encoded != last_report:
                 print(encoded, flush=True)
                 last_report = encoded

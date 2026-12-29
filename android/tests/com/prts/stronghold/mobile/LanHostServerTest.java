@@ -146,7 +146,7 @@ public final class LanHostServerTest {
             JSONObject config = report.getJSONObject("battle_config");
             JSONObject mobile = live.getJSONObject("mobileCapture");
             for (String key : new String[]{"prep_reminders", "prep_pace", "player_game_states", "player_conn_states",
-                    "prep_force_end_ts", "seat_bond_stacks", "bond_stack_curves"})
+                    "prep_force_end_ts", "seat_bond_stacks", "bond_stack_curves", "round_ledger"})
                 check(report.get(key).toString().equals(mobile.get(key).toString()), "LAN and capture agree for " + key);
             check(report.getJSONObject("player_game_states").getInt("2") == 3 && report.getLong("prep_force_end_ts") == (1L << 35),
                 "LAN ready state and int64 deadline");

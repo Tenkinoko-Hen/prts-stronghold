@@ -299,9 +299,380 @@ class RoundStats:
         self.help_escaped = tuple(dict.fromkeys((*old_escaped, *escaped)))
         self.help_finish_partial = partial or bool(old_kills or old_escaped)
 
+class RoundLedger:
+    """仅保留一份本席备战基准。跨轮只传递已消费的玩偶和去重用的悬赏实例。"""
+    PREP = ('prep', 'special_prep')
+    FIGHT = ('self', 'assist', 'boss')
+    REQUESTS = (315, 317, 319, 321, 323, 325, 331)
+    # 与 STRATEGY_EFFECT_TO_BAND 同源，技能分支不能靠显示名反查。
+    SKILL_BANDS = {f'aceffect_band_{number}': 'band_' + band for number, band in {
+        7: 'sarkazb', 8: 'lmlee', 9: 'clementia', 10: 'emperor', 11: 'qalaisa', 12: 'weakness',
+        13: 'damaztic', 14: 'pith', 15: 'cannot', 16: 'ducklord', 17: 'ioleta', 18: 'jesica',
+        19: 'fang', 20: 'mlynar', 22: 'amiya', 29: 'pepe', 30: 'harold', 31: 'takecare',
+        32: 'takecare', 33: 'takecare', 37: 'shield', 38: 'shield', 53: 'rich', 54: 'rich',
+        55: 'rich', 61: 'amedic', 62: 'kazimier', 65: 'siracusa', 66: 'victoria', 67: 'egir',
+        68: 'egir', 69: 'sargon', 70: 'lethania', 71: 'ursus', 72: 'random', 73: 'price',
+        74: 'support', 75: 'closeout', 76: 'bonus', 77: 'smith', 78: 'equipment', 79: 'yan',
+        80: 'fund', 81: 'kjerag', 82: 'bond', 83: 'yan2', 84: 'iberia', 85: 'iberia',
+        86: 'pudd', 87: 'limit', 88: 'jenga', 89: 'jenga', 90: 'prepfin', 91: 'breakaway',
+        92: 'transfer', 93: 'protect', 94: 'protect', 96: 'copy', 97: 'gain', 98: 'substitute',
+        99: 'upgrade', 100: 'treasure', 101: 'survive', 102: 'evolve', 103: 'mech', 104: 'kjerag2',
+        105: 'sell', 106: 'high', 107: 'dance', 108: 'dance', 109: 'dance', 110: 'dance',
+        111: 'mess', 112: 'mess',
+    }.items()}
+
+    def __init__(self):
+        self.seat = None
+        self.band = self.skill = self.candidate = ''
+        self.rows = {}
+        self.dolls = dict(normal=0, gold=0)
+        self.seen_bounties = set()
+        self.revision = 0
+        self.stream = None
+        self.closed = False
+        self.incomplete = False
+        self._clear_round()
+
+    def _clear_round(self):
+        self.shop = None
+        self.pending = []
+        self.bonds = {}
+        self.live = {}
+        self.kills = set()
+        self.bounty_candidates = {}
+        self.finished = False
+        self.row = None
+
+    def disconnect(self):
+        self.pending.clear()
+        self.shop = None
+        self.candidate = ''
+
+    def _clear_bonuses(self):
+        self.dolls = dict(normal=0, gold=0)
+        self.seen_bounties.clear()
+        self.bounty_candidates.clear()
+        self.kills.clear()
+        self.finished = False
+
+    def close(self):
+        self.disconnect()
+        self.closed = True
+        self._clear_bonuses()
+
+    TX_CODES = {'buy_op': 1, 'buy_equip': 2, 'free_pick': 3, 'sell': 4, 'equip': 5,
+                'refresh': 6, 'free_refresh': 7, 'upgrade': 8, 'free_upgrade': 9, 'lock': 10, 'choice': 11}
+
+    @classmethod
+    def _pack_tx(cls, tx):
+        action = tx['a']
+        code = cls.TX_CODES[action]
+        if action == 'lock':
+            return [code, tx['locked']]
+        if action == 'choice':
+            return [code, tx['option']]
+        item = [code, tx['d'], tx['b']]
+        if action in ('upgrade', 'free_upgrade'):
+            item.append(tx['lv'])
+        elif 'id' in tx:
+            item.extend((tx['id'], tx['n'], -1 if tx['g'] is None else int(tx['g'])))
+            if action == 'free_pick':
+                item.append(int(tx['k'] == 'equip'))
+            elif action == 'equip':
+                item.extend((int(tx['c']), '' if tx['c'] else tx['t']))
+        return item
+
+    @classmethod
+    def _pack_round(cls, row):
+        bonds = []
+        for bond in row['bonds']:
+            item = [bond['id'], bond['s'], bond['o']]
+            if 'p' in bond:
+                item.extend((bond['p'], bond['pb'], bond['pt']))
+            bonds.append(item)
+        # 三项观测值的 0 是实测证据；其余计数、开关和空悬赏只写非默认值。
+        econ = {k: v for k, v in row['econ'].items()
+                if v is not None and (v or k in ('mlynar', 'vision_start', 'vision_open'))}
+        if 'bounties' in econ:
+            econ['bounties'] = [entry.copy() for entry in econ['bounties']]
+        return [row['r'], row['stage'], int(row['fighting']), None if row['alive'] is None else int(row['alive']),
+                row['start_coin'], row['end_coin'], row['spent_total'], row['upgrade_cost'], row['refresh_cost'],
+                row['receipt'], [cls._pack_tx(tx) for tx in row['tx']], bonds, econ]
+
+    def snapshot(self, mode):
+        dolls = self.dolls.copy()
+        if self.closed and self.row:
+            dolls = {grade: self.row['econ']['thrifty_' + grade] for grade in dolls}
+        return dict(v=2, seat=self.seat, mode_id=mode, strategist_band_id=self.band or
+                    self.SKILL_BANDS.get(self.skill, self.candidate), strategist_skill_id=self.skill,
+                    mid_join=self.rows.get(1, {}).get('start_coin') is None,
+                    thrifty_dolls=dolls, rounds=[self._pack_round(row) for row in self.rows.values()])
+
+    def _begin(self, number, phase, hp, opening):
+        self._clear_round()
+        alive = hp > 0 if hp is not None and hp >= 0 else None
+        coin = opening['coin'] if opening and alive and opening['spent_total'] == 0 else None
+        self.incomplete |= coin is None or number != len(self.rows) + 1
+        if coin is not None and number - 1 in self.rows:
+            self.rows[number - 1]['receipt'] = coin
+        econ = dict(mlynar=None, greed_normal=0, greed_gold=0, thrifty_normal=self.dolls['normal'],
+                    thrifty_gold=self.dolls['gold'], lee_normal=False, lee_gold=False, sold_next_1=0,
+                    sold_next_2=0, bounties=[], vision_start=None, vision_open=None,
+                    vision_active=False, vision_auto_stacker=False, unknown_bonus=self.incomplete)
+        self.row = self.rows[number] = dict(r=number, stage=phase, fighting=False, alive=alive,
+            start_coin=coin, end_coin=None, spent_total=None, upgrade_cost=None, refresh_cost=None,
+            tx=[], bonds=[], econ=econ, receipt=None)
+
+    def _bond(self, ident, base, temp, active, opening=False, at_start=False, patch=False):
+        bond = BOND_IDENTIFIER_TO_ID.get(ident)
+        if not bond:
+            return
+        row = self.row
+        item = self.bonds.setdefault(bond, dict(id=bond, s=None, o=None))
+        if opening:
+            item['s'] = base
+        if row['stage'] in self.PREP or at_start:
+            item['o'] = base
+            if bond == 'visiShip':
+                row['econ'].update(vision_start=item['s'], vision_open=base, vision_active=active or base > 0)
+        self.live[ident] = (base, temp, active)
+        if row['fighting'] and base + temp > item.get('p', -1):
+            item.update(p=base + temp, pb=base, pt=temp)
+        # 完整帧常驻 26 个全零占位，328 的显式撤销则必须留下。
+        if (base or temp or patch) and item not in row['bonds']:
+            row['bonds'].append(item)
+
+    def _raw(self, raw, **flags):
+        for value in raw:
+            active, base, temp, ident, _ = struct.unpack('!BHHBB', bytes.fromhex(value))
+            self._bond(ident, base, temp, bool(active), **flags)
+
+    def component(self, seat, number, ident, temp, total):
+        if (not self.row or self.closed or self.seat != seat or self.row['r'] != number
+                or not self.row['fighting'] or ident not in self.live):
+            return
+        base, extra, active = self.live[ident]
+        if active and total > (extra if temp else base):
+            self._bond(ident, base if temp else total, total if temp else extra, active)
+            self.revision += 1
+
+    def _piece(self, ident, equip=False):
+        meta = resolve_trap_identifier(ident) if equip else resolve_chess_identifier(ident, self.squad)
+        return dict(k='equip' if equip else 'op', id=ident, n=meta['name'] if meta else '',
+                    g=meta['is_golden'] if meta else None)
+
+    def _change(self, mid, req, new):
+        old = self.shop
+        delta = new['coin'] - old['coin']
+        tx = dict(d=delta, b=new['coin'])
+        econ = self.row['econ']
+        if mid == 315:
+            if delta > 0 or (new['refresh_seq'] != old['refresh_seq'] + 1
+                             and new['free_refresh_cnt'] >= old['free_refresh_cnt']):
+                return
+            tx['a'] = 'refresh' if delta else 'free_refresh'
+        elif mid == 321:
+            if delta > 0 or new['shop_level'] != old['shop_level'] + 1:
+                return
+            tx.update(a='upgrade' if delta else 'free_upgrade', lv=new['shop_level'])
+        elif mid == 317:
+            ident = next((g['chess_id'] for g in old['shop'] if g['slot'] == req['slot']), None)
+            if ident is None:
+                added = [v for k, v in new['pieces'].items() if k not in old['pieces']]
+                if not added:
+                    added = [v for k, v in new['equips'].items() if k not in old['equips']]
+                if len(added) != 1:
+                    return
+                ident = added[0]
+            equip = ident in TRAP_BY_IDENTIFIER or ident in new['equips'].values()
+            tx.update(self._piece(ident, equip))
+            tx['a'] = 'free_pick' if req['free'] == 1 or delta == 0 else 'buy_' + tx['k']
+        elif mid == 325:
+            inst = req['sell_inst']
+            if inst not in old['pieces'] or inst in new['pieces']:
+                return
+            ident = old['pieces'][inst]
+            tx.update(self._piece(ident), a='sell')
+            if CHESS_BY_IDENTIFIER.get(ident, {}).get('char_id') in ('char_4041_chnut', 'char_258_podego'):
+                econ['sold_next_2' if tx['g'] else 'sold_next_1'] += 1
+        elif mid == 323:
+            inst, target = req['equip_inst'], req['target_inst']
+            if (inst not in old['equips'] or target not in old['pieces']
+                    or inst in old['piece_equips'].get(target, ())):
+                return
+            attached = inst in new['piece_equips'].get(target, ())
+            if not attached and inst in new['equips']:
+                return
+            ident = old['equips'][inst]
+            tx.update(self._piece(ident, True), a='equip', c=not attached)
+            if attached:
+                tx['t'] = self._piece(new['pieces'][target])['n']
+            else:
+                trap = TRAP_BY_IDENTIFIER.get(ident, {}).get('trap_id')
+                grade = 'gold' if tx['g'] else 'normal'
+                if trap == 'trap_1116_acarm116':
+                    econ['greed_' + grade] += 1
+                if trap == 'trap_1113_acarm113':
+                    self.dolls[grade] += 1
+                    econ['thrifty_' + grade] = self.dolls[grade]
+        return tx
+
+    def _ack(self, mid, event, shop):
+        for i, (request, req) in enumerate(self.pending):
+            if mid == 320 and request == 319 and event['locked'] == req['locked']:
+                tx = dict(a='lock', locked=req['locked'])
+            elif mid == 332 and request == 331 and event['option'] == req['option']:
+                tx = dict(a='choice', option=req['option'])
+            elif ((mid == 354 and request == 317 and event['req_seq'] == req['req_seq'])
+                  or (mid == 306 and request in (315, 321, 323, 325))):
+                tx = self._change(request, req, shop)
+            else:
+                continue
+            if tx:
+                self.pending.pop(i)
+                self.row['tx'].append(tx)
+                self.revision += 1
+                return
+
+    def _bounties(self, shop, event):
+        entries = self.row['econ']['bounties']
+        for enemy in shop['enemies']:
+            if not enemy['bounty']:
+                continue
+            key = (enemy['effect_id'], enemy['enemy_id'])
+            # BiB 中的实例可为 0，开战时按本席 + 效果 + 敌人关联实际出怪实例。
+            instances = [inst for g in event.get('spawn_groups', ()) if g.player == self.seat
+                         and g.action_index < 0 and g.effect_id == enemy['effect_id']
+                         and g.enemy_id == enemy['enemy_id'] for inst in g.instances]
+            if not instances and enemy['inst_id'] <= 0 and self.row['stage'] in self.PREP:
+                if key not in self.bounty_candidates:
+                    pending = dict(inst=None, enemy_id=enemy['enemy_id'], coin=enemy['bounty'], status='pending')
+                    self.bounty_candidates[key] = pending
+                    entries.append(pending)
+                continue
+            for inst in instances or (enemy['inst_id'],):
+                if inst > 0 and inst not in self.seen_bounties:
+                    self.seen_bounties.add(inst)
+                    pending = self.bounty_candidates.pop(key, None)
+                    if pending is not None:
+                        pending['inst'] = inst
+                    else:
+                        entries.append(dict(inst=inst, enemy_id=enemy['enemy_id'], coin=enemy['bounty'], status='pending'))
+        if self.row['fighting'] and self.bounty_candidates:
+            entries[:] = [entry for entry in entries if entry['inst'] is not None]
+            self.bounty_candidates.clear()
+
+    def _settle(self, mid, event):
+        entries = self.row['econ']['bounties']
+        if not entries or event.get('round', self.row['r']) != self.row['r']:
+            return
+        escaped = set()
+        if mid == 311 and not event['from_rejoin']:
+            self.finished = True
+            escaped.update(event['escaped_ids'])
+            self.kills.update(k[0] for k in event['killed_records'])
+        elif mid == 335 and self.row['stage'] == 'self' and not self.finished:
+            self.kills.add(event['enemy_inst_id'])
+        elif mid in (337, 369) and not event['is_token']:
+            escaped.add(event['enemy_inst_id'])
+        elif mid in (300, 302, 313):
+            escaped.update(inst for owner, inst, token, *_ in event.get('escaped_enemies') or ()
+                           if owner == self.seat and not token)
+        for entry in entries:
+            inst = entry['inst']
+            if inst in escaped:
+                entry['status'] = 'escaped'
+            elif self.finished and inst in self.kills and entry['status'] == 'pending':
+                entry['status'] = 'confirmed'
+
+    def _balance(self, shop):
+        row = self.row
+        row.update(end_coin=shop['coin'], spent_total=shop['spent_total'],
+                   upgrade_cost=shop['upgrade_cost'], refresh_cost=shop['refresh_cost'])
+        units = [CHESS_BY_IDENTIFIER.get(v, {}) for v in shop['pieces'].values()]
+        lee = {u['is_golden'] for u in units if u.get('char_id') == 'char_322_lmlee'}
+        row['econ'].update(lee_normal=False in lee, lee_gold=True in lee, vision_auto_stacker=any(
+            u.get('char_id') in ('char_332_archet', 'char_341_sntlla', 'char_488_buildr') for u in units))
+        self.shop = shop
+
+    def accept(self, mid, event, seat, stream, squad):
+        if self.closed or seat not in range(1, 5):
+            return
+        if self.stream is not None and stream != self.stream and mid != 300:
+            return
+        if self.seat not in (None, seat):
+            return
+        if mid == 300:
+            if self.stream is not None and self.stream != stream:
+                self._clear_bonuses()
+                self.incomplete = True
+                if self.row and self.row['r'] == event['round']:
+                    self.row['econ'].update(unknown_bonus=True, thrifty_normal=0, thrifty_gold=0, bounties=[])
+            self.disconnect()
+            self.band = event.get('band_ids', {}).get(seat, '')
+        self.seat, self.stream, self.squad = seat, stream, squad
+        scene = mid in (300, 302)
+        shop = None
+        if 'shops' in event:
+            shop = next((s for s in event['shops'] if s['seat'] == seat and 'spent_total' in s), None)
+        if scene or shop:
+            number = event['round'] if scene else shop['round']
+            stage = event['phase'] if scene else 'prep'
+            if number not in range(1, 16) or (self.row and number < self.row['r']):
+                return
+            if shop and shop['round'] != number:
+                shop = None
+            if shop and shop['skill_id']:
+                self.skill = shop['skill_id']
+            if stage == 'loading':
+                return
+            fresh = number not in self.rows
+            if fresh:
+                hp = event.get('player_status', {}).get(seat, {}).get('hp', shop['hp'] if shop else None)
+                self._begin(number, stage, hp, shop if scene and stage in self.PREP else None)
+            row = self.row
+            if not scene and row['stage'] not in self.PREP:
+                return
+            at_start = scene and stage in ('self', 'boss') and not row['fighting']
+            if scene:
+                if stage != row['stage']:
+                    self.pending.clear()
+                row.update(stage=stage, fighting=stage in self.FIGHT)
+            if not row['alive']:
+                return
+            if shop and (row['stage'] in self.PREP or row['fighting']):
+                if not scene and self.shop:
+                    self._ack(mid, event, shop)
+                if row['stage'] in self.PREP or at_start:
+                    self._balance(shop)
+                self._raw(shop['raw_bonds'], opening=fresh and row['start_coin'] is not None, at_start=at_start)
+                target = shop['display_params'].get('value_target')
+                if row['stage'] != 'special_prep' and target and target[0] >= 0:
+                    row['econ']['mlynar'] = min(3, target[0])
+                self._bounties(shop, event)
+            if row['fighting']:
+                for owner, raw in event.get('earlier_deployments', ()):
+                    if owner == seat:
+                        self._raw(raw)
+                self._raw(event.get('scene_bonds', {}).get(seat, ()))
+        if not self.row or not self.row['alive']:
+            return
+        if self.row['stage'] in self.PREP:
+            if mid in self.REQUESTS and self.shop:
+                if mid != 331 or (mid, event) not in self.pending:
+                    self.pending.append((mid, event))
+            elif mid in (320, 332) and event['seat'] == seat:
+                self._ack(mid, event, None)
+        if mid == 328 and event['seat'] == seat and (self.row['stage'] in self.PREP or self.row['fighting']):
+            self._raw(event['raw_bonds'], patch=True)
+        if mid in (300, 302, 311, 313, 335, 337, 369):
+            self._settle(mid, event)
+
+
 class MatchStats:
     """Keep result snapshots and partial observations separate for one match."""
     def __init__(self):
+        self.ledger = RoundLedger()
         self.players = {}
         self.rounds = {}
         self.current_round = 0
@@ -450,6 +821,8 @@ class MatchStats:
             return False
         self._stack_events.add(key)
         self.stack_peak(seat, number, identifier, temp, total)
+        if update_live:
+            self.ledger.component(seat, number, identifier, temp, total)
         loadout = self.seat_loadouts.get(seat)
         if not update_live or not loadout or loadout.get('round') != number:
             return True
@@ -2479,6 +2852,7 @@ class MatchStats:
         round_lineups = self._build_round_lineups()
         stacks = self.stack_snapshot()
         return {
+            "round_ledger": self.ledger.snapshot(mode_id),
             **({"prep_trace": list(self.prep_trace)} if include_prep_trace and self.prep_trace else {}),
             **({"prep_trace_truncated": True} if self.prep_trace_truncated else {}),
             "player_game_states": {str(s): v for s, v in self.player_game_states.items()},

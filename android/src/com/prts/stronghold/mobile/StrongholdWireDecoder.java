@@ -36,7 +36,9 @@ final class StrongholdWireDecoder {
         DOWN_MIN.put(302, 33);
         DOWN_MIN.put(306, 4);
         DOWN_MIN.put(310, 2);
+        DOWN_MIN.put(320, 2);
         DOWN_MIN.put(328, 5);
+        DOWN_MIN.put(332, 11);
         DOWN_MIN.put(344, 2);
         DOWN_MIN.put(348, 10);
         DOWN_MIN.put(354, 11);
@@ -45,6 +47,14 @@ final class StrongholdWireDecoder {
         UP_MIN.put(303, 2);
         UP_MIN.put(311, 10);
         UP_MIN.put(313, 6);
+        UP_MIN.put(315, 0);
+        UP_MIN.put(317, 6);
+        UP_MIN.put(319, 1);
+        UP_MIN.put(321, 0);
+        UP_MIN.put(323, 13);
+        UP_MIN.put(325, 5);
+        UP_MIN.put(331, 1);
+        UP_MIN.put(809, 3);
         UP_MIN.put(339, 8);
         UP_MIN.put(341, 7);
         UP_MIN.put(335, 9);
@@ -245,7 +255,33 @@ final class StrongholdWireDecoder {
         }
     }
 
+    static final class PrepEnemy {
+        final int effectId, instId, bounty;
+        final String enemyId;
+        PrepEnemy(int effectId, String enemyId, int instId, int bounty) {
+            this.effectId = effectId;
+            this.enemyId = enemyId;
+            this.instId = instId;
+            this.bounty = bounty;
+        }
+    }
+
+    static final class Economy {
+        int round, hp, level, coin, upgradeCost, refreshCost, freeRefresh, spentTotal;
+        int[] valueTarget;
+        final List<PrepEnemy> enemies = new ArrayList<>();
+        List<WireBond> bonds;
+    }
+
     static final class Event {
+        Object stream;
+        int slot, free, targetInst, equipInst, sellInst, flag, extra, locked, option, order;
+        long decisionTime;
+        String bandId = "";
+        final Map<Integer, String> bandIds = new HashMap<>();
+        final List<String> teamBands = new ArrayList<>(), tailBands = new ArrayList<>();
+        final Map<Integer, Economy> economy = new HashMap<>();
+        final Map<Integer, List<PrepEnemy>> bountySpawns = new HashMap<>();
         final List<BondObservation> bondObservations = new ArrayList<>();
         final String kind; // phase | preparation | runtime | spawn_plan | self_finish | help_finish | help_kill
         int messageId;
@@ -351,9 +387,12 @@ final class StrongholdWireDecoder {
     }
 
     private final StreamBuf[] streams = new StreamBuf[] { new StreamBuf(), new StreamBuf() };
+    // 使用无数据的连接标记，账本不持有 TCP 缓冲区。
+    private Object stream = new Object();
 
     void reset(int dir) {
         streams[dir] = new StreamBuf();
+        stream = new Object();
     }
 
     List<Event> feed(int dir, byte[] chunk, int off, int length) {
@@ -371,7 +410,12 @@ final class StrongholdWireDecoder {
             int start = offset + HEADER_SIZE;
             int end = start + bodyLen;
 
-            if (bodyLen < 0 || bodyLen > MAX_BODY || msgId <= 0 || msgId >= 65536) {
+            boolean fixed = dir == DIR_UP
+                ? msgId == 315 || msgId == 317 || msgId == 319 || msgId == 321 || msgId == 323
+                    || msgId == 325 || msgId == 331 || msgId == 335 || msgId == 337 || msgId == 369
+                : msgId == 320 || msgId == 332;
+            if (bodyLen < 0 || bodyLen > MAX_BODY || msgId <= 0 || msgId >= 65536
+                    || (fixed && bodyLen != anchors.get(msgId))) {
                 s.aligned = false;
                 offset += 1;
                 continue;
@@ -379,7 +423,7 @@ final class StrongholdWireDecoder {
             if (!s.aligned) {
                 boolean isHb = (msgId == heartbeat && bodyLen == 12);
                 Integer minLen = anchors.get(msgId);
-                if (dir == DIR_UP && (msgId == 335 || msgId == 337 || msgId == 369) && bodyLen != minLen) {
+                if (bodyLen == 0) {
                     offset++;
                     continue;
                 }
@@ -431,6 +475,7 @@ final class StrongholdWireDecoder {
             offset = end;
         }
         s.consume(offset);
+        for (Event event : out) event.stream = stream;
         return out;
     }
 
@@ -463,8 +508,21 @@ final class StrongholdWireDecoder {
                 r.finish();
             } else if (msgId == 354) {
                 if (len <= 7 || buf[off + 4] != 0 || buf[off + 5] != 0 || buf[off + 6] != 1) return null;
-                r.skip(7);
+                int seq = r.i32();
+                r.skip(3);
                 ev = parsePreparationEvent(r);
+                ev.reqSeq = seq;
+                r.finish();
+            } else if (msgId == 320 || msgId == 332) {
+                ev = new Event(msgId == 320 ? "shop_lock_result" : "choice_result");
+                ev.seat = r.u8();
+                if (ev.seat < 1 || ev.seat > 4) throw new WireException("invalid decision seat");
+                if (msgId == 320) ev.locked = r.u8();
+                else {
+                    ev.option = r.u8();
+                    ev.decisionTime = r.i64();
+                    ev.order = r.u8();
+                }
                 r.finish();
             } else if (msgId == 310) {
                 ev = new Event("runtime");
@@ -526,6 +584,40 @@ final class StrongholdWireDecoder {
                 ev = new Event("spawn_plan");
                 int cnt = r.count();
                 for (int i = 0; i < cnt; i++) ev.spawnPreviews.add(parseSpawnPreview(r));
+                r.finish();
+            } else if (msgId == 315 || msgId == 321) {
+                ev = new Event(msgId == 315 ? "shop_refresh" : "shop_upgrade");
+                r.finish();
+            } else if (msgId == 317) {
+                ev = new Event("shop_purchase");
+                ev.reqSeq = r.i32();
+                ev.slot = r.u8();
+                ev.free = r.u8();
+                r.finish();
+            } else if (msgId == 319) {
+                ev = new Event("shop_lock");
+                ev.locked = r.u8();
+                r.finish();
+            } else if (msgId == 323) {
+                ev = new Event("shop_equip");
+                ev.targetInst = r.i32();
+                ev.equipInst = r.i32();
+                ev.flag = r.u8();
+                ev.extra = r.i32();
+                r.finish();
+            } else if (msgId == 325) {
+                ev = new Event("shop_sell");
+                ev.sellInst = r.i32();
+                ev.flag = r.u8();
+                r.finish();
+            } else if (msgId == 331) {
+                ev = new Event("choice");
+                ev.option = r.u8();
+                r.finish();
+            } else if (msgId == 809) {
+                ev = new Event("choose_band");
+                ev.flag = r.u8();
+                ev.bandId = r.str();
                 r.finish();
             } else if (msgId == 311) {
                 ev = new Event("self_finish");
@@ -641,7 +733,7 @@ final class StrongholdWireDecoder {
             r.skip(1);
             int titles = r.count();
             for (int k = 0; k < titles; k++) r.skipStr();
-            r.skipStr();
+            ev.teamBands.add(r.str());
             r.skip(15);
             int current = r.u8();
             Map<String, List<Integer>> selected = null, fallback = null;
@@ -661,6 +753,16 @@ final class StrongholdWireDecoder {
                 List<Integer> ids = ev.bannedUnits.computeIfAbsent(row.getKey(), k -> new ArrayList<>());
                 for (Integer id : row.getValue()) if (!ids.contains(id)) ids.add(id);
                 if (!row.getKey().isEmpty() && !ev.bannedBonds.contains(row.getKey())) ev.bannedBonds.add(row.getKey());
+            }
+        }
+        if (r.end - r.pos >= 21) {
+            for (int i = 0; i < 3; i++) r.skipStr();
+            r.skip(9);
+            r.skipStr();
+            for (int i = r.count(); i > 0; i--) {
+                r.skipStr();
+                ev.tailBands.add(r.str());
+                r.skip(4);
             }
         }
         return ev;
@@ -726,7 +828,7 @@ final class StrongholdWireDecoder {
                 // A truncated slot list never reaches this point.
                 partial.squadBondsBySeat.put(uid, seatBonds);
                 partial.squadSlotsBySeat.put(uid, seatSlots);
-                r.skipStr();
+                partial.bandIds.put(uid, r.str());
                 String nickname = r.str();
                 partial.players.put(uid, nickname);
                 // ('str','str','str','str','str', 5, 'str', 1, 'str')
@@ -761,6 +863,7 @@ final class StrongholdWireDecoder {
             scene.hiddenBossId = partial.hiddenBossId;
             scene.stageSeed = partial.stageSeed;
             scene.selfUid = partial.selfUid;
+            scene.bandIds.putAll(partial.bandIds);
             scene.bannedBonds.addAll(partial.bannedBonds);
             scene.bannedUnits.putAll(partial.bannedUnits);
             scene.ownBansReceived = partial.ownBansReceived;
@@ -817,7 +920,7 @@ final class StrongholdWireDecoder {
         for (int i = 0; i < brCnt; i++) parseBossRound(r, ev);
 
         // spawn_groups
-        skipSpawnGroups(r);
+        readSpawnGroups(r, ev);
 
         // escaped_enemies blocks
         int escBlockCnt = r.count();
@@ -933,7 +1036,7 @@ final class StrongholdWireDecoder {
             if (level >= 1 && level <= 6) ev.shopLevelBySeat.put(ev.seat, level);
             if (ev.hp >= 0) ev.hpBySeat.put(ev.seat, ev.hp);
         }
-        parsePreparationBodyAfterLevel(r, ev.seat, ev.round, ev);
+        parsePreparationBodyAfterLevel(r, ev.seat, ev.hp, ev.round, level, ev);
         return ev;
     }
 
@@ -946,13 +1049,20 @@ final class StrongholdWireDecoder {
             if (level >= 1 && level <= 6) ev.shopLevelBySeat.put(seat, level);
             if (hp >= 0 && !ev.hpBySeat.containsKey(seat)) ev.hpBySeat.put(seat, hp);
         }
-        parsePreparationBodyAfterLevel(r, seat, round, ev);
+        parsePreparationBodyAfterLevel(r, seat, hp, round, level, ev);
     }
 
-    private static void parsePreparationBodyAfterLevel(Reader r, int seat, int round, Event ev) throws WireException {
+    private static void parsePreparationBodyAfterLevel(Reader r, int seat, int hp, int round, int level, Event ev) throws WireException {
+        Economy economy = new Economy();
+        economy.round = round;
+        economy.hp = hp;
+        economy.level = level;
         int coin = r.u8();
-        r.skip(2);
+        economy.coin = coin;
+        economy.upgradeCost = r.u8();
+        economy.refreshCost = r.u8();
         int goodsType = r.u8(), free = r.u8(), special = r.u8();
+        economy.freeRefresh = free;
         List<int[]> goods = new ArrayList<>();
         for (int i = r.count(); i > 0; i--)
             goods.add(new int[] { r.u8(), r.u8(), r.u16(), r.u8() == 0 ? 0 : 1 });
@@ -1055,6 +1165,7 @@ final class StrongholdWireDecoder {
         // 7-byte server bond records: b0=active, b1..b2(>H)=baseStacks, b3..b4(>H)=tempStacks, b5=identifier(1..26), b6=opCount
         List<String> rawShopBonds = new ArrayList<>();
         List<WireBond> shopBonds = readWireBonds(r, rawShopBonds);
+        economy.bonds = shopBonds;
         storeBonds(ev, seat, round, shopBonds);
         if (seat >= 1 && seat <= 4 && !rawShopBonds.isEmpty() && shopBonds.isEmpty()) {
             ev.wireBondsBySeat.put(seat, shopBonds); // 有记录且全为零，不用库存回填。
@@ -1070,23 +1181,27 @@ final class StrongholdWireDecoder {
         // enemies
         int eCnt = r.count();
         for (int i = 0; i < eCnt; i++) {
-            r.skip(4);
-            r.skipStr();
-            r.skip(6);
+            int effect = r.i32();
+            String enemy = r.str();
+            r.skip(1);
+            economy.enemies.add(new PrepEnemy(effect, enemy, r.i32(), r.u8()));
         }
         // _PREPARATION_AFTER_ENEMIES = (('list', (3,)), 1, ('list', (5, 'str', ('list', (4,)))))
         r.skipFixedList(3);
-        r.skip(1);
+        economy.spentTotal = r.u8();
         int afterCnt = r.count();
         for (int i = 0; i < afterCnt; i++) {
             r.skip(5);
-            r.skipStr();
-            r.skipFixedList(4);
+            String key = r.str();
+            int size = r.count();
+            if ("value_target".equals(key) && size == 2) economy.valueTarget = new int[] {r.i32(), r.i32()};
+            else r.skip(size * 4);
         }
         skipSpecialEffects(r);
         String skillId = r.str();
         if (seat >= 1 && seat <= 4) {
             ev.skillIdBySeat.put(seat, skillId);
+            ev.economy.put(seat, economy);
         }
         int[] reminder = {round, coin, free, r.u8(), r.u8(), r.u8(), r.u8(), r.u8(), r.i32(), r.i32()};
         if (seat >= 1 && seat <= 4) ev.reminders.put(seat, reminder);
@@ -1179,12 +1294,23 @@ final class StrongholdWireDecoder {
         ev.bossGroups.put(hidden, groups);
     }
 
-    private static void skipSpawnGroups(Reader r) throws WireException {
+    private static void readSpawnGroups(Reader r, Event ev) throws WireException {
         int pCnt = r.count();
         for (int i = 0; i < pCnt; i++) {
-            r.skip(1);
+            int seat = r.u8();
             int gCnt = r.count();
-            for (int j = 0; j < gCnt; j++) skipSpawnGroup(r);
+            for (int j = 0; j < gCnt; j++) {
+                String enemy = r.str();
+                int action = r.i8(), effect = r.i32();
+                if (action >= 0) {
+                    r.skipIntsAndCount();
+                    continue;
+                }
+                for (int n = r.count(); n > 0; n--) {
+                    ev.bountySpawns.computeIfAbsent(seat, k -> new ArrayList<>())
+                        .add(new PrepEnemy(effect, enemy, r.i32(), 0));
+                }
+            }
         }
     }
 

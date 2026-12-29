@@ -810,6 +810,7 @@ final class BattleCaptureState {
         stateVersion++;
         if (!active || !running) {
             sessionFresh = false;
+            ledger.disconnect();
             // OverlayFrameState retains these exact entries until a new live shelf arrives.
             awaitingFreshShelf = true;
         }
@@ -834,6 +835,7 @@ final class BattleCaptureState {
     private static StrongholdWireDecoder.Event pendingTeam;
     private static int pendingTeamSeed, pendingTeamSerial;
     private static String modeId = "";
+    private static RoundLedger ledger = new RoundLedger();
     private static long prepForceEndTs;
     private static int prepRound, validRounds;
     private static final List<PrepFrame> prepHistory = new ArrayList<>();
@@ -1021,6 +1023,7 @@ final class BattleCaptureState {
                 if (step.ops.get(i) != 12 || p.size() != 5
                         || !acceptStackTotal(p.get(0), p.get(1), p.get(2), p.get(3), p.get(4), "step:" + step.seq)) continue;
                 stackPeak(p.get(0), currentRound, StrongholdWireDecoder.bondId(p.get(1)), p.get(2), p.get(4));
+                if (ev.stream == ledger.stream) ledger.component(p.get(0), p.get(1), p.get(2), p.get(4));
                 changed |= updateLiveBond(p.get(0), p.get(1), p.get(2), p.get(4));
             }
         }
@@ -1032,6 +1035,7 @@ final class BattleCaptureState {
             StackCurve c = stackPeak(seat, currentRound, StrongholdWireDecoder.bondId(u[1]), u[0], u[3]);
             // The existing historical estimate is not proof of ownership for a live update.
             if (c == null || owner == null) continue;
+            if (ev.stream == ledger.stream) ledger.component(seat, u[1], u[0], u[3]);
             changed |= updateLiveBond(seat, u[1], u[0], u[3]);
             boolean equip = owner[2] == 1;
             String id = equip ? StrongholdEnemyCatalog.trapIdForIdent(owner[1]) : StrongholdEnemyCatalog.charIdForIdent(owner[1]);
@@ -1086,7 +1090,543 @@ final class BattleCaptureState {
         obj.put("seat_bond_stacks", seats).put("bond_stack_curves", selected);
     }
 
+    private static final class LedgerBond {
+        Integer start, open, peak;
+        int base, temp, peakBase, peakTemp;
+        boolean active, visible;
+
+        JSONArray json(String id) {
+            JSONArray item = new JSONArray().put(id).put(start).put(open);
+            if (peak != null) item.put(peak).put(peakBase).put(peakTemp);
+            return item;
+        }
+    }
+
+    private static final class LedgerRound {
+        final int number;
+        final Boolean alive;
+        final Integer start;
+        Integer receipt, coin, spent, upgrade, refresh;
+        String stage;
+        boolean fighting, finished;
+        final Map<String, LedgerBond> bonds = new HashMap<>();
+        final List<String> visible = new ArrayList<>();
+        final List<Map<String, Object>> tx = new ArrayList<>();
+        final Map<String, Object> econ = new LinkedHashMap<>();
+        final List<Map<String, Object>> bounties = new ArrayList<>();
+        final Map<String, Map<String, Object>> bountyCandidates = new HashMap<>();
+        final Set<Integer> kills = new HashSet<>();
+
+        LedgerRound(int number, String stage, Integer hp, Integer opening, int normal, int gold) {
+            this.number = number;
+            this.stage = stage;
+            alive = hp == null || hp < 0 ? null : hp > 0;
+            start = Boolean.TRUE.equals(alive) ? opening : null;
+            econ.put("mlynar", JSONObject.NULL);
+            econ.put("greed_normal", 0);
+            econ.put("greed_gold", 0);
+            econ.put("thrifty_normal", normal);
+            econ.put("thrifty_gold", gold);
+            econ.put("lee_normal", false);
+            econ.put("lee_gold", false);
+            econ.put("sold_next_1", 0);
+            econ.put("sold_next_2", 0);
+            econ.put("bounties", bounties);
+            econ.put("vision_start", JSONObject.NULL);
+            econ.put("vision_open", JSONObject.NULL);
+            econ.put("vision_active", false);
+            econ.put("vision_auto_stacker", false);
+            econ.put("unknown_bonus", start == null);
+        }
+
+        boolean preparing() { return "prep".equals(stage) || "special_prep".equals(stage); }
+
+        void increment(String key) { econ.put(key, (int) econ.get(key) + 1); }
+
+        void bond(String id, int base, int temp, boolean active, boolean opening, boolean atStart, boolean patch) {
+            LedgerBond item = bonds.computeIfAbsent(id, k -> new LedgerBond());
+            if (opening) item.start = base;
+            if (preparing() || atStart) {
+                item.open = base;
+                if ("visiShip".equals(id)) {
+                    econ.put("vision_start", item.start == null ? JSONObject.NULL : item.start);
+                    econ.put("vision_open", base);
+                    econ.put("vision_active", active || base > 0);
+                }
+            }
+            item.base = base;
+            item.temp = temp;
+            item.active = active;
+            if (fighting && (item.peak == null || base + temp > item.peak)) {
+                item.peak = base + temp;
+                item.peakBase = base;
+                item.peakTemp = temp;
+            }
+            if (!item.visible && (base > 0 || temp > 0 || patch)) {
+                item.visible = true;
+                visible.add(id);
+            }
+        }
+
+        void observe(List<StrongholdWireDecoder.WireBond> rows, boolean opening, boolean atStart, boolean patch) {
+            for (StrongholdWireDecoder.WireBond item : rows)
+                bond(item.bondId, item.baseStacks, item.tempStacks, item.active, opening, atStart, patch);
+        }
+
+        private static JSONArray packTx(Map<String, Object> t) {
+            int code;
+            switch ((String) t.get("a")) {
+                case "buy_op": code = 1; break;
+                case "buy_equip": code = 2; break;
+                case "free_pick": code = 3; break;
+                case "sell": code = 4; break;
+                case "equip": code = 5; break;
+                case "refresh": code = 6; break;
+                case "free_refresh": code = 7; break;
+                case "upgrade": code = 8; break;
+                case "free_upgrade": code = 9; break;
+                case "lock": return new JSONArray().put(10).put(t.get("locked"));
+                case "choice": return new JSONArray().put(11).put(t.get("option"));
+                default: throw new AssertionError(t.get("a"));
+            }
+            JSONArray item = new JSONArray().put(code).put(t.get("d")).put(t.get("b"));
+            if (code == 8 || code == 9) item.put(t.get("lv"));
+            else if (code <= 5) {
+                Object grade = t.get("g");
+                item.put(t.get("id")).put(t.get("n")).put(grade == JSONObject.NULL ? -1 : (boolean) grade ? 1 : 0);
+                if (code == 3) item.put("equip".equals(t.get("k")) ? 1 : 0);
+                if (code == 5) {
+                    boolean consumed = (boolean) t.get("c");
+                    item.put(consumed ? 1 : 0).put(consumed ? "" : t.get("t"));
+                }
+            }
+            return item;
+        }
+
+        JSONArray json() {
+            JSONArray actions = new JSONArray(), layers = new JSONArray();
+            for (Map<String, Object> t : tx) actions.put(packTx(t));
+            for (String id : visible) layers.put(bonds.get(id).json(id));
+            Map<String, Object> sparse = new LinkedHashMap<>();
+            for (Map.Entry<String, Object> entry : econ.entrySet()) {
+                String key = entry.getKey();
+                Object value = entry.getValue();
+                if (value == JSONObject.NULL || Boolean.FALSE.equals(value) || ("bounties".equals(key) && bounties.isEmpty()))
+                    continue;
+                // 观测到的零值和未采集不能合并。
+                if (Integer.valueOf(0).equals(value) && !"mlynar".equals(key)
+                        && !"vision_start".equals(key) && !"vision_open".equals(key)) continue;
+                sparse.put(key, value);
+            }
+            return new JSONArray().put(number).put(stage).put(fighting ? 1 : 0)
+                .put(alive == null ? JSONObject.NULL : alive ? 1 : 0)
+                .put(start).put(coin).put(spent).put(upgrade).put(refresh).put(receipt)
+                .put(actions).put(layers).put(new JSONObject(sparse));
+        }
+    }
+
+    // 只保留当前备战基准。回合切换时固化历史，避免轻帧反复构建已结束的流水。
+    private static final class RoundLedger {
+        int seat, normal, gold;
+        String band = "", skill = "", candidate = "";
+        boolean closed, incomplete, midJoin = true;
+        Object stream;
+        LedgerRound row;
+        StrongholdWireDecoder.Event shop;
+        final JSONArray history = new JSONArray();
+        final List<StrongholdWireDecoder.Event> pending = new ArrayList<>();
+        final Set<Integer> seen = new HashSet<>();
+
+        void disconnect() {
+            pending.clear();
+            shop = null;
+            candidate = "";
+        }
+
+        void clearBonuses() {
+            normal = gold = 0;
+            seen.clear();
+            if (row != null) {
+                row.kills.clear();
+                row.bountyCandidates.clear();
+                row.finished = false;
+            }
+        }
+
+        void close() {
+            disconnect();
+            closed = true;
+            clearBonuses();
+        }
+
+        String strategist() {
+            if (!band.isEmpty()) return band;
+            // 与 STRATEGY_EFFECT_TO_BAND 同源，分支技能未必包含策略家显示名。
+            switch (skill) {
+                case "aceffect_band_7": return "band_sarkazb";
+                case "aceffect_band_8": return "band_lmlee";
+                case "aceffect_band_9": return "band_clementia";
+                case "aceffect_band_10": return "band_emperor";
+                case "aceffect_band_11": return "band_qalaisa";
+                case "aceffect_band_12": return "band_weakness";
+                case "aceffect_band_13": return "band_damaztic";
+                case "aceffect_band_14": return "band_pith";
+                case "aceffect_band_15": return "band_cannot";
+                case "aceffect_band_16": return "band_ducklord";
+                case "aceffect_band_17": return "band_ioleta";
+                case "aceffect_band_18": return "band_jesica";
+                case "aceffect_band_19": return "band_fang";
+                case "aceffect_band_20": return "band_mlynar";
+                case "aceffect_band_22": return "band_amiya";
+                case "aceffect_band_29": return "band_pepe";
+                case "aceffect_band_30": return "band_harold";
+                case "aceffect_band_31": case "aceffect_band_32": case "aceffect_band_33": return "band_takecare";
+                case "aceffect_band_37": case "aceffect_band_38": return "band_shield";
+                case "aceffect_band_53": case "aceffect_band_54": case "aceffect_band_55": return "band_rich";
+                case "aceffect_band_61": return "band_amedic";
+                case "aceffect_band_62": return "band_kazimier";
+                case "aceffect_band_65": return "band_siracusa";
+                case "aceffect_band_66": return "band_victoria";
+                case "aceffect_band_67": case "aceffect_band_68": return "band_egir";
+                case "aceffect_band_69": return "band_sargon";
+                case "aceffect_band_70": return "band_lethania";
+                case "aceffect_band_71": return "band_ursus";
+                case "aceffect_band_72": return "band_random";
+                case "aceffect_band_73": return "band_price";
+                case "aceffect_band_74": return "band_support";
+                case "aceffect_band_75": return "band_closeout";
+                case "aceffect_band_76": return "band_bonus";
+                case "aceffect_band_77": return "band_smith";
+                case "aceffect_band_78": return "band_equipment";
+                case "aceffect_band_79": return "band_yan";
+                case "aceffect_band_80": return "band_fund";
+                case "aceffect_band_81": return "band_kjerag";
+                case "aceffect_band_82": return "band_bond";
+                case "aceffect_band_83": return "band_yan2";
+                case "aceffect_band_84": case "aceffect_band_85": return "band_iberia";
+                case "aceffect_band_86": return "band_pudd";
+                case "aceffect_band_87": return "band_limit";
+                case "aceffect_band_88": case "aceffect_band_89": return "band_jenga";
+                case "aceffect_band_90": return "band_prepfin";
+                case "aceffect_band_91": return "band_breakaway";
+                case "aceffect_band_92": return "band_transfer";
+                case "aceffect_band_93": case "aceffect_band_94": return "band_protect";
+                case "aceffect_band_96": return "band_copy";
+                case "aceffect_band_97": return "band_gain";
+                case "aceffect_band_98": return "band_substitute";
+                case "aceffect_band_99": return "band_upgrade";
+                case "aceffect_band_100": return "band_treasure";
+                case "aceffect_band_101": return "band_survive";
+                case "aceffect_band_102": return "band_evolve";
+                case "aceffect_band_103": return "band_mech";
+                case "aceffect_band_104": return "band_kjerag2";
+                case "aceffect_band_105": return "band_sell";
+                case "aceffect_band_106": return "band_high";
+                case "aceffect_band_107": case "aceffect_band_108":
+                case "aceffect_band_109": case "aceffect_band_110": return "band_dance";
+                case "aceffect_band_111": case "aceffect_band_112": return "band_mess";
+                default: return candidate;
+            }
+        }
+
+        JSONObject json() throws org.json.JSONException {
+            JSONArray rounds = new JSONArray();
+            for (int i = 0; i < history.length(); i++) rounds.put(history.get(i));
+            if (row != null) rounds.put(row.json());
+            boolean archived = closed && row != null;
+            JSONObject dolls = new JSONObject()
+                .put("normal", archived ? row.econ.get("thrifty_normal") : normal)
+                .put("gold", archived ? row.econ.get("thrifty_gold") : gold);
+            return new JSONObject().put("v", 2).put("seat", seat == 0 ? JSONObject.NULL : seat)
+                .put("mode_id", modeId).put("strategist_band_id", strategist()).put("strategist_skill_id", skill)
+                .put("mid_join", midJoin).put("thrifty_dolls", dolls)
+                .put("rounds", rounds);
+        }
+
+        void component(int owner, int ident, int temp, int total) {
+            if (closed || owner != seat || row == null || row.number != currentRound || !row.fighting) return;
+            String id = StrongholdWireDecoder.bondId(ident);
+            LedgerBond b = row.bonds.get(id);
+            if (b == null || !b.active || total <= (temp == 1 ? b.temp : b.base)) return;
+            row.bond(id, temp == 0 ? total : b.base, temp == 1 ? total : b.temp, true, false, false, false);
+        }
+
+        boolean piece(Map<String, Object> tx, int id, boolean equip) {
+            String[] meta = resolvePieceMeta(seat, id, true);
+            boolean elite = "1".equals(meta[4]);
+            tx.put("k", equip ? "equip" : "op");
+            tx.put("id", id);
+            tx.put("n", meta[2]);
+            tx.put("g", meta[0].isEmpty() ? JSONObject.NULL : elite);
+            return elite;
+        }
+
+        Integer added(Map<Integer, Integer> before, Map<Integer, Integer> after) {
+            Integer result = null;
+            for (Map.Entry<Integer, Integer> entry : after.entrySet()) {
+                if (before.containsKey(entry.getKey())) continue;
+                if (result != null) return -1;
+                result = entry.getValue();
+            }
+            return result;
+        }
+
+        boolean change(StrongholdWireDecoder.Event req, StrongholdWireDecoder.Event ev, Map<String, Object> tx) {
+            StrongholdWireDecoder.Economy before = shop.economy.get(seat), after = ev.economy.get(seat);
+            int delta = after.coin - before.coin;
+            tx.put("d", delta);
+            tx.put("b", after.coin);
+            Map<Integer, Integer> pieces = shop.pieceIds.get(seat), next = ev.pieceIds.get(seat);
+            Map<Integer, Integer> equips = shop.equipInstToIdentBySeat.get(seat), inventory = ev.equipInstToIdentBySeat.get(seat);
+            switch (req.messageId) {
+                case 315:
+                    if (delta > 0 || (ev.refreshSeqBySeat.get(seat) != shop.refreshSeqBySeat.get(seat) + 1
+                            && after.freeRefresh >= before.freeRefresh)) return false;
+                    tx.put("a", delta == 0 ? "free_refresh" : "refresh");
+                    break;
+                case 321:
+                    if (delta > 0 || after.level != before.level + 1) return false;
+                    tx.put("a", delta == 0 ? "free_upgrade" : "upgrade");
+                    tx.put("lv", after.level);
+                    break;
+                case 317: {
+                    Integer id = null;
+                    for (int[] g : shop.shopGoodsBySeat.get(seat)) if (g[0] == req.slot) { id = g[2]; break; }
+                    if (id == null) id = added(pieces, next);
+                    if (id == null) id = added(equips, inventory);
+                    if (id == null || id < 0) return false;
+                    boolean equip = !StrongholdEnemyCatalog.trapIdForIdent(id).isEmpty() || inventory.containsValue(id);
+                    piece(tx, id, equip);
+                    tx.put("a", req.free == 1 || delta == 0 ? "free_pick" : equip ? "buy_equip" : "buy_op");
+                    break;
+                }
+                case 325: {
+                    Integer id = pieces.get(req.sellInst);
+                    if (id == null || next.containsKey(req.sellInst)) return false;
+                    boolean gold = piece(tx, id, false);
+                    tx.put("a", "sell");
+                    String charId = StrongholdEnemyCatalog.charIdForIdent(id);
+                    if ("char_4041_chnut".equals(charId) || "char_258_podego".equals(charId))
+                        row.increment(gold ? "sold_next_2" : "sold_next_1");
+                    break;
+                }
+                case 323: {
+                    Integer id = equips.get(req.equipInst);
+                    if (id == null || !pieces.containsKey(req.targetInst)
+                            || shop.pieceEquipsBySeat.get(seat).getOrDefault(req.targetInst, Collections.emptyList())
+                            .contains(req.equipInst)) return false;
+                    boolean attached = ev.pieceEquipsBySeat.get(seat).getOrDefault(req.targetInst, Collections.emptyList())
+                        .contains(req.equipInst);
+                    if (!attached && inventory.containsKey(req.equipInst)) return false;
+                    boolean elite = piece(tx, id, true);
+                    tx.put("a", "equip");
+                    tx.put("c", !attached);
+                    if (attached) tx.put("t", resolvePieceMeta(seat, next.get(req.targetInst), true)[2]);
+                    else {
+                        String trap = StrongholdEnemyCatalog.trapIdForIdent(id);
+                        if ("trap_1116_acarm116".equals(trap)) row.increment(elite ? "greed_gold" : "greed_normal");
+                        if ("trap_1113_acarm113".equals(trap)) {
+                            if (elite) row.econ.put("thrifty_gold", ++gold);
+                            else row.econ.put("thrifty_normal", ++normal);
+                        }
+                    }
+                    break;
+                }
+                default: return false;
+            }
+            return true;
+        }
+
+        void ack(StrongholdWireDecoder.Event ev) {
+            for (int i = 0; i < pending.size(); i++) {
+                StrongholdWireDecoder.Event req = pending.get(i);
+                Map<String, Object> tx = new LinkedHashMap<>();
+                int mid = req.messageId;
+                if (ev.messageId == 320 && mid == 319 && ev.locked == req.locked) {
+                    tx.put("a", "lock");
+                    tx.put("locked", req.locked);
+                } else if (ev.messageId == 332 && mid == 331 && ev.option == req.option) {
+                    tx.put("a", "choice");
+                    tx.put("option", req.option);
+                } else if ((ev.messageId == 354 && mid == 317 && ev.reqSeq == req.reqSeq)
+                        || (ev.messageId == 306 && (mid == 315 || mid == 321 || mid == 323 || mid == 325))) {
+                    if (!change(req, ev, tx)) continue;
+                } else continue;
+                pending.remove(i);
+                row.tx.add(tx);
+                return;
+            }
+        }
+
+        void bounty(StrongholdWireDecoder.PrepEnemy enemy, int instance) {
+            String key = enemy.effectId + ":" + enemy.enemyId;
+            if (instance > 0) {
+                if (!seen.add(instance)) return;
+                Map<String, Object> pending = row.bountyCandidates.remove(key);
+                if (pending != null) {
+                    pending.put("inst", instance);
+                    return;
+                }
+            } else if (!row.preparing() || row.bountyCandidates.containsKey(key)) return;
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("inst", instance > 0 ? instance : JSONObject.NULL);
+            entry.put("enemy_id", enemy.enemyId);
+            entry.put("coin", enemy.bounty);
+            entry.put("status", "pending");
+            row.bounties.add(entry);
+            if (instance <= 0) row.bountyCandidates.put(key, entry);
+        }
+
+        void settle(StrongholdWireDecoder.Event ev) {
+            if (row.bounties.isEmpty() || (ev.round > 0 && ev.round != row.number)) return;
+            Set<Integer> escaped = new HashSet<>();
+            if (ev.messageId == 311 && !ev.fromRejoin) {
+                row.finished = true;
+                escaped.addAll(ev.selfEscapedIds);
+                row.kills.addAll(ev.selfKillAttackers.keySet());
+            } else if (ev.messageId == 335 && "self".equals(row.stage) && !row.finished) {
+                row.kills.addAll(ev.selfKillAttackers.keySet());
+            }
+            for (StrongholdWireDecoder.EscapedEnemy e : ev.escapedEnemies)
+                if (!e.isToken && (e.owner == seat || ev.messageId == 337 || ev.messageId == 369)) escaped.add(e.instanceId);
+            for (Map<String, Object> entry : row.bounties) {
+                if (entry.get("inst") == JSONObject.NULL) continue;
+                int inst = (int) entry.get("inst");
+                if (escaped.contains(inst)) entry.put("status", "escaped");
+                else if (row.finished && row.kills.contains(inst) && "pending".equals(entry.get("status")))
+                    entry.put("status", "confirmed");
+            }
+        }
+
+        void balance(StrongholdWireDecoder.Event ev, StrongholdWireDecoder.Economy economy) {
+            shop = ev;
+            row.coin = economy.coin;
+            row.spent = economy.spentTotal;
+            row.upgrade = economy.upgradeCost;
+            row.refresh = economy.refreshCost;
+            boolean lee = false, elite = false, automatic = false;
+            for (int ident : ev.pieceIds.get(seat).values()) {
+                String id = StrongholdEnemyCatalog.charIdForIdent(ident);
+                if ("char_322_lmlee".equals(id)) {
+                    if (StrongholdEnemyCatalog.chessIdForIdent(ident).endsWith("_b")) elite = true;
+                    else lee = true;
+                }
+                if ("char_332_archet".equals(id) || "char_341_sntlla".equals(id) || "char_488_buildr".equals(id))
+                    automatic = true;
+            }
+            row.econ.put("lee_normal", lee);
+            row.econ.put("lee_gold", elite);
+            row.econ.put("vision_auto_stacker", automatic);
+        }
+
+        void snapshot(StrongholdWireDecoder.Event ev, StrongholdWireDecoder.Economy economy, boolean scene) {
+            int number = ev.round;
+            String stage = scene ? ev.phase : "prep";
+            if (number < 1 || number > 15 || (row != null && number < row.number)) return;
+            if (economy != null && economy.round != number) economy = null;
+            String currentSkill = ev.skillIdBySeat.getOrDefault(seat, "");
+            if (economy != null && !currentSkill.isEmpty()) skill = currentSkill;
+            if ("loading".equals(stage)) return;
+            boolean fresh = row == null || row.number != number;
+            if (fresh) {
+                pending.clear();
+                shop = null;
+                boolean opening = scene && ("prep".equals(stage) || "special_prep".equals(stage));
+                LedgerRound next = new LedgerRound(number, stage, ev.hpBySeat.get(seat),
+                    opening && economy != null && economy.spentTotal == 0 ? economy.coin : null, normal, gold);
+                if (row != null) {
+                    if (number == row.number + 1) row.receipt = next.start;
+                    history.put(row.json());
+                }
+                if (number == 1 && next.start != null) midJoin = false;
+                incomplete |= next.start == null || number != history.length() + 1;
+                next.econ.put("unknown_bonus", incomplete);
+                row = next;
+            }
+            if (!scene && !row.preparing()) return;
+            boolean combat = "self".equals(stage) || "assist".equals(stage) || "boss".equals(stage);
+            boolean atStart = scene && ("self".equals(stage) || "boss".equals(stage)) && !row.fighting;
+            if (scene) {
+                if (!stage.equals(row.stage)) pending.clear();
+                row.stage = stage;
+                row.fighting = combat;
+            }
+            if (!Boolean.TRUE.equals(row.alive)) return;
+            if (economy != null && (row.preparing() || row.fighting)) {
+                if (!scene && shop != null) ack(ev);
+                if (row.preparing() || atStart) balance(ev, economy);
+                row.observe(economy.bonds, fresh && row.start != null, atStart, false);
+                if (!"special_prep".equals(row.stage) && economy.valueTarget != null && economy.valueTarget[0] >= 0)
+                    row.econ.put("mlynar", Math.min(3, economy.valueTarget[0]));
+                for (StrongholdWireDecoder.PrepEnemy enemy : economy.enemies) {
+                    if (enemy.bounty == 0) continue;
+                    boolean found = false;
+                    for (StrongholdWireDecoder.PrepEnemy spawn : ev.bountySpawns.getOrDefault(seat, Collections.emptyList())) {
+                        if (spawn.effectId == enemy.effectId && spawn.enemyId.equals(enemy.enemyId)) {
+                            bounty(enemy, spawn.instId);
+                            found = true;
+                        }
+                    }
+                    if (!found) bounty(enemy, enemy.instId);
+                }
+                if (row.fighting && !row.bountyCandidates.isEmpty()) {
+                    row.bounties.removeIf(entry -> entry.get("inst") == JSONObject.NULL);
+                    row.bountyCandidates.clear();
+                }
+            }
+            if (row.fighting) for (StrongholdWireDecoder.BondObservation obs : ev.bondObservations)
+                if (obs.seat == seat && obs.round == number && (economy == null || obs.bonds != economy.bonds))
+                    row.observe(obs.bonds, false, false, false);
+        }
+
+        void accept(StrongholdWireDecoder.Event ev) {
+            int mid = ev.messageId;
+            if (closed) return;
+            if (mid == 809 && row == null) candidate = ev.bandId;
+            if (mid == 802 && row == null && candidate.isEmpty() && ev.teamBands.size() == 1) {
+                Set<String> choices = new HashSet<>(ev.teamBands);
+                choices.addAll(ev.tailBands);
+                choices.remove("");
+                if (choices.size() == 1) candidate = choices.iterator().next();
+            }
+            if (selfSeat < 1 || selfSeat > 4 || (seat != 0 && seat != selfSeat)) return;
+            if (stream != null && ev.stream != stream && mid != 300) return;
+            seat = selfSeat;
+            if (mid == 300) {
+                if (stream != null && stream != ev.stream) {
+                    clearBonuses();
+                    incomplete = true;
+                    if (row != null && row.number == ev.round) {
+                        row.econ.put("unknown_bonus", true);
+                        row.econ.put("thrifty_normal", 0);
+                        row.econ.put("thrifty_gold", 0);
+                        row.bounties.clear();
+                    }
+                }
+                disconnect();
+                band = ev.bandIds.getOrDefault(seat, "");
+            }
+            stream = ev.stream;
+            boolean scene = mid == 300 || mid == 302;
+            StrongholdWireDecoder.Economy economy = ev.economy.get(seat);
+            if (scene || economy != null) snapshot(ev, economy, scene);
+            if (row == null || !Boolean.TRUE.equals(row.alive)) return;
+            if (row.preparing()) {
+                if (shop != null && (mid == 315 || mid == 317 || mid == 319 || mid == 321 || mid == 323
+                        || mid == 325 || mid == 331)) {
+                    if (mid == 331) for (StrongholdWireDecoder.Event req : pending)
+                        if (req.messageId == 331 && req.option == ev.option) return;
+                    pending.add(ev);
+                } else if ((mid == 320 || mid == 332) && ev.seat == seat) ack(ev);
+            }
+            if (mid == 328 && ev.seat == seat && (row.preparing() || row.fighting))
+                row.observe(ev.wireBondsBySeat.getOrDefault(seat, Collections.emptyList()), false, false, true);
+            if (scene || mid == 311 || mid == 313 || mid == 335 || mid == 337 || mid == 369) settle(ev);
+        }
+    }
+
     private static void clearProtocolState() {
+        ledger = new RoundLedger();
         stacks.clear();
         stackEvents.clear();
         stackEventRound = 0;
@@ -1297,7 +1837,15 @@ final class BattleCaptureState {
         boolean counterOnly = false;
 
         boolean team = "team_status".equals(ev.kind);
-        if (team && ev.bannedBonds.isEmpty() && ev.bannedUnits.isEmpty()) return;
+        if (ev.messageId == 809 || (team && ev.bannedBonds.isEmpty() && ev.bannedUnits.isEmpty())) {
+            if (liveStream && currentRound == 0) ledger.accept(ev);
+            return;
+        }
+        if (ev.messageId == 315 || ev.messageId == 317 || ev.messageId == 319 || ev.messageId == 321
+                || ev.messageId == 323 || ev.messageId == 325 || ev.messageId == 331) {
+            if (liveStream) ledger.accept(ev);
+            return;
+        }
         if (team && (stageSeed != 0 || currentRound > 0)) {
             // 队友离队也会重发禁选；短断、观战和单轮结算都不是本人离局。
             if (!"end".equals(phase) && overlayPresence != OverlayPresence.EXITED
@@ -1695,7 +2243,9 @@ final class BattleCaptureState {
                     || ev.connStateBySeat.getOrDefault(selfSeat, 0) == 1)) {
             overlayPresence = OverlayPresence.NORMAL;
         }
+        if (liveStream) ledger.accept(ev);
         if ("end".equals(phase) || overlayPresence == OverlayPresence.EXITED) {
+            if (!ledger.closed) ledger.close();
             pendingTeam = null;
             ambiguousSpawnPreviews = null;
         } else {
@@ -3116,6 +3666,7 @@ final class BattleCaptureState {
     }
 
     static synchronized void noteGameConnectionClosing() {
+        ledger.disconnect();
         if (!overlayFrame().inMatch()) return;
         overlayPresence = OverlayPresence.SUSPECT;
         stateVersion++;
@@ -3123,6 +3674,7 @@ final class BattleCaptureState {
     }
 
     static synchronized void noteGameConnectionClosed() {
+        ledger.disconnect();
         ambiguousSpawnPreviews = null;
         if (currentRound <= 0 || "idle".equals(phase) || "end".equals(phase)) return;
         phase = "end";
@@ -3584,6 +4136,7 @@ final class BattleCaptureState {
                 .put("prep_trace_count", prepTrace.length());
             if (prepTraceTruncated) obj.put("prep_trace_truncated", true);
             if (includePrepTrace && prepTrace.length() > 0) obj.put("prep_trace", prepTrace);
+            obj.put("round_ledger", ledger.json());
             obj.put("stage_id", stageId != null ? stageId : "");
             obj.put("round", currentRound);
             obj.put("phase", phase);

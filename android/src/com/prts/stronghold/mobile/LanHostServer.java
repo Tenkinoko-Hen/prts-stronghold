@@ -450,7 +450,7 @@ final class LanHostServer {
             report.put("self_seat", self);
         }
         for (String key : new String[] {"player_game_states", "player_conn_states", "prep_force_end_ts", "prep_pace",
-                "prep_reminders", "seat_bond_stacks", "bond_stack_curves"}) report.put(key, capture.has(key) ? capture.get(key) : JSONObject.NULL);
+                "prep_reminders", "seat_bond_stacks", "bond_stack_curves", "round_ledger"}) report.put(key, capture.has(key) ? capture.get(key) : JSONObject.NULL);
         JSONArray bans = new JSONArray();
         JSONArray banned = capture.getJSONArray("bannedCovenants");
         for (int i = 0; i < banned.length(); i++) {

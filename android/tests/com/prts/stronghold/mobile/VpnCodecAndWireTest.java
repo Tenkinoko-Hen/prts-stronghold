@@ -950,6 +950,69 @@ public final class VpnCodecAndWireTest {
                 label + ": waves " + waves);
     }
 
+    private static void testSharedRoundLedger() throws Exception {
+        StrongholdEnemyCatalog.loadStrongholdCatalogJson(new String(Files.readAllBytes(
+                Paths.get("electron/prts_battle_core/stronghold_catalog.json")), StandardCharsets.UTF_8));
+        JSONObject fixture = new JSONObject(new String(Files.readAllBytes(
+                Paths.get("tests/fixtures/round-ledger-vectors.json")), StandardCharsets.UTF_8));
+        JSONObject frames = fixture.getJSONObject("frames");
+        StrongholdWireDecoder.Event team = singleFrame(1, wrapFrame(802,
+            Base64.getDecoder().decode(frames.getJSONObject("team").getString("body"))));
+        check(team.teamBands.equals(Collections.singletonList("band_amiya")) && team.teamBands.equals(team.tailBands),
+                "structured 802 candidates");
+        StrongholdWireDecoder decoder = new StrongholdWireDecoder();
+        for (int mid : new int[]{315, 321})
+            check(decoder.feed(0, wrapFrame(mid, new byte[0]), 0, 8).isEmpty(), "not an anchor: " + mid);
+        acceptVectorFrame(decoder, frames.getJSONObject("lock"), "uplink anchor");
+        for (int mid : new int[]{315, 321})
+            check(decoder.feed(0, wrapFrame(mid, new byte[0]), 0, 8).size() == 1, "aligned: " + mid);
+        for (int[] spec : new int[][]{{315,0},{317,6},{319,1},{321,0},{323,13},{325,5},{331,1},{320,2},{332,11}}) {
+            byte[] bad = wrapFrame(spec[0], new byte[spec[1] + 1]);
+            check(new StrongholdWireDecoder().feed(1 - spec[0] % 2, bad, 0, bad.length).isEmpty(), "length: " + spec[0]);
+        }
+        JSONArray vectors = fixture.getJSONArray("vectors");
+        for (int i = 0; i < vectors.length(); i++) {
+            BattleCaptureState.resetMatch();
+            StrongholdWireDecoder main = new StrongholdWireDecoder(), other = new StrongholdWireDecoder();
+            JSONObject vector = vectors.getJSONObject(i);
+            JSONArray steps = vector.getJSONArray("steps");
+            for (int j = 0; j < steps.length(); j++) {
+                String name = steps.getString(j);
+                JSONObject packet = frames.getJSONObject(name);
+                acceptVectorFrame(packet.optBoolean("other") ? other : main, packet, name);
+                if (!Arrays.asList("special", "second", "wrongSeq", "free", "leeGone", "zero", "kill", "foreign", "next").contains(name))
+                    continue;
+                JSONArray rows = new JSONObject(BattleCaptureState.jsonForLivePoll()).getJSONObject("round_ledger").getJSONArray("rounds");
+                JSONArray row = rows.getJSONArray(rows.length() - 1);
+                JSONObject econ = row.getJSONObject(12);
+                check(row.length() == 13 && row.isNull(9), name + ": no future receipts");
+                switch (name) {
+                    case "special": case "second": check(!econ.has("mlynar"), "no stale target"); break;
+                    case "wrongSeq": check(row.getJSONArray(10).similar(new JSONArray("[[11,2],[10,1]]")), "unmatched purchase"); break;
+                    case "free": case "leeGone": check(econ.has("lee_normal") == name.equals("free"), "Lee inventory"); break;
+                    case "zero":
+                        check(row.getJSONArray(11).similar(new JSONArray("[[\"visiShip\",40,45],[\"preciShip\",5,0]]")),
+                            "328 patch, revoke, no prep peak");
+                        break;
+                    case "kill": check("pending".equals(econ.getJSONArray("bounties").getJSONObject(0).getString("status")),
+                            "335 is not settlement"); break;
+                    case "next":
+                        check(econ.getInt("mlynar") == 0, "observed zero target");
+                        JSONObject pending = econ.getJSONArray("bounties").getJSONObject(0);
+                        check(pending.isNull("inst") && pending.getInt("coin") == 2 && "pending".equals(pending.getString("status")),
+                                "unassigned bounty has no fabricated instance"); break;
+                    case "foreign": check(row.getInt(5) == 8, "wrong connection"); break;
+                }
+            }
+            JSONObject expected = vector.getJSONObject("expect");
+            JSONObject live = new JSONObject(BattleCaptureState.jsonForLivePoll());
+            check(expected.similar(live.getJSONObject("round_ledger")) && !live.has("prep_trace"),
+                vector.getString("name") + ": live " + live.getJSONObject("round_ledger"));
+            check(expected.similar(snapshot().getJSONObject("round_ledger")), vector.getString("name") + ": full");
+        }
+        BattleCaptureState.resetMatch();
+    }
+
     private static void testSharedCaptureProtocolVectors() throws Exception {
         JSONObject fixture = new JSONObject(new String(Files.readAllBytes(
                 Paths.get("tests", "fixtures", "capture-protocol-vectors.json")), StandardCharsets.UTF_8));
@@ -1817,6 +1880,7 @@ public final class VpnCodecAndWireTest {
         testBossTimelineLimit();
         testDefeatedBossZeroSeq();
         testMixedBossDamageSources();
+        testSharedRoundLedger();
         System.out.println("VpnCodecAndWire: " + checks + " checks passed");
     }
 

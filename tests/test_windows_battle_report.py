@@ -678,6 +678,61 @@ class MatchStatsTests(unittest.TestCase):
         self.assertEqual(r15_rows[(2, 501, 1)]['operator_name'], '车尔尼')
 
 class CaptureProtocolVectorTests(unittest.TestCase):
+    def test_shared_round_ledger(self):
+        from electron.prts_battle_core.wire import Message, WireDecoder, decode_message
+
+        path = Path(__file__).parent / 'fixtures' / 'round-ledger-vectors.json'
+        fixture = json.loads(path.read_text(encoding='utf-8'))
+        team = decode_message(Message(802, base64.b64decode(fixture['frames']['team']['body']), 'down'))
+        self.assertEqual(['band_amiya'], team['team_bands'])
+        self.assertEqual(['band_amiya'], team['tail_bands'])
+        decoder = WireDecoder()
+        self.assertEqual([], decoder.feed('up', frame(315, b'') + frame(321, b'')))
+        self.assertEqual([319, 315, 321], [m.message_id for m in decoder.feed(
+            'up', frame(319, b'\x01') + frame(315, b'') + frame(321, b''))])
+        for mid, size in [(315, 0), (317, 6), (319, 1), (321, 0), (323, 13), (325, 5),
+                          (331, 1), (320, 2), (332, 11)]:
+            direction = 'up' if mid % 2 else 'down'
+            self.assertEqual([], WireDecoder().feed(direction, frame(mid, bytes(size + 1))))
+
+        for vector in fixture['vectors']:
+            with self.subTest(vector=vector['name']):
+                analyzer, sequences = Analyzer(), {}
+                for name in vector['steps']:
+                    packet = fixture['frames'][name]
+                    payload = frame(packet['id'], base64.b64decode(packet['body'], validate=True))
+                    direction = packet['direction']
+                    key = NEW if packet.get('other') else OLD
+                    endpoints = key if direction == 'up' else key[::-1]
+                    seq = sequences.get(endpoints, 1)
+                    before = analyzer.message_count
+                    analyzer.accept(segment(endpoints, seq, payload), direction)
+                    sequences[endpoints] = seq + len(payload)
+                    accepted = name not in vector.get('superseded', ())
+                    self.assertEqual(before + int(accepted), analyzer.message_count, name)
+                    if name in ('special', 'second', 'wrongSeq', 'free', 'leeGone', 'zero', 'kill', 'foreign', 'next'):
+                        row = analyzer.snapshot(False)['round_ledger']['rounds'][-1]
+                        receipt, tx, bonds, econ = row[9:]
+                        self.assertIsNone(receipt)
+                        if name in ('special', 'second'):
+                            self.assertNotIn('mlynar', econ)
+                        elif name == 'wrongSeq':
+                            self.assertEqual([[11, 2], [10, 1]], tx)
+                        elif name in ('free', 'leeGone'):
+                            self.assertEqual(name == 'free', 'lee_normal' in econ)
+                        elif name == 'zero':
+                            self.assertEqual([['visiShip', 40, 45], ['preciShip', 5, 0]], bonds)
+                        elif name == 'kill':
+                            self.assertEqual('pending', econ['bounties'][0]['status'])
+                        elif name == 'next':
+                            self.assertEqual(0, econ['mlynar'])
+                            self.assertEqual([dict(inst=None, enemy_id='enemy_fixture', coin=2, status='pending')],
+                                             econ['bounties'])
+                        else:
+                            self.assertEqual(8, row[5])
+                for full in (False, True):
+                    self.assertEqual(vector['expect'], analyzer.snapshot(full)['round_ledger'])
+
     def test_shared_capture_protocol_vectors(self):
         path = Path(__file__).parent / 'fixtures' / 'capture-protocol-vectors.json'
         fixture = json.loads(path.read_text(encoding='utf-8'))

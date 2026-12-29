@@ -6,8 +6,10 @@ from typing import NamedTuple
 _HEADER = struct.Struct('!II')
 _MAX_BODY = 131072
 _BOSS_HIT_RATIOS = {7: 0.2, 8: 0.5, 9: 0.8}
-_DOWN_MIN_BODY = {300: 52, 302: 33, 306: 4, 310: 2, 328: 5, 344: 2, 348: 10, 354: 11, 366: 7, 802: 24}
-_UP_MIN_BODY = {303: 2, 311: 10, 313: 6, 335: 9, 337: 5, 339: 8, 341: 7, 367: 11, 369: 5, 371: 5}
+_DOWN_FIXED = {320: 2, 332: 11}
+_UP_FIXED = {315: 0, 317: 6, 319: 1, 321: 0, 323: 13, 325: 5, 331: 1, 335: 9, 337: 5, 369: 5}
+_DOWN_MIN_BODY = {300: 52, 302: 33, 306: 4, 310: 2, 328: 5, 344: 2, 348: 10, 354: 11, 366: 7, 802: 24, **_DOWN_FIXED}
+_UP_MIN_BODY = {303: 2, 311: 10, 313: 6, 339: 8, 341: 7, 367: 11, 371: 5, 809: 3, **_UP_FIXED}
 _PHASES = {1: 'loading', 2: 'special_prep', 3: 'prep', 4: 'self', 5: 'assist', 6: 'boss', 7: 'settle', 8: 'end', 9: 'pause', 100: 'battle_wait', 101: 'boss_wait', 102: 'prep', 103: 'special_prep', 104: 'boss'}
 _STATES = (*range(10), *range(100, 105))
 class SpawnPreview(NamedTuple):
@@ -78,6 +80,7 @@ class WireDecoder:
         pending = stream.pending
         pending.extend(data)
         anchor_ids = _UP_MIN_BODY if direction == "up" else _DOWN_MIN_BODY
+        fixed = _UP_FIXED if direction == "up" else _DOWN_FIXED
         heartbeat = 1 if direction == "up" else 2
         messages = []
         offset = 0
@@ -85,14 +88,16 @@ class WireDecoder:
             length, message_id = _HEADER.unpack_from(pending, offset)
             start = offset + _HEADER.size
             end = start + length
-            if length > _MAX_BODY or not 0 < message_id < 65536:
+            if (length > _MAX_BODY or not 0 < message_id < 65536
+                    or (message_id in fixed and length != fixed[message_id])):
                 stream.aligned = False
                 offset += 1
                 continue
             if not stream.aligned:
                 is_heartbeat = message_id == heartbeat and length == 12
                 minimum = anchor_ids.get(message_id)
-                if direction == "up" and message_id in (335, 337, 369) and length != minimum:
+                # 空正文不能单独证明流边界。
+                if not length:
                     offset += 1
                     continue
                 if not is_heartbeat and (minimum is None or length < minimum):
@@ -182,7 +187,6 @@ _SP_PREPARE_SLOT = ('str', 2)
 _DEPLOYMENT_PRE_BONDS = (('list', _CHAR_CHESS), ('list', _EQUIP_OR_TRAP), ('list', _EQUIP_OR_TRAP), ('list', _POSITION_UNIT))
 _DEPLOYMENT = (1, *_DEPLOYMENT_PRE_BONDS, ('list', _BOND))
 _PREPARATION_BEFORE_ENEMIES = (7, ('list', (5,)), 1, *_DEPLOYMENT[1:], ('list', (('list', _SP_PREPARE_SLOT), 'str')), 1)
-_PREPARATION_AFTER_ENEMIES = (('list', (3,)), 1, ('list', (5, 'str', ('list', (4,)))))
 _SP_PREPARATION = (('list', _SP_PREPARE_SLOT), ('list', (2,)), 'str', 10)
 _SQUAD_SLOT = ('str', 'str', 'str', 'str', 'str', 'str', 3, ('list', ('str',)), 1)
 _CHAR_BATTLE_STATUS = (7,)
@@ -239,7 +243,7 @@ def _special_effects(reader: _Reader) -> tuple[tuple[str, int], ...]:
     return tuple(((reader.string(), reader.read('i')[0]) for _ in range(reader.count())))
 def _preparation(reader: _Reader, shops=None) -> tuple:
     player, hp, number = reader.read('BhB')
-    level, coin, _, _, goods_type, free_refresh_cnt, special = reader.read('7B')
+    level, coin, upgrade_cost, refresh_cost, goods_type, free_refresh_cnt, special = reader.read('7B')
     goods = [dict(zip(('slot', 'price', 'chess_id', 'frozen'), reader.read('BBHB'))) for _ in range(reader.count())]
     sequence, = reader.read('B')
     pieces = {}
@@ -267,18 +271,32 @@ def _preparation(reader: _Reader, shops=None) -> tuple:
     bonds = [reader.take(7) for _ in range(reader.count())]
     _skip(reader, _PREPARATION_BEFORE_ENEMIES[(-2):])
     enemies = []
+    prep_enemies = []
     for _ in range(reader.count()):
         effect, = reader.read('i')
         enemy_id = reader.string()
-        count, _, _ = reader.read('BiB')
+        count, inst_id, bounty = reader.read('BiB')
         enemies.append((effect, enemy_id, count))
-    _skip(reader, _PREPARATION_AFTER_ENEMIES)
+        prep_enemies.append(dict(effect_id=effect, enemy_id=enemy_id, inst_id=inst_id, bounty=bounty))
+    reader.take(3 * reader.count())
+    spent_total, = reader.read('B')
+    display_params = {}
+    for _ in range(reader.count()):
+        reader.take(5)
+        key = reader.string()
+        size = reader.count()
+        if key == 'value_target' and size == 2:
+            display_params[key] = list(reader.read('ii'))
+        else:
+            reader.take(4 * size)
     effects = _special_effects(reader)
     skill_id = reader.string()
     active, cost, used, limit, available, cur, target = reader.read('BBBBBii')
     if shops is not None:
         shops.append(dict(
             seat=player,
+            hp=hp, upgrade_cost=upgrade_cost, refresh_cost=refresh_cost, spent_total=spent_total,
+            enemies=prep_enemies, display_params=display_params,
             round=number,
             shop_level=level,
             refresh_seq=sequence,
@@ -419,6 +437,7 @@ def _roster(reader: _Reader) -> dict:
     players = {}
     accounts = {}
     squads = {}
+    band_ids = {}
     banned_units = {}
     count = reader.count()
     if count > 4:
@@ -454,7 +473,7 @@ def _roster(reader: _Reader) -> dict:
                 is_banned=reader.boolean(),
             ))
         squads[uid] = slots
-        _skip(reader, ('str',))
+        band_ids[uid] = reader.string()
         players[uid] = reader.string()
         accounts[uid] = account
         _skip(reader, ('str', 'str', 'str', 'str', 'str', 5, 'str', 1, 'str'))
@@ -466,7 +485,7 @@ def _roster(reader: _Reader) -> dict:
         players=players, accounts=accounts, self_uid=self_uid, stage_id=stage_id,
         stage_seed=stage_seed, mode_id=mode_id, boss_id=boss_id,
         hidden_boss_id=hidden_boss_id, banned_bonds=banned_bonds,
-        squads=squads, banned_units=banned_units,
+        squads=squads, banned_units=banned_units, band_ids=band_ids,
     )
 
 
@@ -526,6 +545,7 @@ def _team_status(reader: _Reader) -> dict:
     if count > 8:
         raise WireError('team exceeds eight players')
     units = {}
+    bands = []
     for _ in range(count):
         for _ in range(7):
             reader.string()
@@ -534,7 +554,7 @@ def _team_status(reader: _Reader) -> dict:
         reader.take(1)
         for _ in range(reader.count()):
             reader.string()
-        reader.string()
+        bands.append(reader.string())
         current = reader.read('iBBiiBB')[-1]
         selected = fallback = None
         for _ in range(reader.count()):
@@ -551,7 +571,15 @@ def _team_status(reader: _Reader) -> dict:
         for bond, identifiers in selected or fallback or ():
             bucket = units.setdefault(bond, {})
             bucket.update(dict.fromkeys(identifiers))
-    return dict(kind='team_status', mode_id=mode_id, banned_bonds=[b for b in units if b],
+    tail_bands = []
+    if len(reader.body) - reader.offset >= 21:
+        _skip(reader, ('str', 'str', 'str', 9, 'str'))
+        for _ in range(reader.count()):
+            reader.take(reader.count())
+            tail_bands.append(reader.string())
+            reader.take(4)
+    return dict(kind='team_status', mode_id=mode_id, team_bands=bands, tail_bands=tail_bands,
+                banned_bonds=[b for b in units if b],
                 banned_units=[dict(bond_id=b, chess_identifiers=list(ids)) for b, ids in units.items()])
 
 
@@ -568,10 +596,22 @@ def decode_message(message: Message) -> dict | None:
             result = _scene(reader)
         elif message_id == 306 or (message_id == 354 and message.body[4:7] == b'\x00\x00\x01'):
             if message_id == 354:
-                reader.take(7)
+                req_seq, = reader.read('i')
+                reader.take(3)
             shops = []
             result = {'kind': 'preparation' if message_id == 306 else 'shop_purchase_result',
                       'preparation': _preparation(reader, shops), 'shops': shops}
+            if message_id == 354:
+                result['req_seq'] = req_seq
+        elif message_id in (320, 332):
+            seat, value = reader.read('BB')
+            if seat not in range(1, 5):
+                raise WireError('invalid decision seat')
+            if message_id == 320:
+                result = dict(kind='shop_lock_result', seat=seat, locked=value)
+            else:
+                time, order = reader.read('qB')
+                result = dict(kind='choice_result', seat=seat, option=value, time=time, order=order)
         elif message_id == 310:
             runtime, player_status = _runtime(reader)
             result = {'kind': 'runtime', 'runtime': runtime, 'player_status': player_status}
@@ -608,9 +648,26 @@ def decode_message(message: Message) -> dict | None:
     elif message.direction == 'up':
         if message_id == 315:
             result = {'kind': 'shop_refresh'}
-        elif message_id in (317, 323, 376):
+        elif message_id == 317:
+            req_seq, slot, free = reader.read('iBB')
+            result = dict(kind='shop_purchase', req_seq=req_seq, slot=slot, free=free)
+        elif message_id == 319:
+            result = dict(kind='shop_lock', locked=reader.read('B')[0])
+        elif message_id == 321:
+            result = dict(kind='shop_upgrade')
+        elif message_id == 323:
+            target, equip, flag, extra = reader.read('iiBi')
+            result = dict(kind='shop_equip', target_inst=target, equip_inst=equip, flag=flag, extra=extra)
+        elif message_id == 325:
+            sell, flag = reader.read('iB')
+            result = dict(kind='shop_sell', sell_inst=sell, flag=flag)
+        elif message_id == 331:
+            result = dict(kind='choice', option=reader.read('B')[0])
+        elif message_id == 809:
+            result = dict(kind='choose_band', flag=reader.read('B')[0], band_id=reader.string())
+        elif message_id == 376:
             reader.take(len(message.body))
-            result = {'kind': {317: 'shop_purchase', 323: 'shop_equip', 376: 'shop_skill'}[message_id]}
+            result = {'kind': 'shop_skill'}
         elif message_id == 303:
             result = {'kind': 'spawn_plan', 'previews': tuple(_spawn_preview(reader) for _ in range(reader.count())),
                       'message_id': message_id}

@@ -130,6 +130,7 @@ class Analyzer:
         except ValueError:
             conn.shop_pending = None
             conn.shop_states.clear()
+            conn.model.ledger.disconnect()
             self.reassembly_errors += 1
             gap = conn.tcp_gap_details.get(direction)
             if gap and gap['status'] == 'waiting':
@@ -190,6 +191,7 @@ class Analyzer:
                 self.tcp_gap_resumes += 1
                 # 缺口两侧的半帧不能拼接，也不再沿用可能已过期的阶段。
                 conn.decoder.reset(direction)
+                conn.model.ledger.disconnect()
                 if direction == 'down':
                     self._invalidate_phase(conn)
                 conn.pending_plan = None
@@ -279,6 +281,7 @@ class Analyzer:
                 if msg.message_id in [300, 302, 306, 354]:
                     conn.shop_pending = None
                     conn.shop_states.clear()
+                    conn.model.ledger.disconnect()
                 continue
             if event is None:
                 if msg.message_id > 2:
@@ -339,6 +342,15 @@ class Analyzer:
         team_update = event['kind'] == 'team_status' and bool(event['banned_bonds'] or event['banned_units'])
         loading = self._loading(event)
         active = self.current[1] if self.current else None
+        if message_id in (802, 809) and not conn.model.rounds:
+            ledger = conn.model.ledger
+            if message_id == 809:
+                ledger.candidate = event['band_id']
+            elif not ledger.candidate:
+                bands = event.get('team_bands', []) + event.get('tail_bands', [])
+                choices = {band for band in bands if band}
+                if len(choices) == 1 and len(event.get('team_bands', [])) == 1:
+                    ledger.candidate = choices.pop()
         if team_update:
             if active and active.in_progress():
                 # 队友离队也会广播 802；只有下一局的正式身份能认领这份禁选。
@@ -388,7 +400,12 @@ class Analyzer:
             self.pending_team = None
         previous_round = conn.model.current_round
         self._apply(conn, event, timestamp)
+        ledger = conn.model.ledger
+        if message_id not in (802, 809) and not conn.phase_broken:
+            ledger.accept(message_id, event, conn.player, conn.generation, conn.model.squads.get(conn.player, ()))
         if conn.explicitly_ended():
+            if not ledger.closed:
+                ledger.close()
             conn.ambiguous_plan = None
             if conn.match_key is not None:
                 self.ended_matches.add(conn.match_key)

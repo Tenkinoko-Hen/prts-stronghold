@@ -1,0 +1,225 @@
+{
+  "frames": {
+    "team": {"id":802,"direction":"down","body":"AAAAAAAAAAAAAAAADW1vZGVfc2luZ2xlXzcAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAApiYW5kX2FtaXlhAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAACmJhbmRfYW1peWEAAAAAAAA="},
+    "pick": {"id":809,"direction":"up","body":"AAALYmFuZF9jYW5ub3Q="},
+    "special": {"id":300,"direction":"down","body":"AA1tb2RlX3NpbmdsZV83AAdmaXh0dXJlAAAAAAAAAAEBAAAAAQAAAQAAAAtiYW5kX21seW5hcgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAQAAAAAAAAAAAAEBAAECABQCAAAAAAAAAAAAAAAAAQEAFAECCAcBAAEAAAACAAAAAAAAAAAAAgEAKAAAEAEBAAUAAAsBAAAAAAAAAAAAAQAAAAEAAAx2YWx1ZV90YXJnZXQAAgAAAAMAAAADAAAAEGFjZWZmZWN0X2JhbmRfMjAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="},
+    "choice": {"id":331,"direction":"up","body":"Ag=="},
+    "otherChoice": {"id":332,"direction":"down","body":"AgIAAAAAAAABLAE="},
+    "chosen": {"id":332,"direction":"down","body":"AQIAAAAAAAAB9AI="},
+    "prep": {"id":302,"direction":"down","body":"AAMBAAAAAAAAAAAAAQEAAQIAFAMAAAAAAAAAAAAAAAABAQAUAQIIBwEAAQAAAwECAJ4AAgIBVAADAgDAAAIABAAAAAoAAABmAAAAAAAACwAAAGYAAAAAAAAMAAAA3gAAAAAAAA0AAACKAAAAAAIAAAA8AXcAAAA9ATkAAAAAAAIBACgAABABAQAFAAALAQAAAAAAAAAAAAEAAAABAAAMdmFsdWVfdGFyZ2V0AAIAAAACAAAAAwAAABBhY2VmZmVjdF9iYW5kXzIwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
+    "lock": {"id":319,"direction":"up","body":"AQ=="},
+    "locked": {"id":320,"direction":"down","body":"AQE="},
+    "buy": {"id":317,"direction":"up","body":"AAAARwEA"},
+    "wrongSeq": {"id":354,"direction":"down","body":"AAAAYwAAAQEAFAECCAcBAAEAAAMBAgCeAAICAVQAAwIAwAACAAQAAAAKAAAAZgAAAAAAAAsAAABmAAAAAAAADAAAAN4AAAAAAAANAAAAigAAAAACAAAAPAF3AAAAPQE5AAAAAAACAQAoAAAQAQEABQAACwEAAAAAAAAAAAABAAAAAQAADHZhbHVlX3RhcmdldAACAAAAAgAAAAMAAAAQYWNlZmZlY3RfYmFuZF8yMAAAAAAAAAAAAAAAAAA="},
+    "peer": {"id":306,"direction":"down","body":"AgAUAQIDBwEAAQAAAAMAAAAAAAAAAAACAQAoAAAQAQEABQAACwEAAAAAAAAAAAAAAAAAEGFjZWZmZWN0X2JhbmRfMjAAAAAAAAAAAAAAAAAA"},
+    "bought": {"id":354,"direction":"down","body":"AAAARwAAAQEAFAECBgcBAAEAAAICAgFUAAMCAMAAAgAFAAAACgAAAGYAAAAAAAALAAAAZgAAAAAAAAwAAADeAAAAAAAADQAAAIoAAAAAAAAOAAAAngAAAAADAAAAPAF3AAAAPQE5AAAAPgFLAAAAAAACAQAoAAAQAQEABQAACwEAAAAAAAAAAgABAAAAAQAADHZhbHVlX3RhcmdldAACAAAAAgAAAAMAAAAQYWNlZmZlY3RfYmFuZF8yMAAAAAAAAAAAAAAAAAA="},
+    "buyGear": {"id":317,"direction":"up","body":"AAAASAIA"},
+    "gear": {"id":354,"direction":"down","body":"AAAASAAAAQEAFAECBAcBAAEAAAEDAgDAAAIABQAAAAoAAABmAAAAAAAACwAAAGYAAAAAAAAMAAAA3gAAAAAAAA0AAACKAAAAAAAADgAAAJ4AAAAABAAAADwBdwAAAD0BOQAAAD4BSwAAAD8BVAAAAAAAAgEAKAAAEAEBAAUAAAsBAAAAAAAAAAQAAQAAAAEAAAx2YWx1ZV90YXJnZXQAAgAAAAIAAAADAAAAEGFjZWZmZWN0X2JhbmRfMjAAAAAAAAAAAAAAAAAA"},
+    "pickFree": {"id":317,"direction":"up","body":"AAAASQMB"},
+    "free": {"id":354,"direction":"down","body":"AAAASQAAAQEAFAECBAcBAAEAAAACAAYAAAAKAAAAZgAAAAAAAAsAAABmAAAAAAAADAAAAN4AAAAAAAANAAAAigAAAAAAAA4AAACeAAAAAAAADwAAAMAAAAAABAAAADwBdwAAAD0BOQAAAD4BSwAAAD8BVAAAAAAAAgEAKAAAEAEBAAUAAAsBAAAAAAAAAAQAAQAAAAEAAAx2YWx1ZV90YXJnZXQAAgAAAAIAAAADAAAAEGFjZWZmZWN0X2JhbmRfMjAAAAAAAAAAAAAAAAAA"},
+    "equip": {"id":323,"direction":"up","body":"AAAADQAAAD0A/////w=="},
+    "attached": {"id":306,"direction":"down","body":"AQAUAQIEBwEAAQAAAAIABgAAAAoAAABmAAAAAAAACwAAAGYAAAAAAAAMAAAA3gAAAAAAAA0AAQAAAD0AigAAAAAAAA4AAACeAAAAAAAADwAAAMAAAAAABAAAADwBdwAAAD0BOQAAAD4BSwAAAD8BVAAAAAAAAgEAKAAAEAEBAAUAAAsBAAAAAAAAAAQAAQAAAAEAAAx2YWx1ZV90YXJnZXQAAgAAAAIAAAADAAAAEGFjZWZmZWN0X2JhbmRfMjAAAAAAAAAAAAAAAAAA"},
+    "useThrifty": {"id":323,"direction":"up","body":"AAAADQAAAD8A/////w=="},
+    "useThriftyAck": {"id":306,"direction":"down","body":"AQAUAQIEBwEAAQAAAAIABgAAAAoAAABmAAAAAAAACwAAAGYAAAAAAAAMAAAA3gAAAAAAAA0AAQAAAD0AigAAAAAAAA4AAACeAAAAAAAADwAAAMAAAAAAAwAAADwBdwAAAD0BOQAAAD4BSwAAAAAAAgEAKAAAEAEBAAUAAAsBAAAAAAAAAAQAAQAAAAEAAAx2YWx1ZV90YXJnZXQAAgAAAAIAAAADAAAAEGFjZWZmZWN0X2JhbmRfMjAAAAAAAAAAAAAAAAAA"},
+    "useGreed": {"id":323,"direction":"up","body":"AAAADQAAADwA/////w=="},
+    "useGreedAck": {"id":306,"direction":"down","body":"AQAUAQIEBwEAAQAAAAIABgAAAAoAAABmAAAAAAAACwAAAGYAAAAAAAAMAAAA3gAAAAAAAA0AAQAAAD0AigAAAAAAAA4AAACeAAAAAAAADwAAAMAAAAAAAgAAAD0BOQAAAD4BSwAAAAAAAgEAKAAAEAEBAAUAAAsBAAAAAAAAAAQAAQAAAAEAAAx2YWx1ZV90YXJnZXQAAgAAAAIAAAADAAAAEGFjZWZmZWN0X2JhbmRfMjAAAAAAAAAAAAAAAAAA"},
+    "useCoin": {"id":323,"direction":"up","body":"AAAADQAAAD4A/////w=="},
+    "useCoinAck": {"id":306,"direction":"down","body":"AQAUAQIFBwEAAQAAAAIABgAAAAoAAABmAAAAAAAACwAAAGYAAAAAAAAMAAAA3gAAAAAAAA0AAQAAAD0AigAAAAAAAA4AAACeAAAAAAAADwAAAMAAAAAAAQAAAD0BOQAAAAAAAgEAKAAAEAEBAAUAAAsBAAAAAAAAAAQAAQAAAAEAAAx2YWx1ZV90YXJnZXQAAgAAAAIAAAADAAAAEGFjZWZmZWN0X2JhbmRfMjAAAAAAAAAAAAAAAAAA"},
+    "sell": {"id":325,"direction":"up","body":"AAAADgA="},
+    "merged": {"id":306,"direction":"down","body":"AQAUAQIGBwEAAQAAAAIABAAAAAwAAADeAAAAAAAADQABAAAAPQCKAAAAAAAADwAAAMAAAAAAAAAQAAAAZwAAAAABAAAAPQE5AAAAAAACAQAoAAAQAQEABQAACwEAAAAAAAAABAABAAAAAQAADHZhbHVlX3RhcmdldAACAAAAAgAAAAMAAAAQYWNlZmZlY3RfYmFuZF8yMAAAAAAAAAAAAAAAAAA="},
+    "sellBonus": {"id":325,"direction":"up","body":"AAAADAA="},
+    "sold": {"id":306,"direction":"down","body":"AQAUAQIHBwEAAQAAAAIAAwAAAA0AAQAAAD0AigAAAAAAAA8AAADAAAAAAAAAEAAAAGcAAAAAAQAAAD0BOQAAAAAAAgEAKAAAEAEBAAUAAAsBAAAAAAAAAAQAAQAAAAEAAAx2YWx1ZV90YXJnZXQAAgAAAAIAAAADAAAAEGFjZWZmZWN0X2JhbmRfMjAAAAAAAAAAAAAAAAAA"},
+    "sellLee": {"id":325,"direction":"up","body":"AAAADwA="},
+    "leeGone": {"id":306,"direction":"down","body":"AQAUAQIIBwEAAQAAAAIAAgAAAA0AAQAAAD0AigAAAAAAABAAAABnAAAAAAEAAAA9ATkAAAAAAAIBACgAABABAQAFAAALAQAAAAAAAAAEAAEAAAABAAAMdmFsdWVfdGFyZ2V0AAIAAAACAAAAAwAAABBhY2VmZmVjdF9iYW5kXzIwAAAAAAAAAAAAAAAAAA=="},
+    "refresh": {"id":315,"direction":"up","body":""},
+    "same": {"id":306,"direction":"down","body":"AQAUAQIIBwEAAQAAAAIAAgAAAA0AAQAAAD0AigAAAAAAABAAAABnAAAAAAEAAAA9ATkAAAAAAAIBACgAABABAQAFAAALAQAAAAAAAAAEAAEAAAABAAAMdmFsdWVfdGFyZ2V0AAIAAAACAAAAAwAAABBhY2VmZmVjdF9iYW5kXzIwAAAAAAAAAAAAAAAAAA=="},
+    "foreign": {"id":306,"direction":"down","body":"AQAUAQIHBwEAAQAAAAMAAgAAAA0AAQAAAD0AigAAAAAAABAAAABnAAAAAAEAAAA9ATkAAAAAAAIBACgAABABAQAFAAALAQAAAAAAAAAEAAEAAAABAAAMdmFsdWVfdGFyZ2V0AAIAAAACAAAAAwAAABBhY2VmZmVjdF9iYW5kXzIwAAAAAAAAAAAAAAAAAA==","other":true},
+    "freeRefresh": {"id":306,"direction":"down","body":"AQAUAQIIBwEAAQAAAAMAAgAAAA0AAQAAAD0AigAAAAAAABAAAABnAAAAAAEAAAA9ATkAAAAAAAIBACgAABABAQAFAAALAQAAAAAAAAAEAAEAAAABAAAMdmFsdWVfdGFyZ2V0AAIAAAACAAAAAwAAABBhY2VmZmVjdF9iYW5kXzIwAAAAAAAAAAAAAAAAAA=="},
+    "paidRefresh": {"id":306,"direction":"down","body":"AQAUAQIHBwEAAQAAAAQAAgAAAA0AAQAAAD0AigAAAAAAABAAAABnAAAAAAEAAAA9ATkAAAAAAAIBACgAABABAQAFAAALAQAAAAAAAAAFAAEAAAABAAAMdmFsdWVfdGFyZ2V0AAIAAAACAAAAAwAAABBhY2VmZmVjdF9iYW5kXzIwAAAAAAAAAAAAAAAAAA=="},
+    "upgrade": {"id":321,"direction":"up","body":""},
+    "upgraded": {"id":306,"direction":"down","body":"AQAUAQMABwEAAQAAAAQAAgAAAA0AAQAAAD0AigAAAAAAABAAAABnAAAAAAEAAAA9ATkAAAAAAAIBACgAABABAQAFAAALAQAAAAAAAAAMAAEAAAABAAAMdmFsdWVfdGFyZ2V0AAIAAAACAAAAAwAAABBhY2VmZmVjdF9iYW5kXzIwAAAAAAAAAAAAAAAAAA=="},
+    "patch": {"id":328,"direction":"down","body":"AQAAAAEBAC0AABAB"},
+    "zero": {"id":328,"direction":"down","body":"AQAAAAEAAAAAAAsB"},
+    "combat": {"id":302,"direction":"down","body":"AAQBAAAAAAAAAAAAAQEAAQIAFAQAAAAAAAAAAAAAAAABAQAUAQMABwEAAQAAAAQAAgAAAA0AAQAAAD0AigAAAAAAABAAAABnAAAAAAEAAAA9ATkAAAAAAAIBADIAABABAAAAAAALAQAAAAABAAAAKgANZW5lbXlfZml4dHVyZQEAAAAAAgAADAABAAAAAQAADHZhbHVlX3RhcmdldAACAAAAAgAAAAMAAAAQYWNlZmZlY3RfYmFuZF8yMAAAAAAAAAAAAAAAAAAAAAABAQABAA1lbmVteV9maXh0dXJl/wAAACoAAQAAA4QAAAAAAAAAAAAA"},
+    "temp": {"id":328,"direction":"down","body":"AQAAAAEBADIAChAB"},
+    "base": {"id":328,"direction":"down","body":"AQAAAAEBADoAARAB"},
+    "kill": {"id":335,"direction":"up","body":"AAADhAAAAA0B"},
+    "finish": {"id":311,"direction":"up","body":"AQAAAAAAAAEAAAOEAAAADQEAAA=="},
+    "second": {"id":302,"direction":"down","body":"AAICAAAAAAAAAAAAAQEAAQIAFAIAAAAAAAAAAAAAAAABAQAUAgIABwEAAQAAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAEAAAx2YWx1ZV90YXJnZXQAAgAAAAMAAAADAAAAEGFjZWZmZWN0X2JhbmRfMjAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="},
+    "next": {"id":302,"direction":"down","body":"AAMCAAAAAAAAAAAAAQEAAQIAFAMAAAAAAAAAAAAAAAABAQAUAgIABwEAAQAAAAIAAAAAAAAAAAAAAAAAAAEAAAAqAA1lbmVteV9maXh0dXJlAQAAAAACAAAAAAEAAAABAAAMdmFsdWVfdGFyZ2V0AAIAAAAAAAAAAwAAABBhY2VmZmVjdF9iYW5kXzIwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
+    "fight2": {"id":302,"direction":"down","body":"AAQCAAAAAAAAAAAAAQEAAQIAFAQAAAAAAAAAAAAAAAABAQAUAgIABwEAAQAAAAIAAAAAAAAAAAAAAAAAAAEAAAAqAA1lbmVteV9maXh0dXJlAQAAAAACAAAAAAEAAAABAAAMdmFsdWVfdGFyZ2V0AAIAAAAAAAAAAwAAABBhY2VmZmVjdF9iYW5kXzIwAAAAAAAAAAAAAAAAAAAAAAEBAAEADWVuZW15X2ZpeHR1cmX/AAAAKgABAAADhQAAAAAAAAAAAAA="},
+    "assist": {"id":302,"direction":"down","body":"AAUCAAAAAAAAAAAAAQEAAQIAFAUAAAAAAAAAAAAAAAABAQAUAgIABwEAAQAAAAIAAAAAAAAAAAAAAAAAAAEAAAAqAA1lbmVteV9maXh0dXJlAQAAAAACAAAAAAEAAAABAAAMdmFsdWVfdGFyZ2V0AAIAAAAAAAAAAwAAABBhY2VmZmVjdF9iYW5kXzIwAAAAAAAAAAAAAAAAAAAAAAAAAQABAQANZW5lbXlfZml4dHVyZQAAA4UAAAAAAAAAAAAAAAA="},
+    "lateKill": {"id":335,"direction":"up","body":"AAADhQAAAA0B"},
+    "dead": {"id":302,"direction":"down","body":"AAMDAAAAAAAAAAAAAQEAAQIAAAMAAAAAAAAAAAAAAAABAQAAAwIABwEAAQAAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABBhY2VmZmVjdF9iYW5kXzIwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
+    "reset": {"id":300,"direction":"down","body":"AA1tb2RlX3NpbmdsZV83AAdmaXh0dXJlAAAAAAAAAAIBAAAAAQAAAQAAAApiYW5kX2xtbGVlAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMBAAAAAAAAAAAAAQEAAQIAFAMAAAAAAAAAAAAAAAABAQAUAQIABwEAAQAAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA9hY2VmZmVjdF9iYW5kXzgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="},
+    "branchSkill": {"id":300,"direction":"down","body":"AA1tb2RlX3NpbmdsZV83AAdmaXh0dXJlAAAAAAAAAAIBAAAAAQAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwEAAAAAAAAAAAABAQABAgAUAwAAAAAAAAAAAAAAAAEBABQBAgAHAQABAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEWFjZWZmZWN0X2JhbmRfMTA4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="},
+    "mid": {"id":354,"direction":"down","body":"AAAAWAAAAQEAFAQCBQcBAAEAAAACAAAAAAAAAAAAAQEABQAAEAEAAAAAAAAAAAAAAAAAEGFjZWZmZWN0X2JhbmRfMTUAAAAAAAAAAAAAAAAA"},
+    "midFight": {"id":302,"direction":"down","body":"AAQEAAAAAAAAAAAAAQEAAQIAFAQAAAAAAAAAAAAAAAABAQAUBAIFBwEAAQAAAAIAAAAAAAAAAAABAQAHAAMQAQAAAAAAAAAAAAAAAAAQYWNlZmZlY3RfYmFuZF8xNQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="},
+    "disconnected": {"id":310,"direction":"down","body":"AAEBAAMCABQDAAAAAAAAAA=="},
+    "startedMidPrep": {"id":300,"direction":"down","body":"AA1tb2RlX3NpbmdsZV83AAdmaXh0dXJlAAAAAAAAAAIBAAAAAQAAAQAAAApiYW5kX2xtbGVlAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMBAAAAAAAAAAAAAQEAAQIAFAMAAAAAAAAAAAAAAAABAQAUAQIABwEAAQAAAAIAAAAAAAAAAAAAAAAAAAAAAAUAAAAAAA9hY2VmZmVjdF9iYW5kXzgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="},
+    "rejoin": {"id":300,"direction":"down","body":"AA1tb2RlX3NpbmdsZV83AAdmaXh0dXJlAAAAAAAAAAIBAAAAAQAAAQAAAApiYW5kX2xtbGVlAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMBAAAAAAAAAAAAAQEAAQIAFAMAAAAAAAAAAAAAAAABAQAUAQIABwEAAQAAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA9hY2VmZmVjdF9iYW5kXzgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==","other":true},
+    "zeroVision": {"id":300,"direction":"down","body":"AA1tb2RlX3NpbmdsZV83AAdmaXh0dXJlAAAAAAAAAAEBAAAAAQAAAQAAAAtiYW5kX21seW5hcgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAQAAAAAAAAAAAAEBAAECABQDAAAAAAAAAAAAAAAAAQEAFAECAAcBAAEAAAIDAgFUAAEC6mAAAgAAAAAAAAAAAAEAAAAAABABAAAAAAAAAAAAAQAAAAEAAAx2YWx1ZV90YXJnZXQAAgAAAAAAAAADAAAAEGFjZWZmZWN0X2JhbmRfMjAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="},
+    "freeGear": {"id":354,"direction":"down","body":"AAAASQAAAQEAFAECAAcBAAEAAAEBAupgAAIAAAABAAAAPQFUAAAAAAABAAAAAAAQAQAAAAAAAAAAAAEAAAABAAAMdmFsdWVfdGFyZ2V0AAIAAAAAAAAAAwAAABBhY2VmZmVjdF9iYW5kXzIwAAAAAAAAAAAAAAAAAA=="},
+    "unmapped": {"id":354,"direction":"down","body":"AAAARwAAAQEAFAECAAcBAAEAAAACAAAAAQAAAD0BVAAAAAAAAQAAAAAAEAEAAAAAAAAAAAABAAAAAQAADHZhbHVlX3RhcmdldAACAAAAAAAAAAMAAAAQYWNlZmZlY3RfYmFuZF8yMAAAAAAAAAAAAAAAAAA="},
+    "freeLevel": {"id":306,"direction":"down","body":"AQAUAQMABwEAAQAAAAIAAAABAAAAPQFUAAAAAAABAAAAAAAQAQAAAAAAAAAAAAEAAAABAAAMdmFsdWVfdGFyZ2V0AAIAAAAAAAAAAwAAABBhY2VmZmVjdF9iYW5kXzIwAAAAAAAAAAAAAAAAAA=="}
+  },
+  "vectors": [
+    {
+      "name": "actions, same-tick peak, settlement, spectator",
+      "steps": ["team","pick","special","choice","choice","otherChoice","chosen","prep","lock","locked","buy","wrongSeq","peer","bought","buyGear","gear","pickFree","free","equip","attached","useThrifty","useThriftyAck","useGreed","useGreedAck","useCoin","useCoinAck","sell","merged","sellBonus","sold","sellLee","leeGone","refresh","same","foreign","freeRefresh","refresh","paidRefresh","upgrade","upgraded","patch","zero","combat","temp","base","kill","finish","second","next","fight2","assist","lateKill","dead"],
+      "expect": {
+        "v": 2,
+        "seat": 1,
+        "mode_id": "mode_single_7",
+        "strategist_band_id": "band_mlynar",
+        "strategist_skill_id": "aceffect_band_20",
+        "mid_join": false,
+        "thrifty_dolls": {"normal":1,"gold":0},
+        "rounds": [
+          [1,"self",1,1,8,0,12,7,1,0,
+            [
+              [11,2],
+              [10,1],
+              [1,-2,6,158,"伊桑",0],
+              [2,-2,4,340,"精打细算玩偶",0],
+              [3,0,4,192,"老鲤",0,0],
+              [5,0,4,313,"维式重锤",0,0,"空弦"],
+              [5,0,4,340,"精打细算玩偶",0,1,""],
+              [5,0,4,375,"见钱眼开玩偶",1,1,""],
+              [5,1,5,331,"盟约之币",0,1,""],
+              [4,1,6,158,"伊桑",0],
+              [4,1,7,222,"褐果",0],
+              [4,1,8,192,"老鲤",0],
+              [7,0,8],
+              [6,-1,7],
+              [8,-7,0,3]
+            ],
+            [["visiShip",40,50,60,50,10],["preciShip",5,0,0,0,0]],
+            {"mlynar":2,"greed_gold":1,"thrifty_normal":1,"sold_next_1":1,"bounties":[{"inst":900,"enemy_id":"enemy_fixture","coin":2,"status":"confirmed"}],"vision_start":40,"vision_open":50,"vision_active":true,"vision_auto_stacker":true}],
+          [2,"assist",1,1,0,0,0,7,1,null,[],[],{"mlynar":0,"thrifty_normal":1,"bounties":[{"inst":901,"enemy_id":"enemy_fixture","coin":2,"status":"escaped"}]}],
+          [3,"prep",0,0,null,null,null,null,null,null,[],[],{"thrifty_normal":1,"unknown_bonus":true}]
+        ]
+      }
+    },
+    {
+      "name": "empty official band resolves by branch skill instead of lobby candidate",
+      "steps": ["team","pick","branchSkill"],
+      "expect": {
+        "v": 2,
+        "seat": 1,
+        "mode_id": "mode_single_7",
+        "strategist_band_id": "band_dance",
+        "strategist_skill_id": "aceffect_band_108",
+        "mid_join": false,
+        "thrifty_dolls": {"normal":0,"gold":0},
+        "rounds": [
+          [1,"prep",0,1,0,0,0,7,1,null,[],[],{}]
+        ]
+      }
+    },
+    {
+      "name": "mid-join without R1",
+      "steps": ["mid","midFight"],
+      "expect": {
+        "v": 2,
+        "seat": 1,
+        "mode_id": "",
+        "strategist_band_id": "band_cannot",
+        "strategist_skill_id": "aceffect_band_15",
+        "mid_join": true,
+        "thrifty_dolls": {"normal":0,"gold":0},
+        "rounds": [
+          [4,"self",1,1,null,5,0,7,1,null,[],[["visiShip",null,7,10,7,3]],{"vision_open":7,"vision_active":true,"unknown_bonus":true}]
+        ]
+      }
+    },
+    {
+      "name": "new match after consumable and pending request",
+      "steps": ["team","pick","special","choice","choice","otherChoice","chosen","prep","lock","locked","buy","wrongSeq","peer","bought","buyGear","gear","pickFree","free","equip","attached","useThrifty","useThriftyAck","refresh","reset"],
+      "expect": {
+        "v": 2,
+        "seat": 1,
+        "mode_id": "mode_single_7",
+        "strategist_band_id": "band_lmlee",
+        "strategist_skill_id": "aceffect_band_8",
+        "mid_join": false,
+        "thrifty_dolls": {"normal":0,"gold":0},
+        "rounds": [
+          [1,"prep",0,1,0,0,0,7,1,null,[],[],{}]
+        ]
+      }
+    },
+    {
+      "name": "reconnect ignores outstanding refresh and old stream",
+      "steps": ["reset","pick","refresh","rejoin","freeRefresh"],
+      "superseded": ["freeRefresh"],
+      "expect": {
+        "v": 2,
+        "seat": 1,
+        "mode_id": "mode_single_7",
+        "strategist_band_id": "band_lmlee",
+        "strategist_skill_id": "aceffect_band_8",
+        "mid_join": false,
+        "thrifty_dolls": {"normal":0,"gold":0},
+        "rounds": [
+          [1,"prep",0,1,0,0,0,7,1,null,[],[],{"unknown_bonus":true}]
+        ]
+      }
+    },
+    {
+      "name": "nonzero spending is not an opening balance",
+      "steps": ["startedMidPrep"],
+      "expect": {
+        "v": 2,
+        "seat": 1,
+        "mode_id": "mode_single_7",
+        "strategist_band_id": "band_lmlee",
+        "strategist_skill_id": "aceffect_band_8",
+        "mid_join": true,
+        "thrifty_dolls": {"normal":0,"gold":0},
+        "rounds": [
+          [1,"prep",0,1,null,0,5,7,1,null,[],[],{"unknown_bonus":true}]
+        ]
+      }
+    },
+    {
+      "name": "exit freezes ledger",
+      "steps": ["reset","pick","refresh","disconnected","freeRefresh"],
+      "expect": {
+        "v": 2,
+        "seat": 1,
+        "mode_id": "mode_single_7",
+        "strategist_band_id": "band_lmlee",
+        "strategist_skill_id": "aceffect_band_8",
+        "mid_join": false,
+        "thrifty_dolls": {"normal":0,"gold":0},
+        "rounds": [
+          [1,"prep",0,1,0,0,0,7,1,null,[],[],{}]
+        ]
+      }
+    },
+    {
+      "name": "measured zeros, free gear, unknown grade and free upgrade",
+      "steps": ["zeroVision","pickFree","freeGear","buy","unmapped","upgrade","freeLevel"],
+      "expect": {
+        "v": 2,
+        "seat": 1,
+        "mode_id": "mode_single_7",
+        "strategist_band_id": "band_mlynar",
+        "strategist_skill_id": "aceffect_band_20",
+        "mid_join": false,
+        "thrifty_dolls": {"normal":0,"gold":0},
+        "rounds": [
+          [1,"prep",0,1,0,0,0,7,1,null,
+            [
+              [3,0,0,340,"精打细算玩偶",0,1],
+              [3,0,0,60000,"",-1,0],
+              [9,0,0,3]
+            ],
+            [],
+            {"mlynar":0,"vision_start":0,"vision_open":0}]
+        ]
+      }
+    }
+  ]
+}

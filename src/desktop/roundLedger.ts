@@ -1,5 +1,6 @@
 // 青逝痕 Tenkinoko 制作
 import { mapBondIdToCovenant } from './covenantBonds';
+import { maxRoundForMode } from './battleBanSync';
 
 type Observation = number | null;
 type Bounty = { inst: Observation; enemy_id: string; coin: number; status: 'pending' | 'confirmed' | 'escaped' };
@@ -244,12 +245,18 @@ function decodeTransaction(tx: Transaction) {
     option: code === 11 ? tx[1] : undefined };
 }
 
+export function isFinalLedgerRound(mode: string, round: number) {
+  // 模式上限比已核验的资金表覆盖更广；未知模式不能套用默认的 15 轮。
+  const knownMode = /^mode_(training_2|single_(funny|[1-9]|1\d|20)|multi_(funny|normal|hard|abyss))$/.test(mode);
+  return knownMode && round >= maxRoundForMode(mode);
+}
+
 function baseFunds(mode: string, next: number): Observation {
   switch (mode) {
     case 'mode_single_7': case 'mode_single_9': case 'mode_single_15':
     case 'mode_multi_normal': case 'mode_multi_hard': case 'mode_multi_abyss':
-      return next <= 15 ? Math.min(next + 3, 11) : null;
-    case 'mode_single_funny': return next <= 9 ? Math.min(next + 5, 11) : null;
+      return Math.min(next + 3, 11);
+    case 'mode_single_funny': return Math.min(next + 5, 11);
     case 'mode_training_2': return [3, 9, 10, 10][next - 1] ?? null;
     default: return null;
   }
@@ -258,23 +265,30 @@ function baseFunds(mode: string, next: number): Observation {
 function nextFunds(ledger: RoundLedger, row: PackedRound) {
   const [r, stage, , alive, start, end, , , , receipt, , , econ] = row;
   const next = r + 1;
-  if (stage === 'end' || alive !== 1) {
-    return { next, sources: [] as string[], total: null, receipt, summary: receipt != null ? `已到账 ${receipt}` : '合计 —' };
-  }
+  const finalRound = isFinalLedgerRound(ledger.mode_id, r);
+  const sources: string[] = [];
+  const result = (total: Observation, minTotal: Observation) => {
+    const value = receipt != null ? `已到账 ${receipt}` : total != null ? String(total)
+      : minTotal != null ? `至少 ${minTotal}` : '—';
+    return { next: finalRound && receipt == null ? null : next, sources, total, minTotal, receipt,
+      value, summary: receipt != null ? value : `合计 ${value}` };
+  };
+  if (finalRound || stage === 'end' || alive !== 1) return result(null, null);
   const band = ledger.strategist_band_id;
   const modeBase = baseFunds(ledger.mode_id, next);
   const base = modeBase == null || (!band && next <= 3) ? null
     : band === 'band_lmlee' && next <= 3 ? [0, 0, 15][next - 1] : modeBase;
-  const sources: string[] = [];
-  let known = base != null && start != null && end != null && !ledger.mid_join
+  const verified = base != null && start != null && end != null && !ledger.mid_join
     && !econ.unknown_bonus && (Boolean(band) || end === 0);
+  let pendingBonus = false;
   let sum = base ?? 0;
   const add = (name: string, amount: number) => {
     if (!amount) return;
     sources.push(`${name} +${amount}`);
     sum += amount;
   };
-  const pending = (reason: string) => { known = false; sources.push(reason); };
+  // 这里只登记金额非负的未结算加成；缺快照或未知收支由 verified 单独否决。
+  const pending = (reason: string) => { pendingBonus = true; sources.push(reason); };
   if (base != null) sources.push(`基础 ${base}`);
   if (band === 'band_cannot' && end != null) {
     add('坎诺特结余', end);
@@ -289,22 +303,23 @@ function nextFunds(ledger: RoundLedger, row: PackedRound) {
     else if (b.status === 'escaped') sources.push('悬赏已逃逸');
     else pending(`悬赏 ${b.coin} 待结算`);
   }
-  if (econ.vision_active) {
-    const { vision_start: from, vision_open: to } = econ;
-    if (from != null && to != null) add('远见', Math.max(0, Math.floor(to / 10) - Math.floor(from / 10)) * 2);
-    if (!econ.vision_combat_crossed && (from == null || to == null || econ.vision_auto_stacker || (!row[2] && stage !== 'settle'))) {
+  const { vision_start: from, vision_open: to } = econ;
+  if (econ.vision_active && from != null && to != null) {
+    add('远见', Math.max(0, Math.floor(to / 10) - Math.floor(from / 10)) * 2);
+  }
+  if (receipt == null) {
+    if (econ.vision_combat_crossed) pending('远见战中跨档 · 待结算');
+    else if (econ.vision_auto_stacker || (econ.vision_active && (from == null || to == null || (!row[2] && stage !== 'settle')))) {
       pending('远见叠层待结算');
     }
   }
-  if (econ.vision_combat_crossed && receipt == null) pending('远见战中跨档 · 待结算');
   if (econ.thrifty_normal || econ.thrifty_gold) {
     const dolls = [econ.thrifty_normal && `普通×${econ.thrifty_normal}`, econ.thrifty_gold && `精锐×${econ.thrifty_gold}`];
     pending(`精打细算玩偶已激活（${dolls.filter(Boolean).join('、')}）· 待实测核验`);
   }
   // 老鲤在休整结束时触发，v2 只有在场标记，没有触发数。
   if (econ.lee_normal || econ.lee_gold) pending('干员老鲤 · 休整结束收益待核验');
-  const total = known ? sum : null;
-  return { next, sources, total, receipt, summary: receipt != null ? `已到账 ${receipt}` : `合计 ${total ?? '—'}` };
+  return result(verified && !pendingBonus ? sum : null, verified && pendingBonus && receipt == null ? sum : null);
 }
 
 const phases: Record<string, string> = { prep: '休整', special_prep: '特殊休整', self: '交战', assist: '协防',

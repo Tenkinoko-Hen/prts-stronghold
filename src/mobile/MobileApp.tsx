@@ -31,6 +31,7 @@ import {
 import { ALL_CORE_COVENANT_NAMES, ALL_SUB_COVENANT_NAMES, META_COMPS, type MetaCompGuide } from '../data/strongholdData';
 import { buildOperatorSearchIndex, matchesOperatorQuery } from '../data/operatorSearchAlias';
 import { CURRENT_SEQUENCE_ID, getActiveSeasonCatalog, resolveCompSequence } from '../data/seasonCatalog';
+import { bossWaitText } from '../desktop/battleReportData';
 import {
   classifyBannedOperators,
   evaluateCompUnderBans,
@@ -1237,7 +1238,7 @@ function MobileWorkspace(props: MobileAppProps) {
     const leakEnemies = resolveMobileLeakEnemies(cap, reportCum, effRound, capRound);
     const waves = resolveMobileWaves(cap);
     const boss = cap?.boss;
-    const hasBossMetrics = Boolean(boss && ((boss.teamDamage ?? 0) > 0 || (boss.hp ?? -1) >= 0));
+    const hasBossDamage = (boss?.teamDamage ?? 0) > 0;
 
     return (
       <div className="m-ov-telem mlite-full-brand">
@@ -1329,8 +1330,8 @@ function MobileWorkspace(props: MobileAppProps) {
               />
             )}
             <MobileBossRankCard boss={boss} brand="full" iconClassName="m-enemy-icon" />
-            {!hasBossMetrics && (
-              <p className="m-ov-telem-note">进入 R14+ 首领战后自动展示 4 人实时 DPS 占比排行。</p>
+            {!hasBossDamage && (
+              <p className="m-ov-telem-note">{bossWaitText(cap?.mode_id ?? '', cap?.round ?? 0, cap?.phase ?? '')}</p>
             )}
           </>
         ) : (
@@ -1338,7 +1339,7 @@ function MobileWorkspace(props: MobileAppProps) {
             <h3>{cap?.running ? '本机抓包运行中 · 等待进入联机对局' : '开启本机抓包查看 4 席实时漏兜与首领 DPS'}</h3>
             <p className="m-muted">
               {captureSync.supported
-                ? '无需 Root，开启上方本机抓包后将自动同步 26 项禁选、4 队友本数与激活盟约、实时漏怪协防条及 R14+ 首领 4 人伤害排行。'
+                ? '无需 Root，开启上方本机抓包后将自动同步 26 项禁选、4 队友本数与激活盟约、实时漏怪协防条及首领伤害排行。'
                 : '实时抓包仅在 Android 客户端悬浮窗中可用。'}
             </p>
             {captureSync.supported && !cap?.running && (

@@ -15,7 +15,7 @@ const { installHudOverlay } = require('./hud-overlay.cjs');
 const { GAME_OVERLAY_PARTITION, installGameOverlay } = require('./game-overlay.cjs');
 const { installLanSync } = require('./lan-sync.cjs');
 const { installWindowCloseIpc, normalizeCloseBehavior } = require('./window-close.cjs');
-const { computeMumuDrawerBounds, computeMumuHudBounds } = require('./mumu-layout.cjs');
+const { computeMumuDrawerBounds, computeMumuHudBounds, fitWindowBounds, placeWindow, watchWindowDisplays } = require('./mumu-layout.cjs');
 const { loadRuntimeProduct, brandingAssetPath } = require('./product-runtime.cjs');
 const {
   applyStartupGpuWorkarounds,
@@ -275,13 +275,10 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
       : null;
     const display = ref ? screen.getDisplayMatching(ref) : screen.getPrimaryDisplay();
     const wa = display.workArea;
-    const safeMinW = Math.min(desktop.minWidth, wa.width);
-    const safeMinH = Math.min(desktop.minHeight, wa.height);
-    const width = Math.max(safeMinW, Math.min(wa.width, ref ? ref.width : fallbackW));
-    const height = Math.max(safeMinH, Math.min(wa.height, ref ? ref.height : fallbackH));
-    const x = ref ? Math.max(wa.x, Math.min(wa.x + wa.width - width, ref.x)) : Math.round(wa.x + (wa.width - width) / 2);
-    const y = ref ? Math.max(wa.y, Math.min(wa.y + wa.height - height, ref.y)) : Math.round(wa.y + (wa.height - height) / 2);
-    return { x, y, width, height };
+    return fitWindowBounds(ref ?? {
+      x: wa.x + Math.round((wa.width - fallbackW) / 2), y: wa.y + Math.round((wa.height - fallbackH) / 2),
+      width: fallbackW, height: fallbackH,
+    }, wa, desktop);
   };
   let layoutState = readWindowLayout();
   let autoMumuEnabled = true;
@@ -383,13 +380,14 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
   });
   const initialBounds = layoutState.mode === 'rail'
     ? clampBounds(layoutState.railBounds, 460, Math.min(840, screen.getPrimaryDisplay().workArea.height - 32))
-    : (layoutState.wideBounds ? clampBounds(layoutState.wideBounds, desktop.width, desktop.height) : null);
+    : clampBounds(layoutState.wideBounds, desktop.width, desktop.height);
+  const initialArea = screen.getDisplayMatching(initialBounds).workArea;
 
   mainWindow = new BrowserWindow({
     title: product.windowTitle,
-    ...(initialBounds || { width: desktop.width, height: desktop.height, center: true }),
-    minWidth: desktop.minWidth,
-    minHeight: desktop.minHeight,
+    ...initialBounds,
+    minWidth: Math.min(desktop.minWidth, initialArea.width),
+    minHeight: Math.min(desktop.minHeight, initialArea.height),
     fullscreen: false,
     show: false,
     autoHideMenuBar: true,
@@ -409,6 +407,7 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
       backgroundThrottling: false,
     },
   });
+  placeWindow(mainWindow, screen, initialBounds, desktop, false, initialArea);
   const initialOnTop = getModeAlwaysOnTop(layoutState.mode);
   if (initialOnTop) mainWindow.setAlwaysOnTop(true, 'screen-saver');
   mainWindow.setMenu(null);
@@ -503,10 +502,18 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     });
     mumuPlacement = result.placement;
     if (mainWindow.isMaximized()) mainWindow.unmaximize();
-    mainWindow.setMinimumSize(minW, minH);
-    mainWindow.setBounds(result.bounds, animate);
+    placeWindow(mainWindow, screen, result.bounds, { minWidth: minW, minHeight: minH }, animate, workArea);
     mainWindow.setAlwaysOnTop(getModeAlwaysOnTop(isLite ? 'rail' : 'mumu-drawer'), 'screen-saver');
   };
+
+  watchWindowDisplays(mainWindow, screen, () => {
+    if (drawerCollapsed) return;
+    if (layoutState.mode === 'mumu-drawer' || (layoutState.mode === 'rail' && mumuPlacement)) {
+      snapWindowToMumu(false);
+    } else {
+      placeWindow(mainWindow, screen, mainWindow.getBounds(), desktop);
+    }
+  });
 
   const switchLayoutMode = (requestedMode, { isAuto = false, isManual = false, snapMumu = false } = {}) => {
     if (mainWindow.isDestroyed()) return getLayoutPublicState();
@@ -539,12 +546,12 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
             const target = layoutState.railBounds
               ? clampBounds(layoutState.railBounds, defaultRailW, defaultRailH)
               : { x: wa.x + wa.width - defaultRailW - 12, y: wa.y + Math.round((wa.height - defaultRailH) / 2), width: defaultRailW, height: defaultRailH };
-            mainWindow.setBounds(target, true);
+            placeWindow(mainWindow, screen, target, desktop, true, layoutState.railBounds ? undefined : wa);
             mainWindow.setAlwaysOnTop(getModeAlwaysOnTop('rail'), 'screen-saver');
           }
         } else {
           const target = clampBounds(layoutState.wideBounds, desktop.width, desktop.height);
-          mainWindow.setBounds(target, true);
+          placeWindow(mainWindow, screen, target, desktop, true);
           mainWindow.setAlwaysOnTop(getModeAlwaysOnTop('wide'), 'screen-saver');
           mumuPlacement = null;
           autoEnteredMumu = false;
@@ -594,9 +601,8 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     }
 
     if (mainWindow.isMaximized()) mainWindow.unmaximize();
-    mainWindow.setMinimumSize(desktop.minWidth, desktop.minHeight);
     const target = clampBounds(layoutState.wideBounds, desktop.width, desktop.height);
-    mainWindow.setBounds(target, true);
+    placeWindow(mainWindow, screen, target, desktop, true);
     mainWindow.setAlwaysOnTop(getModeAlwaysOnTop('wide'), 'screen-saver');
     layoutState.mode = 'wide';
     mumuPlacement = null;

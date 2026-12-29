@@ -551,6 +551,8 @@ html[data-theme="closure"] :is(.d-report-shell, .d-pool-shell) {
 .d-chart-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 8px; font-size:12px; font-weight:650; color:var(--rp-text, #eef2f7); }
 .d-chart-head > span { display:inline-flex; align-items:center; gap:4px; }
 .d-tele-charts-grid .d-round-trend-legend { flex-wrap:wrap; row-gap:4px; }
+.d-tele-team-reference summary { cursor:pointer; padding:7px 10px; font-size:12px; color:var(--rp-accent-2); border-left:3px solid currentColor; background:var(--rp-card-inner); }
+.d-tele-team-reference .d-round-trend-legend { flex-wrap:wrap; row-gap:4px; }
 .d-tele-kpi-grid .d-tele-kpi small { white-space:normal; overflow-wrap:anywhere; }
 .d-chart-head small { color:var(--d-muted); font:500 11px var(--font-mono); }
 .d-donut-card { grid-template-rows:auto minmax(0,1fr); }
@@ -5602,6 +5604,11 @@ html.prts-hud-safe-gpu #root {
   .d-hud-v2-shell .d-hud-v2-ribbon { padding-inline: 2px; gap: 2px; }
   .d-hud-v2-shell .d-hud-v2-ribbon :is(.d-hud-v2-funds, .d-hud-v2-btn, .d-hud-v2-round-step,
       .d-hud-v2-prep-rem-btn, .d-hud-v2-prep-solo, .d-hud-v2-expand-btn) { padding-inline: 2px; min-width: 0; }
+}
+@container hud-shell (max-width: 400px) {
+  .d-hud-v2-ribbon .d-hud-v2-funds > span { display: none; }
+  .d-hud-v2-ribbon .d-hud-v2-pool-alert-chip { min-width: 38px; padding-inline: 2px; gap: 2px; }
+  .d-hud-v2-ribbon .d-hud-v2-prep-solo { flex: none; }
 }
 
 .rl-fold, .round-ledger, .rl-empty {

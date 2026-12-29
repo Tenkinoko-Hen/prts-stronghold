@@ -8,6 +8,7 @@ import { formatModuleBadgeLabel, resolveUniequipModule } from '../data/uniequipM
 import {
   decodePiecePosition,
   defaultBossRound,
+  hasBossDamage,
   hasOpeningSquadRoster,
   isUnresolvedDiyOperatorName,
   mapStageIdToBattlefieldId,
@@ -1399,25 +1400,23 @@ export function buildDpsReadout(
   avgDps: number | null,
 ) {
   const protocol = snapshot?.coverage === 'protocol' || snapshot?.source === 'protocol_wire';
-  const teamReference = protocol && seatFilter !== 'all';
+  const teamReference = seatFilter !== 'all';
   const peak = snapshot?.peakDps !== undefined && snapshot.peakDpsSec !== undefined
     ? { dps: snapshot.peakDps, t: snapshot.peakDpsSec } : undefined;
   const model = buildDpsAreaChartModel(snapshot?.timeline ?? [], undefined, protocol, peak);
   const attributed = (snapshot?.operators ?? []).reduce((sum, op) => sum + op.totalDamage, 0);
-  let chartAvgDps = avgDps;
-  if (protocol) {
-    // 与该轮「全队」卡片同口径，不能用筛选后的个人总伤或跨轮总伤画参考线。
-    const total = snapshot.scope === 'coop_boss' ? Math.max(attributed, snapshot.teamTotalDamage) : attributed;
-    const duration = snapshot.logicSeconds;
-    chartAvgDps = duration !== null && duration > 0 ? total / duration : null;
-    if (duration !== null) model.maxT = Math.max(model.maxT, duration);
-  }
+  // 图内只使用绘图快照，不借用累计或个人卡片的均值。
+  const total = snapshot && (!snapshot.operators.length || (protocol && snapshot.scope === 'coop_boss'))
+    ? Math.max(attributed, snapshot.teamTotalDamage) : attributed;
+  const duration = snapshot?.logicSeconds;
+  const chartAvgDps = duration != null && duration > 0 ? total / duration : null;
+  if (protocol && duration != null) model.maxT = Math.max(model.maxT, duration);
   const last = model.samples.at(-1);
-  const noSamples = protocol ? null : avgDps;
+  const noSamples = !snapshot || protocol ? null : avgDps;
   const peakDps = last || peak ? model.peakPt.dps : noSamples;
   const currentDps = live ? last?.dps ?? noSamples
     : model.samples.reduce<number | null>((rate, p) => p.dps > 0 ? p.dps : rate, null);
-  const title = teamReference ? '全队 DPS 走势（单席无独立逐秒曲线）' : live ? '实时 DPS 走势' : 'DPS 走势';
+  const title = teamReference ? '全队参考 DPS 走势' : live ? '实时 DPS 走势' : 'DPS 走势';
   return {
     model, chartAvgDps, title, teamReference, attributed,
     currentDps: teamReference ? null : currentDps,
@@ -1532,21 +1531,24 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
   const effectiveDisplayTotal = isCoopBossProtocolTele
     ? Math.max(totalMetricSum, activeSnap!.teamTotalDamage)
     : totalMetricSum;
-  const cumulative = protocolBoss && selectedRound === 'live' && roundNumbers.length > 1;
+  const latestSnapshotRound = roundNumbers.at(-1);
+  const nestedBoss = protocolBoss && selectedRound === 'live' && latestSnapshotRound !== undefined;
+  const activeBossRoundNo = selectedRound !== 'live' ? selectedRound : nestedBoss
+    ? Math.max(latestSnapshotRound, report.livePhase === 'boss' ? report.current ?? 0 : 0,
+        ...report.rounds.filter(r => r.phase === 'boss' || r.bossEnded || hasBossDamage(r)).map(r => r.number))
+    : latestSnapshotRound ?? defaultBossRound(report);
+  // 根快照累计多轮，但曲线和血池只属于一轮；缺失时不能借上一轮的数据。
+  const chartSnap = nestedBoss ? activeSnap.rounds[activeBossRoundNo] ?? null : activeSnap;
+  const cumulative = nestedBoss && (roundNumbers.length > 1 || !chartSnap);
   // 旧战报的根时长可能只包含部分回合，必须按实际贡献伤害的回合复核。
-  const durationSec = cumulative ? cumulativeDuration(activeSnap.rounds) : activeSnap?.logicSeconds ?? null;
+  const durationSec = cumulative ? (chartSnap && cumulativeDuration(activeSnap.rounds)) : activeSnap?.logicSeconds ?? null;
   const avgDps = durationSec && durationSec > 0 ? effectiveDisplayTotal / durationSec : null;
-  const activeBossRoundNo = selectedRound !== 'live'
-    ? selectedRound
-    : (roundNumbers.length > 0 ? roundNumbers[roundNumbers.length - 1] : defaultBossRound(report));
   const activeBossRow = activeBossRoundNo !== null
     ? report.rounds.find(r => r.number === activeBossRoundNo)
     : undefined;
   const isBossDefeated = Boolean(
     activeBossRoundNo !== null && report.defeatedBossRounds.includes(activeBossRoundNo),
   );
-  // 根快照累计多轮，但曲线和血池只属于一轮；缺失时不能借上一轮的数据。
-  const chartSnap = cumulative ? activeSnap.rounds[activeBossRoundNo] : activeSnap;
   const pool = chartSnap?.enemyPool;
   const connection = report.self === null ? undefined : report.playerConnStates?.[report.self as ReportSeat];
   const liveDps = live !== false && connection !== 2 && connection !== 3
@@ -1558,6 +1560,8 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
   const roundPrefix = cumulative ? `R${activeBossRoundNo} ` : '';
   const roundTime = chartSnap?.logicSeconds != null ? `${secFmt.format(chartSnap.logicSeconds)}s` : '时长未采集';
   const chartTitle = protocolBoss ? `${dps.title} · R${activeBossRoundNo} 首领 (${roundTime})` : dps.title;
+  const trend = <DpsAreaChart model={dps.model} title={chartTitle} operators={visibleOps} avgDps={dps.chartAvgDps}
+    averageLabel={dps.teamReference || cumulative ? '本轮全队均值' : '全程均值'} chart={chart} />;
   const hasServerBossTotals = Boolean(
     activeBossRow && (
       activeBossRow.bossStatus === 'settlement'
@@ -1739,10 +1743,23 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
       {/* Dual Visual Charts: Trend Area SVG + Composition Donut SVG */}
       {(visibleOps.length > 0 || curveOnly) && (
         <div className={curveOnly ? undefined : 'd-tele-charts-grid'}>
-          <DpsAreaChart model={dps.model} title={chartTitle} operators={visibleOps} avgDps={dps.chartAvgDps}
-            averageLabel={dps.teamReference || cumulative ? '本轮全队均值' : '全程均值'} chart={chart} />
+          {dps.teamReference ? (
+            <section className="d-tele-empty is-compact">
+              <Activity size={16} />
+              <div>
+                <strong>单席无独立逐秒曲线</strong>
+                <p>上方为该席{metric === 'damage' ? '总伤与平均 DPS' : '治疗统计'}。</p>
+              </div>
+            </section>
+          ) : trend}
           {!curveOnly && <CompositionDonut operators={visibleOps} totalDamage={totalMetricSum} shareDenom={operatorShareDenom} metric={metric} midstream={midstream} isProtocolPartial={isCoopBossProtocolTele} chart={chart} />}
         </div>
+      )}
+      {dps.teamReference && dps.model.samples.length >= 2 && (
+        <details key={`${report.match}:${selectedRound}:${activeBossRoundNo}:${seatFilter}`} className="d-tele-team-reference">
+          <summary>查看本轮全队参考走势</summary>
+          {trend}
+        </details>
       )}
 
       {pool && (pool.liveMaxHp > 0 || pool.defeatedCount > 0 || pool.boss) && (

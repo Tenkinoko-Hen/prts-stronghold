@@ -40,6 +40,43 @@ function isValidRect(rect) {
   );
 }
 
+function fitWindowBounds(bounds, workArea, { minWidth, minHeight }) {
+  const width = clamp(bounds.width, Math.min(minWidth, workArea.width), workArea.width);
+  const height = clamp(bounds.height, Math.min(minHeight, workArea.height), workArea.height);
+  return {
+    x: clamp(bounds.x, workArea.x, workArea.x + workArea.width - width),
+    y: clamp(bounds.y, workArea.y, workArea.y + workArea.height - height),
+    width, height,
+  };
+}
+
+function placeWindow(win, screen, target, minimum, animate = false, area = screen.getDisplayMatching(target).workArea) {
+  const apply = (workArea, animated) => {
+    win.setMinimumSize(Math.min(minimum.minWidth, workArea.width), Math.min(minimum.minHeight, workArea.height));
+    win.setBounds(fitWindowBounds(target, workArea, minimum), animated);
+  };
+  apply(area, animate);
+  // 跨 DPI 首次落位可能仍按旧屏缩放。全程使用 DIP，只在实际越界时重放一次目标尺寸。
+  const actual = win.getBounds();
+  const wa = screen.getDisplayMatching(actual).workArea;
+  if (actual.x < wa.x || actual.y < wa.y || actual.x + actual.width > wa.x + wa.width
+    || actual.y + actual.height > wa.y + wa.height) apply(wa, false);
+}
+
+function watchWindowDisplays(win, screen, reposition) {
+  const events = ['display-metrics-changed', 'display-added', 'display-removed'];
+  const update = () => {
+    if (!win.isMinimized() && !win.isMaximized() && !win.isFullScreen()) reposition();
+  };
+  for (const event of events) screen.on(event, update);
+  win.on('restore', update);
+  win.on('unmaximize', update);
+  win.on('leave-full-screen', update);
+  win.once('closed', () => {
+    for (const event of events) screen.removeListener(event, update);
+  });
+}
+
 function computeMumuDrawerBounds({
   mumuWindow,
   workArea,
@@ -122,4 +159,4 @@ function computeMumuHudBounds({
   };
 }
 
-module.exports = { computeMumuDrawerBounds, computeMumuHudBounds };
+module.exports = { computeMumuDrawerBounds, computeMumuHudBounds, fitWindowBounds, placeWindow, watchWindowDisplays };

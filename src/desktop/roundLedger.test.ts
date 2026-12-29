@@ -89,8 +89,44 @@ test('confirmed sources survive uncertainty; special prep does not double count 
   assert.equal(funds(ledger).total, 25);
   ledger.rounds[0][12].bounties!.push({ inst: null, enemy_id: 'c', coin: 2, status: 'pending' });
   assert.equal(funds(ledger).total, null);
+  assert.equal(funds(ledger).minTotal, 25);
   assert.ok(funds(ledger).sources.includes('悬赏 2 待结算'));
   assert.ok(funds(ledger).sources.includes('悬赏击破 +3'));
+});
+
+test('自动叠层不依赖远见激活；仅叠加已确认分项，不猜玩偶、悬赏或缺报的计数', () => {
+  for (const econ of [
+    { vision_auto_stacker: true }, { vision_auto_stacker: true, vision_active: false },
+    { vision_active: true, vision_auto_stacker: true, vision_start: 0, vision_open: 0 },
+    { vision_active: true }, { vision_combat_crossed: true },
+    { thrifty_normal: 1 }, { thrifty_gold: 1 }, { lee_normal: true }, { lee_gold: true },
+    { bounties: [{ inst: null, enemy_id: 'e', coin: 2, status: 'pending' as const }] },
+  ]) {
+    const f = funds(sample(12, econ));
+    assert.deepEqual([f.total, f.minTotal, f.value, f.summary], [null, 11, '至少 11', '合计 至少 11']);
+  }
+  assert.equal(funds(sample(12, {}, 'band_mlynar')).minTotal, 11);
+  assert.equal(funds(sample(12, { mlynar: 0 }, 'band_mlynar')).minTotal, null);
+  const r6 = sample(6, { vision_auto_stacker: true, vision_active: false, mlynar: 2 }, 'band_mlynar');
+  assert.equal(funds(r6).total, null);
+  assert.equal(funds(r6).minTotal, 12);
+  r6.rounds[0][9] = 12;
+  assert.equal(funds(r6).value, '已到账 12');
+  assert.equal(funds(r6).minTotal, null);
+  assert.doesNotMatch(funds(r6).sources.join(), /待结算/);
+});
+
+test('缺余额、未知奖励和中途接入不能把非负待定项变成可证下界', () => {
+  const base = sample(8, { vision_auto_stacker: true });
+  for (const ledger of [{ ...base, mid_join: true }, { ...base, mode_id: 'mode_single_99' },
+    { ...base, strategist_band_id: '' }, sample(8, { unknown_bonus: true, lee_normal: true })]) {
+    assert.deepEqual([funds(ledger).value, funds(ledger).minTotal], ['—', null]);
+  }
+  for (const i of [4, 5] as const) {
+    const ledger = structuredClone(base);
+    ledger.rounds[0][i] = null;
+    assert.equal(funds(ledger).summary, '合计 —');
+  }
 });
 
 test('vision counts crossed tens, not temporary peaks; unsettled stackers and conditional bonuses withhold the total', () => {
@@ -167,6 +203,8 @@ test('跨进程按余额接点拼接一次，保留同价连买和原始开场�
   assert.equal(ledgerDetail(incomplete, 4)?.gapAt, 1);
   assert.deepEqual(incomplete.rounds[0][10].map(tx => tx[2]), [5, 2, 1, 1, 1]);
   assert.equal(funds(incomplete).total, null);
+  assert.equal(funds(incomplete).minTotal, null);
+  assert.equal(funds(incomplete).value, '—');
   assert.deepEqual(mergeRoundLedger(incomplete, gap), incomplete);
 });
 
@@ -195,6 +233,7 @@ test('淘汰、未知存活与终局不再预测，下轮实收包括零仍可�
     ledger.rounds[0][1] = stage;
     ledger.rounds[0][3] = alive;
     assert.equal(funds(ledger).total, null);
+    assert.equal(funds(ledger).minTotal, null);
     assert.deepEqual(funds(ledger).sources, []);
     ledger.rounds[0][9] = 0;
     assert.equal(funds(ledger).summary, '已到账 0');
@@ -306,6 +345,41 @@ test('an older sparse frame cannot turn pending funds into a known total or revi
   assert.equal(atStart({ ...vision, bounties: [candidate] }).total, 10);
 });
 
+test('HUD、移动明细和双导出同显至少与实收；末轮只保留明细，未知模式不判末轮', async () => {
+  const { default: HudStripApp } = await import('./HudStripApp');
+  const render = (ledger: RoundLedger) => {
+    const round = ledger.rounds[0][0];
+    const raw = { capture: { match: 7, round, self: 1, phase: 'prep' }, players: { 1: '' },
+      battle_config: { mode_id: ledger.mode_id }, rounds: { [round]: { phase: 'prep' } }, round_ledger: ledger };
+    const hud = renderToStaticMarkup(createElement(HudStripApp, {
+      previewState: { open: true, locked: false, leftMode: 'auto', shortcut: '', status: 'listening', report: raw,
+        guide: { round, compTitle: '', paceTip: '', suggestedOperators: [] } },
+      ribbonV2: true, initialExpanded: true, initialRibbonTab: 'ledger',
+    }));
+    const mobile = renderToStaticMarkup(createElement(MobileRoundLedger, { capture: raw, round }));
+    const doc = renderBattleReportHtml(summarizeBattleReport({ label: '测试', seenAt: 1000 }, readBattleReport(raw), true, new Date(2000)), '');
+    return [hud, mobile, doc];
+  };
+  const r6 = sample(6, { mlynar: 2, vision_auto_stacker: true }, 'band_mlynar');
+  const markup = render(r6);
+  assert.match(markup[0], /下轮资金 <\/span><b>至少 12<\/b>/);
+  for (const html of markup) assert.match(html, /合计 至少 12/);
+  for (const [mode, r] of [['mode_single_funny', 9], ['mode_training_2', 4], ['mode_multi_normal', 15], ['mode_single_20', 15]] as const) {
+    const last = sample(r, {}, undefined, mode);
+    const output = render(last);
+    assert.match(output[0], /data-testid="hud-v2-funds"[^>]*>回合明细</);
+    for (const html of output) {
+      assert.match(html, /休整开场/);
+      assert.doesNotMatch(html, /下轮资金|R(?:5|10|16|null) 资金/);
+    }
+    last.rounds[0][9] = 0;
+    for (const html of render(last)) assert.match(html, /已到账 0/);
+  }
+  assert.equal(funds(sample(15, {}, undefined, 'mode_single_99')).next, 16);
+  assert.equal(funds(sample(14)).next, 15);
+  assert.equal(funds(sample(14)).value, '11');
+});
+
 test('HUD, single-round report, Android, HTML and the PNG source document agree without leaking into cumulative views', async () => {
   const { default: HudStripApp, resolveHudV2EffectiveTab } = await import('./HudStripApp');
   assert.equal(resolveHudV2EffectiveTab('stacks', false), 'round');
@@ -322,7 +396,7 @@ test('HUD, single-round report, Android, HTML and the PNG source document agree 
     ribbonV2: true, initialExpanded: expanded, initialRibbonTab: 'ledger',
   }));
   const hud = renderHud(true, raw);
-  for (const html of [hud, renderHud(false, raw)]) assert.match(html, /下轮资金 <b>17<\/b>/);
+  for (const html of [hud, renderHud(false, raw)]) assert.match(html, /下轮资金 <\/span><b>17<\/b>/);
   assert.match(renderHud(true, { ...raw, round_ledger: undefined }), /未采集本局回合明细（需新版底壳）/);
   const pending = { ...raw, capture: { ...raw.capture, self: null },
     round_ledger: { ...ledger, seat: null, mid_join: true, rounds: [] } };

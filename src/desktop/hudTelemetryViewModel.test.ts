@@ -5,7 +5,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { flying } from '../shared/flyingEnemies.json';
 import { flyingWaveAlert } from '../shared/flyingWaveAlert';
 import { join } from 'node:path';
-import { register } from 'node:module';
+import { createRequire, register } from 'node:module';
+import { buildSync } from 'esbuild';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { formatTelemetryTotal } from './combatTelemetry';
@@ -2951,7 +2952,7 @@ test('HudStripApp v2 shows the waiting seat, prep reminders and ledger, and migr
   assert.match(ledgerHtml, /⚡ 策略主动技可用（3费 · 0\/1）/);
   assert.match(ledgerHtml, /↻ 免费刷新 ×2/);
   assert.match(ledgerHtml, /✕ 关闭提示/);
-  assert.match(ledgerHtml, /下轮资金 <b>—<\/b>/);
+  assert.match(ledgerHtml, /下轮资金 <\/span><b>—<\/b>/);
   assert.match(ledgerHtml, /未采集本局回合明细（需新版底壳）/);
   assert.doesNotMatch(ledgerHtml, /hud-v2-stacks-panel|总计 334 层/);
   assert.equal(readBattleReport(rawPrep).bondStackCurves[0].currentTotal, 334);
@@ -3123,6 +3124,25 @@ test('HudStripApp v2 renders deck-pool alert chip & bar only in prep when empty/
   assert.doesNotMatch(combatExpanded, /hud-v2-pool-alert-chip|hud-v2-pool-alert-bar/);
 });
 
+test('首领空态按实际模式、回合区分尚未进入和等待首击', async () => {
+  const { default: HudStripApp } = await import('./HudStripApp');
+  const render = (mode_id: string, round: number, phase: string) => renderToStaticMarkup(createElement(HudStripApp, {
+    previewState: { open: true, locked: false, leftMode: 'auto', shortcut: '', status: 'listening',
+      guide: { round, compTitle: '', paceTip: '', suggestedOperators: [] },
+      report: { capture: { match: 1, round, self: 1, phase }, players: { 1: '本席' },
+        battle_config: { mode_id }, rounds: { [round]: { phase } } } },
+    ribbonV2: true, initialExpanded: true, initialRibbonTab: 'telem',
+  }));
+  assert.match(render('mode_single_funny', 8, 'prep'), /尚未进入 R9 首领战/);
+  assert.match(render('mode_single_funny', 9, 'prep'), /R9 首领轮，等待首击伤害数据/);
+  assert.match(render('mode_single_7', 13, 'prep'), /尚未进入 R14\+ 首领战/);
+  for (const [mode, r] of [['mode_single_funny', 9], ['mode_multi_hard', 14], ['mode_training_2', 4]] as const) {
+    const html = render(mode, r, 'boss');
+    assert.match(html, new RegExp(`已进入 R${r} 首领战，等待首击伤害数据`));
+    assert.doesNotMatch(html, /尚未进入/);
+  }
+});
+
 test('HUD 2.0 auto-switches to「漏兜·DPS -> 首领 DPS」on Boss round entry, Boss combat start, and every collapsed->expanded transition in Boss round', async () => {
   const { default: HudStripApp } = await import('./HudStripApp');
   // 1. Entering R14 prep from R13 normal triggers switchToDps
@@ -3253,6 +3273,86 @@ test('HUD 2.0 prioritizes pool-alert chip when deck alerts concur with 3-waiting
   assert.match(html, /3\/4 · 3号未准备/);
   assert.match(html, /3号未准</);
   assert.match(html, /data-testid="hud-v2-prep-reminders-toggle"[^>]*>⚡×2 ▴/);
+});
+
+test('Electron 顶栏：至少 12、3号未准与 +6 同屏，告警一步直展，普通展开和跨局复位', t => {
+  const css = ['desktop.css', 'frameControls.css', 'battleReports.css', 'closureTheme.css', 'terminalThemes.css', '../shared/overlayHelp.css']
+    .map(file => readFileSync(join(import.meta.dirname, file), 'utf8')).join('\n');
+  const probe = `
+    import { act } from 'react';
+    import { createRoot } from 'react-dom/client';
+    import HudStripApp from './HudStripApp';
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    window.run = async () => {
+      const style = document.head.appendChild(document.createElement('style'));
+      style.textContent = '*{box-sizing:border-box}button{font:inherit}body{margin:0}' + ${JSON.stringify(css)};
+      const root = createRoot(document.getElementById('app'));
+      const el = s => document.querySelector(s);
+      const check = (ok, msg) => { if (!ok) throw Error(msg); };
+      const click = s => act(async () => el(s).click());
+      const rows = () => document.querySelectorAll('.d-hud-v2-pool-alert-row').length;
+      const names = ['维什戴尔','黑键','逻各斯','艾丽妮','仇白','砾','无空格长名称LongNameForLayout'];
+      const render = (count, match) => act(async () => {
+        const operators = names.slice(0,count).map((name,i) => ({char_id:'test_'+i, name, tier:6,
+          total_copies:5, remaining:0, taken_total:5, taken_by:{2:5}}));
+        const mode_id = 'mode_multi_abyss';
+        const report = {capture:{match,round:8,self:1,phase:'prep'}, battle_config:{mode_id}, rounds:{8:{phase:'prep'}},
+          players:{1:'本席',2:'长名称用于告警换行验证',3:'三席',4:'四席'}, hp:{1:22,2:20,3:18,4:19},
+          player_game_states:{1:3,2:3,3:2,4:3}, player_conn_states:{1:1,2:1,3:1,4:1},
+          lineups:{1:{round:8,shop_level:6}}, deck_pool:{mode_id,is_single:false,operators,equips:[]},
+          prep_reminders:{seat:1,round:8,coin:6,free_refresh_cnt:2},
+          round_ledger:{v:2,mode_id,seat:1,mid_join:false,strategist_band_id:'band_mlynar',
+            rounds:[[8,'prep',0,1,11,0,11,0,0,null,[],[],{mlynar:1,vision_auto_stacker:true}]]}};
+        root.render(<HudStripApp ribbonV2 previewState={{open:true,locked:false,leftMode:'auto',status:'listening',
+          guide:{round:8,compTitle:'',paceTip:'',suggestedOperators:names},report}}/>);
+      });
+      const chip = '.d-hud-v2-pool-alert-chip', toggle = '.d-hud-v2-expand-btn', funds = '.d-hud-v2-funds';
+      for (const count of [1,2,7]) {
+        await render(count,1);
+        const shell = el('.d-hud-v2-shell');
+        for (const w of [680,556,555,540,500,450,400,360,320]) {
+          shell.style.width = w+'px';
+          const ribbon = el('.d-hud-v2-ribbon');
+          const rect = s => el(s).getBoundingClientRect();
+          check(el(funds).innerText.includes('至少 12') && rect(funds).right <= rect(chip).left, w+' 资金');
+          const ready = el('.d-hud-v2-prep-solo');
+          check(ready.innerText.includes('3号未准') && ready.scrollWidth <= ready.clientWidth+1, w+' 就绪 '+ready.innerText);
+          check(ribbon.scrollWidth <= ribbon.clientWidth+1, w+' 顶栏 '+ribbon.scrollWidth+'/'+ribbon.clientWidth+' '+
+            Array.from(ribbon.children, c=>c.className+':'+c.offsetWidth).join(','));
+          if (count === 7) {
+            const extra = el(chip+' em');
+            check(extra.innerText === '+6' && rect(chip+' em').right <= rect(chip).right
+              && rect(chip).right <= rect('.d-hud-v2-prep-solo').left, w+' +6');
+          }
+        }
+        await click(count === 7 ? chip+' em' : chip);
+        check(rows() === count, '直展 '+rows()+'/'+count);
+        check(shell.offsetHeight <= 494 && el('.d-hud-v2-pool-alert-rows').offsetHeight <= 148, '告警高度');
+        if (count === 7) {
+          await click('.d-hud-v2-pool-alert-more');
+          check(rows() === 2, '手动收起');
+          await click(chip);
+          await render(7,2);
+          check(rows() === 2, '切局');
+          await click(chip);
+        }
+        await click(toggle);
+        await click(toggle);
+        check(rows() === Math.min(count,2), '普通展开');
+        await click(toggle);
+        await click(funds);
+        check(el('.rl-funds').innerText.includes('合计 至少 12'), '资金明细');
+        await click(toggle);
+      }
+      await act(async () => root.unmount());
+    };
+  `;
+  const bundle = buildSync({
+    stdin: { contents: probe, loader: 'tsx', resolveDir: import.meta.dirname },
+    bundle: true, write: false, format: 'iife', jsx: 'automatic', loader: { '.css': 'empty' },
+    define: { 'process.env.NODE_ENV': '"development"', 'import.meta.env': '{}' },
+  });
+  createRequire(import.meta.url)('../../tests/activity-center-ui.test.cjs')(t, bundle.outputFiles[0].text);
 });
 
 test('HUD v2 guide font size helpers clamp cleanly and persist in storage', () => {

@@ -1,7 +1,8 @@
 // 青逝痕 Tenkinoko 制作
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { register } from 'node:module';
+import { createRequire, register } from 'node:module';
+import { buildSync } from 'esbuild';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -1798,6 +1799,35 @@ test('双首领累计保留两轮总伤与时长，峰值、曲线、均值线�
   assert.match(missing, /R15 峰值 DPS<\/small><strong class="is-cyan">—/);
 });
 
+test('双首领新旧协议档均值线只认绘制轮，缺末轮不借根曲线，显式内存快照不继承协议', () => {
+  const frame = (logic_seconds: number, team_total_damage: number) => ({
+    logic_seconds, team_total_damage,
+    operators: [{ char_id: 'char_4133_logos', seat: 1, total_damage: 45035 }],
+    timeline: [{ t: 0, total: 0, dps: 0 }, { t: logic_seconds, total: team_total_damage, dps: 1000 }],
+  });
+  const protocol = { scope: 'coop_boss', source: 'protocol_wire', coverage: 'protocol' };
+  const root = { ...protocol, ...frame(202.8, 59_525_943) };
+  const r14 = frame(92.6, 26_526_150);
+  const r15 = frame(110.2, 32_999_793);
+  const render = (last?: object) => {
+    const report = bossDpsFixture();
+    report.telemetry = readCombatTelemetry({ ...root, rounds: { 14: r14, 15: last } });
+    return renderToStaticMarkup(createElement(BattleReportTelemetry, { report }));
+  };
+  for (const source of [protocol, {}, { coverage: 'protocol' }, { source: 'protocol_wire' }]) {
+    const html = render({ ...r15, ...source });
+    assert.match(html, /全程平均 DPS<\/small><strong>29\.4万\/s/);
+    assert.match(html, /均值 29\.9万\/s/);
+    assert.doesNotMatch(html, /均值 29\.4万\/s/);
+  }
+  assert.doesNotMatch(render({ ...r15, logic_seconds: null }), /均值 .*?\/s/);
+  assert.doesNotMatch(render(), /秒伤趋势曲线图|均值 29\.4万\/s/);
+  const memory = readCombatTelemetry({ ...root, rounds: { 15: { ...r15, source: 'memory_readonly' } } })!.rounds[15];
+  assert.equal(memory.source, 'memory_readonly');
+  assert.equal(memory.coverage, 'full');
+  assert.equal(buildDpsReadout(memory, 'all', false, 293520).chartAvgDps, 45035 / 110.2);
+});
+
 test('旧累计战报不能用部分时长除全部伤害，无伤等待轮不使既有时长失效', () => {
   const report = bossDpsFixture();
   const tele = report.telemetry!;
@@ -1834,6 +1864,59 @@ test('单席筛选切到缺该席或仅一席的回合时恢复全队口径', ()
   assert.equal(dps.currentDps, 23600);
 });
 
+test('Electron 单席空态与全队参考走势隔离，跨轮保留有效席位、缺席回全队', t => {
+  const report = bossDpsFixture();
+  const rounds = report.telemetry!.rounds;
+  Object.assign(rounds[14], { logicSeconds: 20.9, teamTotalDamage: 2_559_984 });
+  rounds[14].operators[0].totalDamage = 45_035;
+  rounds[15].operators[1].seat = 3;
+  const probe = `
+    import { act } from 'react';
+    import { createRoot } from 'react-dom/client';
+    import { BattleReportTelemetry } from './BattleReportTelemetry';
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    window.run = async () => {
+      const root = createRoot(document.getElementById('app'));
+      const report = ${JSON.stringify(report)};
+      const el = s => document.querySelector(s);
+      const check = (ok, msg) => { if (!ok) throw Error(msg); };
+      const click = (s, i=0) => act(async () => document.querySelectorAll(s)[i].click());
+      const select = async i => {
+        await click('button[aria-label="切换回合伤害记录"]');
+        await click('.d-dark-select-option', i);
+      };
+      const seats = '[aria-label="席位筛选"] button';
+      const ref = '.d-tele-team-reference';
+      await act(async () => root.render(<BattleReportTelemetry report={report}/>));
+      await select(1);
+      await click(seats, 1);
+      check(el('.d-tele-kpi-grid').textContent.includes('2,155 /s'), '个人均伤');
+      check(el('.d-tele-charts-grid').textContent.includes('单席无独立逐秒曲线')
+        && !el('.d-tele-charts-grid [aria-label="秒伤趋势曲线图"]') && !el(ref).open, '单席空态');
+      await click(ref+' summary');
+      check(el(ref).open && el(ref+' [aria-label="秒伤趋势曲线图"]') && el(ref).textContent.includes('本轮全队均值'), '全队参考');
+      await select(2);
+      check(!el(ref).open && el(seats+'[aria-pressed=true]').textContent.includes('测试席一'), '跨轮有席');
+      await select(1);
+      await click(seats, 2);
+      await select(2);
+      check(!el(ref) && el(seats+'[aria-pressed=true]').textContent === '全队', '跨轮缺席');
+      await select(0);
+      await click(seats);
+      await act(async () => root.render(<BattleReportTelemetry report={{...report,livePhase:'end'}} live={false}/>));
+      check(!el(ref) && el('.d-tele-kpi-grid').textContent.includes('末段输出 DPS')
+        && el('.d-tele-charts-grid [aria-label="秒伤趋势曲线图"]'), '累计结束态');
+      await act(async () => root.unmount());
+    };
+  `;
+  const bundle = buildSync({
+    stdin: { contents: probe, loader: 'tsx', resolveDir: import.meta.dirname },
+    bundle: true, write: false, format: 'iife', jsx: 'automatic', loader: { '.css': 'empty' },
+    define: { 'process.env.NODE_ENV': '"development"', 'import.meta.env': '{}' },
+  });
+  createRequire(import.meta.url)('../../tests/activity-center-ui.test.cjs')(t, bundle.outputFiles[0].text);
+});
+
 test('战报宿主仅在当前局监听时展示实时 DPS，暂停、断连、结束与历史显示末段', async () => {
   const { default: Reports } = await import('./BattleReportsView');
   const noop = () => {};
@@ -1861,12 +1944,22 @@ test('筛选单席后不显示全队峰值和末段或实时 DPS，曲线保留�
   assert.equal(formatTelemetryRate(personalAvg), '200 /s');
   for (const live of [true, false]) {
     const single = buildDpsReadout(snapshot, 1, live, personalAvg);
-    assert.equal(single.title, '全队 DPS 走势（单席无独立逐秒曲线）');
+    assert.equal(single.title, '全队参考 DPS 走势');
     assert.equal(formatTelemetryRate(single.chartAvgDps), '2,000 /s');
     assert.equal(single.peakDps, null);
     assert.equal(single.currentDps, null);
     assert.equal(single.model.peakPt.dps, 12_360);
   }
+  const r14 = bossDpsFixture().telemetry!.rounds[14];
+  Object.assign(r14, { logicSeconds: 20.9, teamTotalDamage: 2_559_984 });
+  r14.operators[0].totalDamage = 45_035;
+  const personal = r14.operators[0].totalDamage / r14.logicSeconds!;
+  assert.equal(formatTelemetryRate(personal), '2,155 /s');
+  const reference = buildDpsReadout(r14, 1, false, personal);
+  assert.equal(reference.teamReference, true);
+  assert.equal(reference.chartAvgDps, 2_559_984 / 20.9);
+  assert.equal(reference.peakDps, null);
+  assert.equal(reference.currentDps, null);
 });
 
 test('击破、战斗结束和中途归档均显示最后非零窗，真实对战允许零输出', () => {

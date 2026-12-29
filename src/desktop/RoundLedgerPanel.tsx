@@ -60,11 +60,11 @@ export function RoundLedgerPanel({ detail, missingLedger, emptyText }: {
         {!bonds.length && <div className="rl-empty">未采集到有效叠层</div>}
       </div>
     </div>
-    <div className="rl-funds">
+    {funds.next != null && <div className="rl-funds">
       <strong>R{funds.next} 资金</strong>
       {funds.sources.map((source, i) => <span key={i}>{source}</span>)}
       <strong>{funds.summary}</strong>
-    </div>
+    </div>}
   </div>;
 }
 

@@ -201,7 +201,7 @@ const {
   parseAdbDevicesOutput,
   resolveAdbExecutable,
 } = require('../electron/lan-sync.cjs');
-const { computeMumuDrawerBounds, computeMumuHudBounds } = require('../electron/mumu-layout.cjs');
+const { computeMumuDrawerBounds, computeMumuHudBounds, fitWindowBounds, placeWindow, watchWindowDisplays } = require('../electron/mumu-layout.cjs');
 const {
   HUD_SCALES,
   HUD_COLLAPSED_HEIGHT,
@@ -1038,6 +1038,66 @@ test('installBattleReports syncs worker source events and resets clientSource on
   } finally {
     br.dispose();
   }
+});
+
+test('混合 DPI 双屏落位只回读一次，越界按实际屏工作区校正，不缩放正常的 DIP', () => {
+  const left = { scaleFactor: 1, workArea: { x: 0, y: 0, width: 2560, height: 1400 } };
+  const right = { scaleFactor: 1.5, workArea: { x: 2560, y: 0, width: 2560, height: 1440 } };
+  const screen = { getDisplayMatching: b => b.x >= 2560 ? right : left };
+  const minimum = { minWidth: 380, minHeight: 560 };
+  const target = computeMumuDrawerBounds({
+    mumuWindow: { x: 3042, y: 0, width: 1280, height: 1440 }, workArea: right.workArea, ...minimum,
+  }).bounds;
+  assert.deepEqual(target, { x: 4326, y: 0, width: 416, height: 1440 });
+  const overflow = { x: 4326, y: 0, width: 1293, height: 2173 };
+  for (const [after, expected] of [[target, [target]], [overflow, [target, target]],
+    [{ ...overflow, x: 2200 }, [target, { x: 2144, y: 0, width: 416, height: 1400 }]]]) {
+    let reads = 0;
+    const bounds = [];
+    const win = {
+      setMinimumSize(w, h) { assert.deepEqual([w, h], [380, 560]); },
+      setBounds(rect) { bounds.push(rect); },
+      getBounds() { reads++; return after; },
+    };
+    placeWindow(win, screen, target, minimum, true);
+    assert.equal(reads, 1);
+    assert.deepEqual(bounds, expected);
+  }
+  assert.deepEqual(fitWindowBounds(overflow, right.workArea, minimum), { x: 3827, y: 0, width: 1293, height: 1440 });
+});
+
+test('负坐标、小屏、拔插和缩放变化保留可达窗口，最小化后恢复重算，关闭移除监听', () => {
+  const screen = new EventEmitter();
+  const win = new EventEmitter();
+  let area = { x: -1920, y: -320, width: 1920, height: 1040 };
+  let current = { x: -2020, y: -480, width: 1440, height: 900 };
+  let min, minimized = false;
+  screen.getDisplayMatching = () => ({ workArea: area });
+  Object.assign(win, {
+    isMinimized: () => minimized, isMaximized: () => false, isFullScreen: () => false,
+    getBounds: () => current, setBounds: b => { current = b; }, setMinimumSize: (w, h) => { min = [w, h]; },
+  });
+  const desktop = { minWidth: 1024, minHeight: 700 };
+  watchWindowDisplays(win, screen, () => placeWindow(win, screen, win.getBounds(), desktop));
+  screen.emit('display-added');
+  assert.deepEqual(current, { x: -1920, y: -320, width: 1440, height: 900 });
+  area = { x: 0, y: 42, width: 880, height: 520 };
+  screen.emit('display-removed');
+  assert.deepEqual(current, area);
+  assert.deepEqual(min, [880, 520]);
+  area = { x: 0, y: 0, width: 1920, height: 1080 };
+  screen.emit('display-metrics-changed');
+  assert.deepEqual(min, [1024, 700]);
+  assert.deepEqual(current, { x: 0, y: 42, width: 1024, height: 700 });
+  minimized = true;
+  area = { x: -800, y: 0, width: 800, height: 600 };
+  screen.emit('display-removed');
+  assert.equal(current.x, 0);
+  minimized = false;
+  win.emit('restore');
+  assert.deepEqual(current, area);
+  win.emit('closed');
+  assert.deepEqual(screen.eventNames(), []);
 });
 
 test('mumu-layout computes outside-right, inside-right 28%, screen-right fallback, and HUD bounds', () => {

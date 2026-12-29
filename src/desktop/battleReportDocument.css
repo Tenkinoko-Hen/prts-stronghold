@@ -161,15 +161,15 @@ thead th { background:var(--panel-inner); color:var(--muted); font-size:12px; fo
 .boss-ops { display:grid; gap:5px; padding:8px 10px; background:var(--panel-inner); border:1px solid var(--line); border-radius:2px; }
 .boss-ops-head { display:flex; justify-content:space-between; font-size:11.5px; color:var(--muted); margin-bottom:2px; }
 .boss-ops-head span { color:var(--text); font-weight:650; }
-.boss-op-row { display:grid; grid-template-columns:2em 24px minmax(5.5em,8.2em) 1fr 4.8em; align-items:center; gap:7px; }
+.boss-op-row { display:grid; grid-template-columns:2em 24px minmax(5.5em,8.2em) minmax(2em,1fr) minmax(4.8em,max-content); align-items:center; gap:7px; }
 .boss-op-row.is-allocated { padding:3px 0; }
 .boss-alloc-divider { display:flex; align-items:center; justify-content:space-between; margin-top:4px; padding-top:5px; border-top:1px solid var(--line-hi); font-size:10.5px; color:var(--muted); }
 .boss-alloc-divider span { font-weight:650; color:var(--text); }
 .seat-color-ico { display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; border-radius:2px; font:800 10px/1 var(--mono); letter-spacing:-.02em; box-shadow:inset 0 0 0 1px rgba(255,255,255,.22); }
 .op-rank { color:var(--muted); font:600 11px var(--mono); }
-.op-ident { display:grid; min-width:0; line-height:1.28; }
-.op-ident b { font-size:12.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.op-ident small { font-size:10.5px; line-height:1.32; padding-bottom:1px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.op-ident { display:grid; min-width:0; line-height:1.28; white-space:normal; overflow-wrap:anywhere; }
+.op-ident b { font-size:12.5px; }
+.op-ident small { font-size:10.5px; line-height:1.32; padding-bottom:1px; color:var(--muted); }
 .op-track { display:block; height:8px; background:var(--surface-hi); border:1px solid var(--line); border-radius:1px; overflow:hidden; }
 .op-track i { display:block; height:100%; border-right:2px solid rgba(255,255,255,.45); }
 .op-nums { display:grid; justify-items:end; line-height:1.15; }

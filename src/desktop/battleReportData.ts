@@ -2378,6 +2378,14 @@ export function modeBossRounds(mode: string): number[] {
   return [14, 15];
 }
 
+export function bossWaitText(mode: string, round: number, phase: string) {
+  const [first] = modeBossRounds(mode);
+  if (phase === 'end') return '对局已结束，未采集到首领伤害数据';
+  if (phase === 'boss') return `已进入 R${round || first} 首领战，等待首击伤害数据`;
+  if (round >= first) return `R${round} 首领轮，等待首击伤害数据`;
+  return `尚未进入 R${first}${first === 14 ? '+' : ''} 首领战`;
+}
+
 export function reportBossRounds(report: BattleReport | undefined): number[] {
   if (!report) return [14, 15];
   if (report.bossRounds.length) return report.bossRounds;

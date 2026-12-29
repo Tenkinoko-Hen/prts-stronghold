@@ -285,7 +285,7 @@ function bossSection(
           const barW = Math.max(3, (alloc.damage / opScale.top) * 100);
           const color = seatPalette(alloc.seat, selfSeat, chart);
           const ink = contrastInkForHex(color);
-          return `<div class="boss-op-row is-allocated"><span class="op-rank">+</span><span class="seat-color-ico" style="background:${color};color:${ink}">${alloc.seat}席</span><span class="op-ident"><b>${html(alloc.label)}</b><small${w.linkedDamageNote ? ' style="white-space:normal;overflow-wrap:anywhere"' : ''}>${html(seatNames.get(alloc.seat) || `${alloc.seat}号`)} · ${html(alloc.sublabel)}</small></span><span class="op-track"><i style="width:${barW.toFixed(1)}%;background:${color}"></i></span><span class="op-nums"><b>${html(alloc.damageText)}</b><small>${html(alloc.shareText)}</small></span></div>`;
+          return `<div class="boss-op-row is-allocated"><span class="op-rank">+</span><span class="seat-color-ico" style="background:${color};color:${ink}">${alloc.seat}席</span><span class="op-ident"><b>${html(alloc.label)}</b><small>${html(seatNames.get(alloc.seat) || `${alloc.seat}号`)} · ${html(alloc.sublabel)}</small></span><span class="op-track"><i style="width:${barW.toFixed(1)}%;background:${color}"></i></span><span class="op-nums"><b>${html(alloc.damageText)}</b><small>${html(alloc.shareText)}</small></span></div>`;
         }).join('')}`
       : '';
     const linkedNote = w.linkedDamageNote ? `<small class="wave-note">${html(w.linkedDamageNote)}</small>` : '';
@@ -423,7 +423,7 @@ function ledgerRound(row: LedgerDetail) {
 <div class="ledger-line"><strong>R${row.r} · ${html(row.phase)}</strong><span>本人 ${row.seat}号 · 休整开场 ${row.start ?? '—'}</span><span>${balanceLabel}余额 ${row.end ?? '—'}</span><span>净变化 ${signedLedgerValue(row.net)}</span></div>
 <div class="ledger-columns"><div><div><b>资金流水</b><span>变化</span><span>余额</span></div>${transactions || '<p>暂无流水记录</p>'}</div>
 <div><div><b>盟约</b><span>休整新增</span><span>${balanceLabel}</span><span>战斗峰值</span></div>${bonds || '<p>未采集到有效叠层</p>'}</div></div>
-<div class="ledger-line"><b>R${funds.next} 资金</b>${funds.sources.map(s => `<span>${html(s)}</span>`).join('')}<strong>${funds.summary}</strong></div></article>`;
+${funds.next == null ? '' : `<div class="ledger-line"><b>R${funds.next} 资金</b>${funds.sources.map(s => `<span>${html(s)}</span>`).join('')}<strong>${funds.summary}</strong></div>`}</article>`;
 }
 
 export function renderBattleReportHtml(

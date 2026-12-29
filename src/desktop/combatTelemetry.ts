@@ -386,13 +386,17 @@ function readEnemyPool(raw: unknown): EnemyPoolTelemetry | null {
   };
 }
 
-export function readCombatTelemetry(raw: unknown, allowNested = true): CombatTelemetrySnapshot | null {
+export function readCombatTelemetry(raw: unknown, allowNested = true, protocolParent?: ArenaScope): CombatTelemetrySnapshot | null {
   const obj = asObj(raw);
   if (!obj) return null;
-  const rawScope = asStr(obj.scope) as ArenaScope;
-  const scope: ArenaScope = VALID_SCOPES.has(rawScope) ? rawScope : 'coop_defense';
+  const rawSource = asStr(obj.source);
   const rawCov = asStr(obj.coverage);
-  const coverage = rawCov === 'midstream' ? 'midstream' : rawCov === 'protocol' ? 'protocol' : 'full';
+  // 旧协议子帧会省略来源；显式内存来源或覆盖范围不能被父帧改写。
+  const protocol = rawSource === 'protocol_wire' || rawCov === 'protocol'
+    || (!rawSource && !rawCov && protocolParent !== undefined);
+  const rawScope = asStr(obj.scope) as ArenaScope;
+  const scope: ArenaScope = VALID_SCOPES.has(rawScope) ? rawScope : protocol && protocolParent ? protocolParent : 'coop_defense';
+  const coverage = rawCov === 'midstream' ? 'midstream' : protocol ? 'protocol' : 'full';
   const operators = asArr(obj.operators).flatMap(item => readOperator(item) ?? []);
   const stageDevices = asArr(obj.stage_devices).flatMap(item => readDevice(item) ?? []);
   const enemyPool = readEnemyPool(obj.enemy_pool);
@@ -410,7 +414,7 @@ export function readCombatTelemetry(raw: unknown, allowNested = true): CombatTel
     for (const [k, v] of Object.entries(roundsObj)) {
       const rNo = Number(k);
       if (Number.isInteger(rNo) && rNo >= 1 && rNo <= 15) {
-        const parsed = readCombatTelemetry(v, false);
+        const parsed = readCombatTelemetry(v, false, protocol ? scope : undefined);
         if (parsed) rounds[rNo] = parsed;
       }
     }
@@ -426,7 +430,7 @@ export function readCombatTelemetry(raw: unknown, allowNested = true): CombatTel
   const peakDpsSec = asNum(obj.peak_dps_sec);
   return {
     scope,
-    source: asStr(obj.source) || 'memory_readonly',
+    source: rawSource || (protocol ? 'protocol_wire' : 'memory_readonly'),
     coverage,
     inspectorStatus: asStr(obj.inspector_status) || 'standby',
     retainedRound: retained && retained >= 1 && retained <= 15 ? Math.trunc(retained) : null,

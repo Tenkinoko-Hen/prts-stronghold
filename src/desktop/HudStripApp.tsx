@@ -5,7 +5,7 @@ import { ESCAPE_PRIORITY, useEscapeLayer } from '../shared/escapeStack';
 import { toggledLeftMode, useRememberLeftMode } from '../shared/leftMarkerMode';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { RoundLedgerPanel } from './RoundLedgerPanel';
-import { ledgerDetail, ledgerWaitText } from './roundLedger';
+import { isFinalLedgerRound, ledgerDetail, ledgerWaitText } from './roundLedger';
 import { Check, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Filter, Lock, PanelLeft, PanelRightOpen, RotateCcw, Settings2, Skull, Unlock, X, Zap } from 'lucide-react';
 import { flyingWaveAlert } from '../shared/flyingWaveAlert';
 import { describeWaveCoverage } from '../shared/waveCoverage';
@@ -24,6 +24,7 @@ import { buildPlazaGuidesAndMaps, EMPTY_PLAZA_CACHE, loadCachedPlazaState, type 
 import { evaluateCompUnderBans, getRecommendedPaceForRound } from '../utils/tacticalLogic';
 import {
   REPORT_SEATS,
+  bossWaitText,
   defaultBossRound,
   groupForecastWaves,
   hasBossDamage,
@@ -2055,6 +2056,7 @@ export default function HudStripApp({
   const effectiveRibbonRound = Math.max(1, Math.min(15, roundNo));
   const ledger = useMemo(() => ledgerDetail(parsed?.roundLedger, effectiveRibbonRound),
     [parsed?.roundLedger, effectiveRibbonRound]);
+  const finalLedgerRound = isFinalLedgerRound(parsed?.roundLedger?.mode_id || parsed?.mode || '', effectiveRibbonRound);
   const isRibbonBossRound = isLiveHudReport && (effectiveRibbonRound >= 14 || activeRound?.phase === 'boss' || bossRoundSet.has(effectiveRibbonRound));
   const livePhaseLower = (parsed?.livePhase ?? '').toLowerCase();
   const isLiveBossCombat = Boolean(
@@ -2510,6 +2512,7 @@ export default function HudStripApp({
       return;
     }
     setRibbonExpanded(false);
+    setShowAllPoolAlerts(false);
     if (previewState || typeof window === 'undefined') {
       setRibbonClosing(false);
       setRibbonCardMounted(false);
@@ -3039,7 +3042,7 @@ export default function HudStripApp({
         ...leakData.cards.map(c => Math.max(c.leaked, c.assisted)),
       );
 
-      if (!parsed || (leakData.cards.length === 0 && bossTeamData.rows.length === 0)) {
+      if (!parsed || (!soloMode && !isRibbonBossRound && leakData.cards.length === 0 && bossTeamData.rows.length === 0)) {
         return (
           <div className="d-hud-v2-empty">
             等待实时对局信号接入 · 开局后自动同步 2×2 四席盟约漏兜与首领 DPS 榜单
@@ -3235,7 +3238,9 @@ export default function HudStripApp({
                 </div>
               </div>
 
-              {(!soloMode && effectiveDpsSub === 'team' && bossTeamData.rows.length > 0) ? (
+              {bossTeamData.teamTotal === 0 && opRows.length === 0 ? (
+                <div className="d-hud-v2-empty">{bossWaitText(parsed.mode, parsed.current ?? roundNo, livePhaseLower)}</div>
+              ) : (!soloMode && effectiveDpsSub === 'team' && bossTeamData.rows.length > 0) ? (
                 <div className="d-hud-v2-dps-list">
                   {bossTeamData.rows.map((row) => {
                     const isKo = Boolean(
@@ -3337,7 +3342,7 @@ export default function HudStripApp({
                   })}
                 </div>
               ) : (
-                <div className="d-hud-v2-empty">尚未进入 R14+ 首领交战，可点击左上切换「四席漏兜」查看道中战况</div>
+                <div className="d-hud-v2-empty">未采集到干员伤害明细</div>
               )}
             </>
           )}
@@ -3503,11 +3508,14 @@ export default function HudStripApp({
               <span>{ribbonRoundLabel}</span>
             </span>
             <button type="button" className="d-hud-v2-funds" data-testid="hud-v2-funds"
+              aria-label={ledger?.funds.receipt != null ? ledger.funds.value
+                : finalLedgerRound ? '回合明细' : `下轮资金 ${ledger?.funds.value ?? '—'}`}
               title="查看回合明细" onClick={() => {
                 handleSelectRibbonTab('ledger');
                 if (!ribbonExpanded) setRibbonExpandedAnimated(true, { preserveTab: true });
               }}>
-              下轮资金 <b>{ledger?.funds.total ?? '—'}</b>
+              {ledger?.funds.receipt != null ? <b>{ledger.funds.value}</b>
+                : finalLedgerRound ? '回合明细' : <><span>下轮资金 </span><b>{ledger?.funds.value ?? '—'}</b></>}
             </button>
 
             {!ribbonExpanded && isLiveBossRibbon ? (
@@ -3565,7 +3573,7 @@ export default function HudStripApp({
                   </>
                 ) : (
                   <span className="d-hud-v2-boss-await">
-                    待开战 · 接敌自动切DPS
+                    {isLiveBossCombat ? '等待首击伤害数据' : '待开战 · 接敌自动切DPS'}
                     {!soloMode && selfLeakCard && selfLeakCard.leaked > 0 ? ` · 我漏${selfLeakCard.leaked}` : ''}
                   </span>
                 )}
@@ -3614,9 +3622,11 @@ export default function HudStripApp({
                 className={`d-hud-v2-pool-alert-chip is-${deckPoolAlerts[0].severity}`}
                 data-severity={deckPoolAlerts[0].severity}
                 data-testid="hud-v2-pool-alert-chip"
+                aria-expanded={ribbonExpanded && (!hasMorePoolAlerts || showAllPoolAlerts)}
                 title={deckPoolAlerts.map(a => a.detailLabel).join('\n')}
                 onClick={() => {
-                  setRibbonTab(isLiteBrand ? 'intel' : 'round');
+                  handleSelectRibbonTab(isLiteBrand ? 'intel' : 'round');
+                  setShowAllPoolAlerts(hasMorePoolAlerts);
                   if (!ribbonExpanded) setRibbonExpandedAnimated(true, { preserveTab: true });
                 }}
               >

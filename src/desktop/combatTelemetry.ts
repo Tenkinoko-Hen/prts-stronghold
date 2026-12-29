@@ -174,6 +174,29 @@ export interface TimelinePoint {
   total: number;
 }
 
+export function normalizeDpsTimeline(timeline: readonly TimelinePoint[], protocol: boolean) {
+  const sorted = [...timeline].sort((a, b) => a.t - b.t);
+  // 旧采样可能只有速率、没有可用的累计序列，不能把它重算成零。
+  const windowed = protocol && sorted.length > 0 && sorted[sorted.length - 1].total > 0
+    && sorted.every((p, i) => i === 0 || p.total >= sorted[i - 1].total);
+  if (!windowed) return { samples: sorted, windowed };
+
+  // 与协议侧 PulseWindow 一致：从 (0, 0) 起算，窗左沿只前移，缺采样时线性插值。
+  let left = { t: 0, total: 0 };
+  let next = 0;
+  const samples = sorted.map(p => {
+    const start = p.t - 1;
+    let base = 0;
+    if (start >= 0) {
+      while (sorted[next].t <= start) left = sorted[next++];
+      const right = sorted[next];
+      base = left.total + (right.total - left.total) * ((start - left.t) / (right.t - left.t));
+    }
+    return { ...p, dps: Math.round((p.total - base) * 10) / 10 };
+  });
+  return { samples, windowed };
+}
+
 export interface DeckPoolOperator {
   charId: string;
   name: string;

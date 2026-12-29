@@ -1511,10 +1511,36 @@ class RealtimeFrameTests(unittest.TestCase):
         match.merge_reconnect(reconnect)
         self.assertEqual(match.snapshot()['rounds'][14]['boss_live_hp'], 0)
 
-    def test_instant_dps_uses_one_step_minimum(self):
+    def test_protocol_dps_one_second_window_resets_per_boss_round(self):
         from electron.prts_battle_core.combat_meter import build_protocol_telemetry
-        telemetry = build_protocol_telemetry({'rounds': {14: {'boss_hp': 1000, 'boss_timeline': [[1, 100], [1.01, 110]]}}})
-        self.assertEqual(telemetry['timeline'][-1]['dps'], 100)
+
+        telemetry = build_protocol_telemetry({'rounds': {
+            14: {'boss_hp': 1000, 'boss_duration': 23.6, 'boss_dealt_hp': 110,
+                 'boss_timeline': [[1, 100], [1.01, 110]]},
+            15: {'boss_hp': 2_000_000, 'boss_duration': 36.2, 'boss_dealt_hp': 1_436_000,
+                 'boss_timeline': [[0.1, 100_000], [1, 1_000_000], [1.1, 1_336_000], [1.6, 1_436_000]]},
+        }})
+        self.assertEqual(telemetry['logic_seconds'], 59.8)
+        self.assertEqual(telemetry['team_total_damage'], 1_436_110)
+        self.assertEqual(telemetry['rounds']['14']['timeline'][-1], {'t': 1.01, 'total': 110, 'dps': 109})
+        self.assertEqual(telemetry['timeline'], telemetry['rounds']['15']['timeline'])
+        self.assertEqual([p['dps'] for p in telemetry['timeline']], [100_000, 1_000_000, 1_236_000, 836_000])
+        self.assertEqual(telemetry['timeline'][2], {'t': 1.1, 'total': 1_336_000, 'dps': 1_236_000})
+        sparse = build_protocol_telemetry({'rounds': {14: {'boss_hp': 10_000, 'boss_timeline': [[4, 4001]]}}})
+        self.assertEqual(sparse['timeline'][0]['dps'], 1000.3)
+
+    def test_kill_confirmation_skips_flat_tail_but_keeps_late_damage(self):
+        match = MatchStats()
+        match.set_phase(14, 'boss')
+        match.rounds[14].boss_hp = 1000
+        match.add_step(14, 10, [(20, (1, 42, 1000))])
+        match.add_step(14, 20, [(8, (0, 1))])
+        match.add_step(14, 30, [(20, (1, 42, 1000))])
+        row = match.snapshot()['rounds'][14]
+        self.assertEqual(row['boss_duration'], 2.0)
+        self.assertEqual(row['boss_timeline'], [[1.0, 1000.0]])
+        match.add_step(14, 31, [(20, (1, 42, 1100))])
+        self.assertEqual(match.snapshot()['rounds'][14]['boss_timeline'], [[1.0, 1000.0], [2.0, 1100.0]])
 
     def test_live_shop_upgrade_and_board_without_piece_ids(self):
         match = MatchStats()

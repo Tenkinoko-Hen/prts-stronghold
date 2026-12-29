@@ -619,16 +619,17 @@ def build_protocol_telemetry(match_snapshot: Mapping) -> dict | None:
         if dur_sec is not None:
             latest_duration = dur_sec
 
-        # Build per-round timeline points (t, dps, total)
+        # 每轮独立从零累计；不足一秒按整秒计，避免首个 100ms 包被放大十倍。
         round_tl: list[dict] = []
-        prev_t, prev_v = 0.0, 0.0
+        window = PulseWindow(1.0)
+        window.observe(0.0, 0.0)
         for pt in raw_tl:
             if isinstance(pt, (list, tuple)) and len(pt) >= 2:
                 t, v = float(pt[0]), float(pt[1])
-                dt = max(0.1, t - prev_t) if round_tl else max(0.1, t)
-                inst_dps = round(max(0.0, (v - prev_v) / dt), 1)
-                round_tl.append({"t": round(t, 1), "dps": inst_dps, "total": round(v, 1)})
-                prev_t, prev_v = t, v
+                window.observe(t, v)
+                dps = v if t < 1.0 else window.rate_at(t)
+                # 非负速率按前端 Math.round 取一位，避免 Python 半偶舍入造成跨端差异。
+                round_tl.append({"t": t, "dps": int(dps * 10 + 0.5) / 10, "total": v})
         if round_tl:
             latest_timeline = round_tl
 

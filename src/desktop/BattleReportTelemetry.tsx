@@ -16,6 +16,7 @@ import {
   type BattleReport,
   type SelfOperatorPeak,
 } from './battleReportData';
+import { isArchivedBattleReport } from './battleReports';
 import { DarkSelectMenu, seatDisplayText, seatName } from './BattleReportPanels';
 import { EquipIcon } from './EquipIcon';
 import {
@@ -24,6 +25,7 @@ import {
   formatTelemetryRate,
   formatTelemetryTotal,
   isSoloMode,
+  normalizeDpsTimeline,
   operatorRateForCaliber,
   SCOPE_LABELS,
   type CombatTelemetrySnapshot,
@@ -99,6 +101,8 @@ export interface DpsSeriesPoint {
 
 export interface DpsAreaChartModel {
   mode: 'sparse' | 'high_freq';
+  samples: TimelinePoint[];
+  windowed: boolean;
   peakPt: TimelinePoint;
   sustainedPoints: DpsSeriesPoint[];
   envelopePoints: DpsSeriesPoint[] | null;
@@ -155,9 +159,13 @@ function smoothThreePoint(values: readonly number[], sideWeight: number, centerW
 export function buildDpsAreaChartModel(
   timeline: TimelinePoint[],
   targetBuckets?: number,
+  protocol = true,
 ): DpsAreaChartModel {
-  if (!timeline.length) {
+  const series = normalizeDpsTimeline(timeline, protocol);
+  const sorted = series.samples;
+  if (!sorted.length) {
     return {
+      ...series,
       mode: 'sparse',
       peakPt: { t: 0, dps: 0, total: 0 },
       sustainedPoints: [],
@@ -168,8 +176,7 @@ export function buildDpsAreaChartModel(
     };
   }
 
-  const peakPt = timeline.reduce((best, p) => (p.dps > best.dps ? p : best), timeline[0]);
-  const sorted = [...timeline].sort((a, b) => a.t - b.t);
+  const peakPt = sorted.reduce((best, p) => (p.dps > best.dps ? p : best));
   const firstT = Math.max(0, sorted[0].t);
   const lastT = Math.max(firstT, sorted[sorted.length - 1].t);
   const maxT = Math.max(1, lastT);
@@ -186,6 +193,7 @@ export function buildDpsAreaChartModel(
     }
     const maxDps = Math.max(Math.max(0, peakPt.dps), ...sustainedPoints.map(p => p.dps));
     return {
+      ...series,
       mode: 'sparse',
       peakPt,
       sustainedPoints,
@@ -202,6 +210,7 @@ export function buildDpsAreaChartModel(
     const maxVal = Math.max(avgVal, Math.max(0, peakPt.dps));
     const startT = Math.max(0, firstT - 1);
     return {
+      ...series,
       mode: 'sparse',
       peakPt,
       sustainedPoints: [
@@ -221,19 +230,6 @@ export function buildDpsAreaChartModel(
   const bucketCount = Math.min(52, Math.max(28, requestedBuckets));
   const bucketWidth = span / bucketCount;
   const hasLeadIn = firstT > 1.8;
-
-  let totalMonotonic =
-    Number.isFinite(sorted[0].total)
-    && Number.isFinite(sorted[sorted.length - 1].total)
-    && sorted[sorted.length - 1].total > sorted[0].total;
-  if (totalMonotonic) {
-    for (let i = 1; i < sorted.length; i++) {
-      if (!Number.isFinite(sorted[i].total) || sorted[i].total < sorted[i - 1].total - 1e-6) {
-        totalMonotonic = false;
-        break;
-      }
-    }
-  }
 
   const bucketDpsSum = new Array<number>(bucketCount).fill(0);
   const bucketSampleCount = new Array<number>(bucketCount).fill(0);
@@ -259,22 +255,11 @@ export function buildDpsAreaChartModel(
     const bStart = firstT + k * bucketWidth;
     const bEnd = k === bucketCount - 1 ? lastT : firstT + (k + 1) * bucketWidth;
     const bMid = (bStart + bEnd) / 2;
-    const dt = Math.max(1e-6, bEnd - bStart);
-
-    let sustainedVal: number;
-    if (totalMonotonic) {
-      const totStart = interpolateTimelineAt(sorted, bStart, p => p.total);
-      const totEnd = interpolateTimelineAt(sorted, bEnd, p => p.total);
-      sustainedVal = Math.max(0, (totEnd - totStart) / dt);
-    } else if (bucketSampleCount[k] > 0) {
-      sustainedVal = bucketDpsSum[k] / bucketSampleCount[k];
-    } else {
-      sustainedVal = Math.max(0, interpolateTimelineAt(sorted, bMid, p => p.dps));
-    }
-
-    const pulseVal = bucketSampleCount[k] > 0
-      ? bucketMaxDps[k]
-      : Math.max(sustainedVal, interpolateTimelineAt(sorted, bMid, p => p.dps));
+    // 分桶只聚合已统一口径的速率，不能再按桶宽对累计值做一次短窗差分。
+    const sustainedVal = bucketSampleCount[k] > 0
+      ? bucketDpsSum[k] / bucketSampleCount[k]
+      : Math.max(0, interpolateTimelineAt(sorted, bMid, p => p.dps));
+    const pulseVal = bucketSampleCount[k] > 0 ? bucketMaxDps[k] : sustainedVal;
 
     rawSustained[k] = sustainedVal;
     rawPulse[k] = Math.max(sustainedVal, pulseVal);
@@ -320,6 +305,7 @@ export function buildDpsAreaChartModel(
   );
 
   return {
+    ...series,
     mode: 'high_freq',
     peakPt,
     sustainedPoints,
@@ -364,10 +350,12 @@ function closeAreaPath(linePath: string, pts: readonly { x: number; y: number }[
   return `${linePath} L ${last.x.toFixed(1)},${baseY.toFixed(1)} L ${first.x.toFixed(1)},${baseY.toFixed(1)} Z`;
 }
 
-function DpsAreaChart({ timeline, operators, avgDps, chart }: {
-  timeline: TimelinePoint[];
+function DpsAreaChart({ model, title, operators, avgDps, averageLabel, chart }: {
+  model: DpsAreaChartModel;
+  title: string;
   operators: OperatorTelemetry[];
   avgDps: number | null;
+  averageLabel: string;
   chart: ThemeChartPalette;
 }) {
   const uid = useId();
@@ -378,7 +366,7 @@ function DpsAreaChart({ timeline, operators, avgDps, chart }: {
   const sustainedGradId = `prts-dps-sustained-${uid}`;
   const pulseGradId = `prts-dps-pulse-${uid}`;
   const gridId = `prts-dps-grid-${uid}`;
-  const hasCurve = timeline.length >= 2;
+  const hasCurve = model.samples.length >= 2;
 
   const axisFont = Math.round(10.5 * fontFactor * 10) / 10;
   const badgeFont = Math.round(10 * fontFactor * 10) / 10;
@@ -466,7 +454,6 @@ function DpsAreaChart({ timeline, operators, avgDps, chart }: {
     );
   }
 
-  const model = buildDpsAreaChartModel(timeline);
   const { peakPt, sustainedPoints, envelopePoints, showPointMarkers, maxT } = model;
   const hasEnvelope = Boolean(envelopePoints && envelopePoints.length >= 2);
 
@@ -506,7 +493,7 @@ function DpsAreaChart({ timeline, operators, avgDps, chart }: {
 
   const badgeMinX = padL + 4;
   const badgeMaxX = width - padR - 4;
-  const peakLabel = `${formatAxisNumber(peakPt.dps)}/s`;
+  const peakLabel = formatTelemetryRate(peakPt.dps);
   const peakBadgeW = Math.min(badgeMaxX - badgeMinX, Math.max(54, estimateSvgTextWidth(peakLabel, badgeFont) + 14));
   const peakBadgeH = Math.round(badgeFont + 6.5);
   const peakBadgeX = Math.min(badgeMaxX - peakBadgeW, Math.max(badgeMinX, peakX - peakBadgeW / 2));
@@ -577,9 +564,9 @@ function DpsAreaChart({ timeline, operators, avgDps, chart }: {
   );
 
   return (
-    <section className="d-chart-card" aria-label="实时 DPS 输出趋势简报">
+    <section className="d-chart-card" aria-label={title}>
       <header className="d-chart-head">
-        <span><b className="d-prts-slash">//</b>实时 DPS 走势</span>
+        <span><b className="d-prts-slash">//</b>{title}</span>
         <div className="d-round-trend-legend">
           {hasEnvelope ? (
             <>
@@ -596,9 +583,9 @@ function DpsAreaChart({ timeline, operators, avgDps, chart }: {
               </span>
             </>
           ) : (
-            <span><i style={{ background: chart.blue }} />瞬时 DPS</span>
+            <span><i style={{ background: chart.blue }} />{model.windowed ? '1s 窗 DPS' : '瞬时 DPS'}</span>
           )}
-          {avgY !== null && <span><i style={{ background: chart.ochre }} />全程均值</span>}
+          {avgY !== null && <span><i style={{ background: chart.ochre }} />{averageLabel}</span>}
           <small>峰值 {formatTelemetryRate(peakPt.dps)} @ {secFmt.format(peakPt.t)}s</small>
         </div>
       </header>
@@ -608,7 +595,7 @@ function DpsAreaChart({ timeline, operators, avgDps, chart }: {
           viewBox={`0 0 ${width} ${height}`}
           style={{ height: `${height}px` }}
           role="img"
-          aria-label="实时秒伤趋势曲线图"
+          aria-label="秒伤趋势曲线图"
         >
           <defs>
             <pattern id={gridId} width="24" height="24" patternUnits="userSpaceOnUse">
@@ -1403,7 +1390,38 @@ export function SeatLineupsStrip({ report, lineups, solo, defaultShowMicroBoard 
   );
 }
 
-export function BattleReportTelemetry({ report }: { report?: BattleReport }) {
+export function buildDpsReadout(
+  snapshot: CombatTelemetrySnapshot | null,
+  seatFilter: number | 'all',
+  live: boolean,
+  avgDps: number | null,
+) {
+  const protocol = snapshot?.coverage === 'protocol' || snapshot?.source === 'protocol_wire';
+  const teamReference = protocol && seatFilter !== 'all';
+  const model = buildDpsAreaChartModel(snapshot?.timeline ?? [], undefined, protocol);
+  const attributed = (snapshot?.operators ?? []).reduce((sum, op) => sum + op.totalDamage, 0);
+  let chartAvgDps = avgDps;
+  if (protocol) {
+    // 与该轮「全队」卡片同口径，不能用筛选后的个人总伤或跨轮总伤画参考线。
+    const total = snapshot.scope === 'coop_boss' ? Math.max(attributed, snapshot.teamTotalDamage) : attributed;
+    const duration = snapshot.logicSeconds;
+    chartAvgDps = duration !== null && duration > 0 ? total / duration : null;
+    if (duration !== null) model.maxT = Math.max(model.maxT, duration);
+  }
+  const last = model.samples.at(-1);
+  const noSamples = protocol ? null : avgDps;
+  const peakDps = last ? model.peakPt.dps : noSamples;
+  const currentDps = live ? last?.dps ?? noSamples
+    : model.samples.reduce<number | null>((rate, p) => p.dps > 0 ? p.dps : rate, null);
+  const title = teamReference ? '全队 DPS 走势（单席无独立逐秒曲线）' : live ? '实时 DPS 走势' : 'DPS 走势';
+  return {
+    model, chartAvgDps, title, teamReference, attributed,
+    currentDps: teamReference ? null : currentDps,
+    peakDps: teamReference ? null : peakDps,
+  };
+}
+
+export function BattleReportTelemetry({ report, live }: { report?: BattleReport; live?: boolean }) {
   const desktopThemeId = useDesktopTheme();
   const [domThemeId, setDomThemeId] = useState<string>(() => (
     typeof document !== 'undefined' && document.documentElement.dataset.theme
@@ -1431,16 +1449,15 @@ export function BattleReportTelemetry({ report }: { report?: BattleReport }) {
   const chart = getThemeChartPalette(domThemeId);
   const [caliber, setCaliber] = useState<TelemetryCaliber>('active');
   const [metric, setMetric] = useState<TelemetryMetricMode>('damage');
-  const [selectedRound, setSelectedRound] = useState<number | 'live'>('live');
+  const [roundPick, setSelectedRound] = useState<number | 'live'>('live');
   const [seatFilter, setSeatFilter] = useState<number | 'all'>('all');
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
 
   const rootTele = report?.telemetry ?? null;
   const roundNumbers = rootTele ? Object.keys(rootTele.rounds).map(Number).sort((a, b) => a - b) : [];
-  const activeSnap: CombatTelemetrySnapshot | null =
-    rootTele && selectedRound !== 'live' && rootTele.rounds[selectedRound]
-      ? rootTele.rounds[selectedRound]
-      : rootTele;
+  const pickedSnap = roundPick !== 'live' ? rootTele?.rounds[roundPick] : null;
+  const selectedRound = pickedSnap ? roundPick : 'live';
+  const activeSnap = pickedSnap ?? rootTele;
 
   const solo = isSoloMode(report?.mode);
   const lineups = report?.lineups ?? {};
@@ -1482,12 +1499,13 @@ export function BattleReportTelemetry({ report }: { report?: BattleReport }) {
   );
   const allOperatorDamageSum = allOperators.reduce((acc, item) => acc + Math.max(0, item.totalDamage), 0);
   const stageDeviceDamage = (activeSnap?.stageDevices ?? []).reduce((acc, dev) => acc + Math.max(0, dev.totalDamage), 0);
+  const protocolBoss = activeSnap?.coverage === 'protocol' || activeSnap?.source === 'protocol_wire';
   const isCoopBossProtocolTele = Boolean(
     metric === 'damage'
     && seatFilter === 'all'
     && activeSnap
     && activeSnap.scope === 'coop_boss'
-    && (activeSnap.coverage === 'protocol' || activeSnap.source === 'protocol_wire')
+    && protocolBoss
     && activeSnap.teamTotalDamage > 0,
   );
   const operatorShareDenom = isCoopBossProtocolTele
@@ -1496,24 +1514,8 @@ export function BattleReportTelemetry({ report }: { report?: BattleReport }) {
   const effectiveDisplayTotal = isCoopBossProtocolTele
     ? Math.max(totalMetricSum, activeSnap!.teamTotalDamage)
     : totalMetricSum;
-  const pool = activeSnap?.enemyPool;
-  const timeline = activeSnap?.timeline ?? [];
   const durationSec = activeSnap?.logicSeconds ?? null;
   const avgDps = durationSec && durationSec > 0 ? effectiveDisplayTotal / durationSec : null;
-  const latestRoundSnap = selectedRound === 'live' && roundNumbers.length > 1
-    ? report.telemetry?.rounds[roundNumbers[roundNumbers.length - 1]]
-    : undefined;
-  const chartAvgDps = (() => {
-    if (latestRoundSnap && timeline.length > 0) {
-      const lastPt = timeline[timeline.length - 1];
-      const dur = latestRoundSnap.logicSeconds && latestRoundSnap.logicSeconds > 0 ? latestRoundSnap.logicSeconds : lastPt.t;
-      const tot = lastPt.total > 0 ? lastPt.total : latestRoundSnap.teamTotalDamage;
-      if (dur > 0 && tot > 0) return tot / dur;
-    }
-    return avgDps;
-  })();
-  const peakDps = timeline.length > 0 ? Math.max(...timeline.map(p => p.dps)) : avgDps;
-  const currentDps = timeline.length > 0 ? timeline[timeline.length - 1].dps : avgDps;
   const activeBossRoundNo = selectedRound !== 'live'
     ? selectedRound
     : (roundNumbers.length > 0 ? roundNumbers[roundNumbers.length - 1] : defaultBossRound(report));
@@ -1523,6 +1525,17 @@ export function BattleReportTelemetry({ report }: { report?: BattleReport }) {
   const isBossDefeated = Boolean(
     activeBossRoundNo !== null && report.defeatedBossRounds.includes(activeBossRoundNo),
   );
+  const cumulative = protocolBoss && selectedRound === 'live' && roundNumbers.length > 1;
+  // 根快照累计多轮，但曲线和血池只属于一轮；缺失时不能借上一轮的数据。
+  const chartSnap = cumulative ? activeSnap.rounds[activeBossRoundNo] : activeSnap;
+  const pool = chartSnap?.enemyPool;
+  const liveDps = live !== false && !isArchivedBattleReport(report) && report.livePhase !== 'end'
+    && !isBossDefeated && !activeBossRow?.bossEnded
+    && (!protocolBoss || (report.current === activeBossRoundNo && report.livePhase === 'boss'));
+  const dps = buildDpsReadout(chartSnap, seatFilter, liveDps, avgDps);
+  const roundPrefix = cumulative ? `R${activeBossRoundNo} ` : '';
+  const roundTime = chartSnap?.logicSeconds != null ? `${secFmt.format(chartSnap.logicSeconds)}s` : '时长未采集';
+  const chartTitle = protocolBoss ? `${dps.title} · R${activeBossRoundNo} 首领 (${roundTime})` : dps.title;
   const hasServerBossTotals = Boolean(
     activeBossRow && (
       activeBossRow.bossStatus === 'settlement'
@@ -1533,12 +1546,14 @@ export function BattleReportTelemetry({ report }: { report?: BattleReport }) {
     ? Object.values(activeBossRow.bossDamage).reduce((sum, v) => sum + v, 0)
     : null;
   const isProtocolBossBar = Boolean(pool?.boss && activeSnap?.coverage === 'protocol');
+  const bossName = pool?.boss && (pool.boss.name && pool.boss.name !== '本局首领' && pool.boss.name !== '首领单位'
+    ? pool.boss.name : reportLeader(report, activeBossRoundNo)?.name || pool.boss.name);
   const displayBossMaxHp = (activeBossRow?.bossHp && activeBossRow.bossHp > 0 ? activeBossRow.bossHp : null)
     ?? (pool?.boss ? pool.boss.maxHp : (pool?.liveMaxHp ?? 0));
-  const activeRoundObservedDmg = activeBossRow
-    ? (activeBossRow.bossOfficial.reduce((s, h) => s + h.damage, 0)
-        || Object.values(activeBossRow.bossUplink).reduce((s, v) => s + v, 0))
-    : totalMetricSum;
+  const activeRoundObservedDmg = (activeBossRow && (
+    activeBossRow.bossOfficial.reduce((s, h) => s + h.damage, 0)
+    || Object.values(activeBossRow.bossUplink).reduce((s, v) => s + v, 0)
+  )) || dps.attributed;
   const hasLiveBossHp = activeBossRow?.bossLiveHp !== null && activeBossRow?.bossLiveHp !== undefined;
   const displayBossRemainHp = isBossDefeated
     ? 0
@@ -1585,7 +1600,7 @@ export function BattleReportTelemetry({ report }: { report?: BattleReport }) {
             </span>
             {durationSec !== null && (
               <span className="d-tele-clock">
-                交战时长 <b>{secFmt.format(durationSec)}s</b>
+                {cumulative ? '累计交战时长' : '交战时长'} <b>{secFmt.format(durationSec)}s</b>
               </span>
             )}
           </div>
@@ -1677,23 +1692,23 @@ export function BattleReportTelemetry({ report }: { report?: BattleReport }) {
       {visibleOps.length > 0 && (
         <section className="d-tele-kpi-grid" aria-label="核心伤害指标">
           <div className="d-tele-kpi is-highlight">
-            <small>当前实时 DPS</small>
-            <strong>{formatTelemetryRate(currentDps)}</strong>
+            <small>{roundPrefix}{liveDps ? '当前实时 DPS' : '末段输出 DPS'}</small>
+            <strong>{formatTelemetryRate(dps.currentDps)}</strong>
           </div>
           <div className="d-tele-kpi">
-            <small>全程平均 DPS</small>
+            <small>{dps.teamReference ? '个人平均 DPS' : '全程平均 DPS'}</small>
             <strong>{formatTelemetryRate(avgDps)}</strong>
           </div>
           <div className="d-tele-kpi">
-            <small>峰值脉冲 DPS</small>
-            <strong className="is-cyan">{formatTelemetryRate(peakDps)}</strong>
+            <small>{roundPrefix}峰值 DPS{dps.model.windowed ? ' (1s窗)' : ''}</small>
+            <strong className="is-cyan">{formatTelemetryRate(dps.peakDps)}</strong>
           </div>
           <div className="d-tele-kpi">
-            <small>交战时长</small>
+            <small>{cumulative ? '累计交战时长' : '交战时长'}</small>
             <strong>{durationSec !== null ? `${secFmt.format(durationSec)}s` : '—'}</strong>
           </div>
           <div className="d-tele-kpi">
-            <small>累计{metric === 'healing' ? '治疗' : '总伤'}</small>
+            <small>{dps.teamReference ? '个人' : ''}累计{metric === 'healing' ? '治疗' : '总伤'}</small>
             <strong>{formatTelemetryTotal(effectiveDisplayTotal, midstream)}</strong>
           </div>
         </section>
@@ -1702,7 +1717,8 @@ export function BattleReportTelemetry({ report }: { report?: BattleReport }) {
       {/* Dual Visual Charts: Trend Area SVG + Composition Donut SVG */}
       {visibleOps.length > 0 && (
         <div className="d-tele-charts-grid">
-          <DpsAreaChart timeline={timeline} operators={visibleOps} avgDps={chartAvgDps} chart={chart} />
+          <DpsAreaChart model={dps.model} title={chartTitle} operators={visibleOps} avgDps={dps.chartAvgDps}
+            averageLabel={dps.teamReference || cumulative ? '本轮全队均值' : '全程均值'} chart={chart} />
           <CompositionDonut operators={visibleOps} totalDamage={totalMetricSum} shareDenom={operatorShareDenom} metric={metric} midstream={midstream} isProtocolPartial={isCoopBossProtocolTele} chart={chart} />
         </div>
       )}
@@ -1712,13 +1728,13 @@ export function BattleReportTelemetry({ report }: { report?: BattleReport }) {
           <div className="d-tele-enemy-meta">
             <span>
               <Flame size={13} />
-              {pool.boss ? `首领 · ${(pool.boss.name && pool.boss.name !== '本局首领' && pool.boss.name !== '首领单位' ? pool.boss.name : '') || (activeBossRoundNo !== null ? reportLeader(report, activeBossRoundNo)?.name : '') || pool.boss.name}` : '战场敌方实时血池'}
+              {pool.boss ? `${roundPrefix}首领 · ${bossName}${cumulative ? ` (${roundTime})` : ''}` : '战场敌方实时血池'}
             </span>
             <span>
               {isBossDefeated ? (
                 <>已击破 · 剩余生命 <b>0</b>{' / '}{formatTelemetryTotal(displayBossMaxHp)}</>
               ) : bossBarUnknownRemain ? (
-                <>首领总血量 <b>{formatTelemetryTotal(displayBossMaxHp)}</b>{' · '}前3单卡已观测 {formatTelemetryTotal(activeRoundObservedDmg || totalMetricSum)}（非实时剩余血量）</>
+                <>首领总血量 <b>{formatTelemetryTotal(displayBossMaxHp)}</b>{' · '}前3单卡已观测 {formatTelemetryTotal(activeRoundObservedDmg)}（非实时剩余血量）</>
               ) : (
                 <>剩余生命 <b>{formatTelemetryTotal(displayBossRemainHp)}</b>{' / '}{formatTelemetryTotal(displayBossMaxHp)}</>
               )}
@@ -1735,7 +1751,7 @@ export function BattleReportTelemetry({ report }: { report?: BattleReport }) {
                       ? Math.min(
                           100,
                           bossBarUnknownRemain
-                            ? ((activeRoundObservedDmg || totalMetricSum) / displayBossMaxHp) * 100
+                            ? (activeRoundObservedDmg / displayBossMaxHp) * 100
                             : (displayBossRemainHp / displayBossMaxHp) * 100,
                         )
                       : 0

@@ -923,6 +923,8 @@ class MatchStats:
         current_total = float(max(total_settle, total_runtime, total_official, total_uplink, dealt))
         if current_total <= 0:
             return
+        if data.boss_kill_seq is not None and data.boss_timeline and current_total <= data.boss_timeline[-1][1]:
+            return
         if data.boss_combat_started_at is None:
             data.boss_combat_started_at = now
         wall_end = data.boss_combat_ended_at if data.boss_combat_ended_at is not None else now

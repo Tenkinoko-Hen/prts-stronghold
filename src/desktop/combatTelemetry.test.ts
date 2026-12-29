@@ -12,6 +12,7 @@ import { isSeatEliminatedInRound, roundOutcome } from './battleRoundOutcome';
 import {
   BattleReportTelemetry,
   buildDpsAreaChartModel,
+  buildDpsReadout,
   CompactOperatorBadge,
   SeatLineupsStrip,
 } from './BattleReportTelemetry';
@@ -1632,6 +1633,122 @@ test('R4A-P1-3 / R4B-P1-6a / R4A-P0-2 / R4A-P1-6b / R4A-P1-5: WCAG contrast ink,
   assert.match(reportsCss, /\.d-seat-eliminated-body\s*\{[^}]*min-width:0[^}]*white-space:nowrap/);
 });
 
+test('协议新旧战报共用 1s 窗：开场不放大、跨采样插值、旧非累计序列保留原速率', () => {
+  const old = [
+    { t: 0.1, total: 100_000, dps: 1_000_000 },
+    { t: 1, total: 1_000_000, dps: 1_000_000 },
+    { t: 1.1, total: 1_336_000, dps: 3_360_000 },
+    { t: 1.6, total: 1_436_000, dps: 200_000 },
+  ];
+  const model = buildDpsAreaChartModel(old);
+  assert.deepEqual(model.samples.map(p => p.dps), [100_000, 1_000_000, 1_236_000, 836_000]);
+  assert.deepEqual(model.peakPt, { t: 1.1, total: 1_336_000, dps: 1_236_000 });
+  assert.equal(old[2].dps, 3_360_000);
+  assert.deepEqual(buildDpsAreaChartModel(model.samples), model);
+  assert.equal(buildDpsAreaChartModel([{ t: 4, total: 4001, dps: 1000.2 }]).peakPt.dps, 1000.3);
+  assert.equal(buildDpsAreaChartModel([{ t: 60, total: 6_000_000, dps: 100_000 }]).peakPt.dps, 100_000);
+  for (const legacy of [old.map(p => ({ ...p, total: 0 })), [...old, { t: 2, total: 1, dps: 50 }]]) {
+    const original = buildDpsAreaChartModel(legacy);
+    assert.equal(original.windowed, false);
+    assert.deepEqual(original.samples, legacy);
+    assert.equal(original.peakPt.dps, 3_360_000);
+  }
+  // 桶宽不足一秒也不得从累计值重新差分出伪峰。
+  const burst = buildDpsAreaChartModel(Array.from({ length: 31 }, (_, i) => ({
+    t: i / 10, total: i >= 10 ? 336_000 : 0, dps: i === 10 ? 3_360_000 : 0,
+  })));
+  assert.equal(burst.maxDps, 336_000);
+  assert.equal(burst.peakPt.dps, burst.maxDps);
+});
+
+function bossDpsFixture() {
+  const round = (duration: number, total: number, name: string, timeline: number[][]) => ({
+    scope: 'coop_boss', source: 'protocol_wire', coverage: 'protocol',
+    logic_seconds: duration, team_total_damage: total,
+    operators: [
+      { char_id: 'char_4046_ebnhlz', seat: 1, total_damage: total / 10 },
+      { char_id: 'char_4133_logos', seat: 2, total_damage: total * 0.8 },
+    ],
+    timeline: timeline.map(([t, amount, dps]) => ({ t, total: amount, dps })),
+    enemy_pool: { boss: { name, max_hp: 100_000, hp: 100_000 - total } },
+  });
+  const r14 = round(23.6, 23_600, '普通首领', [[0.1, 23_600, 236_000], [23.6, 23_600, 0]]);
+  const r15 = round(36.2, 72_400, '隐藏首领', [
+    [0.1, 1000, 10_000], [1, 10_000, 10_000], [1.1, 13_360, 33_600],
+    [1.6, 14_360, 2000], [31.6, 68_360, 1800], [33.6, 72_400, 2020], [36.2, 72_400, 0],
+  ]);
+  return readBattleReport({
+    capture: { match: 912, round: 15, self: 1, phase: 'boss' },
+    players: { 1: '测试席一', 2: '测试席二' },
+    battle_config: { mode_id: 'mode_multi_hard' }, defeated_boss_rounds: [14],
+    rounds: {
+      14: { phase: 'settle', boss_ended: true, boss_hp: 23_600 },
+      15: { phase: 'boss', boss_hp: 100_000, boss_live_hp: 27_600 },
+    },
+    telemetry: { ...round(59.8, 96_000, '隐藏首领', []), timeline: r15.timeline, rounds: { 14: r14, 15: r15 } },
+  });
+}
+
+test('双首领累计保留两轮总伤与时长，峰值、曲线、均值线和血池只取 R15', () => {
+  const report = bossDpsFixture();
+  const render = () => renderToStaticMarkup(createElement(BattleReportTelemetry, { report }));
+  const html = render();
+  assert.match(html, /累计交战时长<\/small><strong>59\.8s/);
+  assert.match(html, /累计总伤<\/small><strong>9\.6万/);
+  assert.match(html, /全程平均 DPS<\/small><strong>1,605 \/s/);
+  assert.match(html, /R15 峰值 DPS \(1s窗\)<\/small><strong class="is-cyan">1\.2万\/s/);
+  assert.match(html, /实时 DPS 走势 · R15 首领 \(36\.2s\)/);
+  assert.match(html, /峰值 1\.2万\/s @ 1\.1s/);
+  assert.match(html, /本轮全队均值/);
+  assert.match(html, /均值 2k\/s/);
+  assert.match(html, /R15 首领 · 隐藏首领 \(36\.2s\)/);
+  assert.match(html, /R15 当前实时 DPS<\/small><strong>0 \/s/);
+  report.rounds[1].bossLiveHp = null;
+  assert.match(render(), /前3单卡已观测 6\.5万（非实时剩余血量）/);
+  const tele = report.telemetry!;
+  tele.timeline = tele.rounds[14].timeline;
+  tele.rounds[15].timeline = [];
+  const missing = render();
+  assert.doesNotMatch(missing, /秒伤趋势曲线图/);
+  assert.match(missing, /R15 峰值 DPS<\/small><strong class="is-cyan">—/);
+});
+
+test('筛选单席后不显示全队峰值和末段或实时 DPS，曲线保留本轮全队均值', () => {
+  const snapshot = bossDpsFixture().telemetry!.rounds[15];
+  const personalAvg = snapshot.operators[0].totalDamage / snapshot.logicSeconds!;
+  assert.equal(formatTelemetryRate(personalAvg), '200 /s');
+  for (const live of [true, false]) {
+    const single = buildDpsReadout(snapshot, 1, live, personalAvg);
+    assert.equal(single.title, '全队 DPS 走势（单席无独立逐秒曲线）');
+    assert.equal(formatTelemetryRate(single.chartAvgDps), '2,000 /s');
+    assert.equal(single.peakDps, null);
+    assert.equal(single.currentDps, null);
+    assert.equal(single.model.peakPt.dps, 12_360);
+  }
+});
+
+test('击破、战斗结束和中途归档均显示最后非零窗，真实对战允许零输出', () => {
+  const report = bossDpsFixture();
+  const render = (data: typeof report, live?: boolean) =>
+    renderToStaticMarkup(createElement(BattleReportTelemetry, { report: data, live }));
+  const assertFinished = (html: string) => {
+    assert.doesNotMatch(html, /当前实时 DPS/);
+    assert.match(html, /R15 末段输出 DPS<\/small><strong>2,020 \/s/);
+  };
+  assertFinished(render({ ...report, defeatedBossRounds: [14, 15] }));
+  assertFinished(render({ ...report, rounds: report.rounds.map(r => ({ ...r, bossEnded: true })) }));
+  assertFinished(render({ ...report, livePhase: 'end' }));
+  assertFinished(render(report, false));
+  const store = updateLiveReport({ history: [] }, report, 1, 100);
+  const archived = updateLiveReport(store, null, 1, 110).history[0].report;
+  assertFinished(render(archived));
+  const snap = archived.telemetry!.rounds[15];
+  snap.timeline = [{ t: 0, total: 0, dps: 0 }, { t: 1, total: 0, dps: 0 }];
+  assert.match(render(archived), /末段输出 DPS<\/small><strong>—/);
+  snap.timeline = [];
+  assert.match(render(archived), /末段输出 DPS<\/small><strong>—/);
+});
+
 test('buildDpsAreaChartModel buckets 800-point 10Hz telemetry into dual-layer sustained + pulse envelope without dot clutter', () => {
   // 800 samples at 10Hz from t=7.0s..86.9s (simulating 7s boss walk-in gap + periodic skill bursts + 971,000/s peak @ 71.0s)
   const timeline: Array<{ t: number; dps: number; total: number }> = [];
@@ -1659,8 +1776,9 @@ test('buildDpsAreaChartModel buckets 800-point 10Hz telemetry into dual-layer su
   );
   assert.ok(model.envelopePoints !== null);
   assert.equal(model.envelopePoints.length, model.sustainedPoints.length);
-  assert.equal(model.peakPt.dps, 971_000);
-  assert.equal(model.peakPt.t, 71.0);
+  // The 971,000/s single frame is only 97,100 damage in the strongest 10-frame window.
+  assert.equal(model.peakPt.dps, 575_769);
+  assert.equal(model.peakPt.t, 71.9);
 
   // Lead-in anchor smoothly rises from baseline before firstT=7.0s
   assert.ok(model.sustainedPoints[0].t < 7.0 && model.sustainedPoints[0].dps === 0);
@@ -1682,9 +1800,9 @@ test('buildDpsAreaChartModel buckets 800-point 10Hz telemetry into dual-layer su
   }
   // Peak envelope vertex locked exactly at (peakPt.t, peakPt.dps)
   assert.equal(
-    model.envelopePoints.some(p => p.t === 71.0 && p.dps === 971_000),
+    model.envelopePoints.some(p => p.t === 71.9 && p.dps === 575_769),
     true,
-    'pulse envelope must lock peak vertex at (71.0s, 971,000/s)',
+    'pulse envelope must lock the 1s peak vertex',
   );
 
   // Fallback when total is all 0 still yields valid sustained & envelope >= sustained
@@ -1740,9 +1858,10 @@ test('buildDpsAreaChartModel buckets 800-point 10Hz telemetry into dual-layer su
   assert.match(html, /持续秒伤/);
   assert.match(html, /脉冲包络/);
   assert.match(html, /全程均值/);
-  assert.match(html, /峰值 97\.1万\/s @ 71s/);
+  assert.match(html, /峰值 57\.6万\/s @ 71\.9s/);
+  assert.match(html, /峰值 DPS \(1s窗\)<\/small><strong class="is-cyan">57\.6万\/s/);
 
-  const svgMatch = html.match(/<svg[^>]*aria-label="实时秒伤趋势曲线图"[\s\S]*?<\/svg>/);
+  const svgMatch = html.match(/<svg[^>]*aria-label="秒伤趋势曲线图"[\s\S]*?<\/svg>/);
   assert.ok(svgMatch, 'must render DPS trend SVG');
   const dpsSvg = svgMatch[0];
 
@@ -1758,7 +1877,7 @@ test('buildDpsAreaChartModel buckets 800-point 10Hz telemetry into dual-layer su
 
   // Average & peak text rendered completely and strictly after both area layers (top Z-order)
   assert.match(dpsSvg, /均值 26\.7万\/s/);
-  assert.match(dpsSvg, /97\.1万\/s/);
+  assert.match(dpsSvg, /57\.6万\/s/);
   const sustainedLayerIdx = dpsSvg.indexOf('data-layer="sustained-area"');
   const annotationsLayerIdx = dpsSvg.indexOf('data-layer="annotations"');
   assert.ok(sustainedLayerIdx > 0 && annotationsLayerIdx > sustainedLayerIdx, 'annotations must render after area curves');

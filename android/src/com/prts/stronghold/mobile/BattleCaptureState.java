@@ -1313,6 +1313,7 @@ final class BattleCaptureState {
         Object stream;
         LedgerRound row;
         StrongholdWireDecoder.Event shop, refreshBase;
+        int refreshCount;
         final JSONArray history = new JSONArray();
         final List<StrongholdWireDecoder.Event> pending = new ArrayList<>();
         final List<StrongholdWireDecoder.Event> unassigned = new ArrayList<>();
@@ -1473,7 +1474,7 @@ final class BattleCaptureState {
         }
 
         void refresh(StrongholdWireDecoder.Event ev) {
-            // 315 无请求号，重复原帧可等待，第一帧有效变化必须一次性结清或作废。
+            // 重播帧不消耗请求；连点时每个已确认回包只推进一次基线。
             StrongholdWireDecoder.Event base = refreshBase;
             StrongholdWireDecoder.Economy before = base.economy.get(seat), after = ev.economy.get(seat);
             int delta = after.coin - before.coin, spent = after.spentTotal - before.spentTotal;
@@ -1493,6 +1494,7 @@ final class BattleCaptureState {
                 tx.put("d", delta);
                 tx.put("b", after.coin);
                 row.tx.add(tx);
+                if (--refreshCount > 0) refreshBase = ev;
             }
         }
 
@@ -1799,7 +1801,10 @@ final class BattleCaptureState {
             if (row.preparing()) {
                 if (shop != null && request(mid)) {
                     if (mid == 315) {
-                        refreshBase = refreshBase == null && pending.isEmpty() ? shop : null;
+                        if (pending.isEmpty()) {
+                            refreshCount = refreshBase == null ? 1 : refreshCount + 1;
+                            refreshBase = shop;
+                        }
                         return;
                     }
                     refreshBase = null;
@@ -2051,7 +2056,8 @@ final class BattleCaptureState {
             StrongholdWireDecoder.Event teamSource = team ? ev : null;
             boolean newSeed = ev.messageId == 300 && ev.stageSeed != 0 && stageSeed != 0 && ev.stageSeed != stageSeed;
             boolean incompatibleDraft = ev.messageId == 300 && stageSeed == 0 && currentRound > 1
-                && (ev.round < currentRound || (ev.selfUid > 0 && selfSeat > 0 && ev.selfUid != selfSeat)
+                && (ev.round < currentRound || (ev.selfUid > 0 && selfSeat > 0 && ev.selfUid != selfSeat
+                    && !eliminatedAt.containsKey(selfSeat))
                     || (!modeId.isEmpty() && !ev.modeId.isEmpty() && !modeId.equals(ev.modeId)));
             boolean openingReset = ev.round == 1 && (currentRound > 1 || "end".equals(phase))
                 && ("prep".equals(ev.phase) || "special_prep".equals(ev.phase));
@@ -2098,7 +2104,7 @@ final class BattleCaptureState {
                     prepRound = next;
                 }
             }
-            if (ev.selfUid >= 1 && ev.selfUid <= 4) assignSelfSeat(ev.selfUid);
+            if (ev.selfUid >= 1 && ev.selfUid <= 4 && !eliminatedAt.containsKey(selfSeat)) assignSelfSeat(ev.selfUid);
             if (ev.stageId != null && !ev.stageId.isEmpty()) stageId = ev.stageId;
             if (ev.bossId != null && !ev.bossId.isEmpty()) bossIdRaw = ev.bossId;
             if (ev.hiddenBossId != null && !ev.hiddenBossId.isEmpty()) hiddenBossIdRaw = ev.hiddenBossId;
@@ -3104,8 +3110,9 @@ final class BattleCaptureState {
                             stepProvedZeroDamage = true;
                         }
                     }
-                    if (order >= bossFrames.liveHpOrder && hp >= 0 && (bossMaxHp <= 0 || hp <= bossMaxHp)) {
-                        bossFrames.liveHpOrder = order;
+                    boolean earlierKill = hp == 0 && step.seq > 0 && step.seq < bossFrames.killSeq;
+                    if (earlierKill || (order >= bossFrames.liveHpOrder && hp >= 0 && (bossMaxHp <= 0 || hp <= bossMaxHp))) {
+                        bossFrames.liveHpOrder = Math.max(order, bossFrames.liveHpOrder);
                         if (hp == 0) {
                             bossDefeated = true;
                             defeatedBossRounds.add(bossRoundNumber);

@@ -345,6 +345,7 @@ class RoundLedger:
     def _clear_round(self):
         self.shop = None
         self.refresh_base = None
+        self.refresh_count = 0
         self.pending = []
         self.bonds = {}
         self.live = {}
@@ -414,7 +415,7 @@ class RoundLedger:
             bonds.append(item)
         # 三项观测值的 0 是实测证据；其余计数、开关和空悬赏只写非默认值。
         econ = {k: v for k, v in row['econ'].items()
-                if v is not None and (v or k in ('mlynar', 'vision_start', 'vision_open'))}
+                if v is not None and (v or k in ('mlynar', 'vision_start', 'vision_open', 'gap_at'))}
         if 'bounties' in econ:
             econ['bounties'] = [entry.copy() for entry in econ['bounties']]
         return [row['r'], row['stage'], int(row['fighting']), None if row['alive'] is None else int(row['alive']),
@@ -432,14 +433,66 @@ class RoundLedger:
 
     def checkpoint(self):
         # 只存已确认事实及当前商店，不把退出前未收到响应的请求带过进程边界。
+        bounties = self.row['econ']['bounties'] if self.bounty_candidates else []
         return dict(segment=self.segment, rows=list(self.rows.values()), shop=self.shop, band=self.band, skill=self.skill,
                     candidate=self.candidate, dolls=self.dolls, incomplete=self.incomplete,
                     purchases=list(self.confirmed_purchases), seen=list(self.seen_bounties),
                     live=self.live, kills=list(self.kills), finished=self.finished,
-                    bounties=[[*key, self.row['econ']['bounties'].index(value)]
+                    bounties=[[*key, next(i for i, b in enumerate(bounties) if b is value)]
                               for key, value in self.bounty_candidates.items()])
 
+    @classmethod
+    def _validate_row(cls, row):
+        def count(value):
+            return type(value) is int and value >= 0
+
+        if (not isinstance(row, dict) or not count(row['r']) or not 1 <= row['r'] <= 15
+                or not isinstance(row['stage'], str) or type(row['fighting']) is not bool
+                or row['alive'] is not None and type(row['alive']) is not bool
+                or any(row[k] is not None and not count(row[k]) for k in
+                       ('start_coin', 'end_coin', 'spent_total', 'upgrade_cost', 'refresh_cost', 'receipt'))
+                or not isinstance(row['tx'], list) or not isinstance(row['bonds'], list)):
+            raise ValueError('invalid ledger row')
+        for tx in row['tx']:
+            packed = cls._pack_tx(tx)
+            code = packed[0]
+            size = (0, 6, 6, 7, 6, 8, 3, 3, 4, 4, 2, 2)[code]
+            if (len(packed) != size or any(not isinstance(v, str) if i in (4, 7) else
+                    type(v) is not int or v < 0 and i not in (1, 5) for i, v in enumerate(packed))):
+                raise ValueError('invalid ledger transaction')
+        for bond in row['bonds']:
+            if (not isinstance(bond['id'], str) or any(bond[k] is not None and not count(bond[k]) for k in ('s', 'o'))
+                    or 'p' in bond and not all(count(bond[k]) for k in ('p', 'pb', 'pt'))):
+                raise ValueError('invalid ledger bond')
+        econ = row['econ']
+        if (not isinstance(econ, dict) or not isinstance(econ['bounties'], list)
+                or any(not count(econ[k]) for k in ('greed_normal', 'greed_gold', 'thrifty_normal',
+                                                     'thrifty_gold', 'sold_next_1', 'sold_next_2'))
+                or any(econ[k] is not None and not count(econ[k]) for k in ('mlynar', 'vision_start', 'vision_open'))
+                or any(type(econ[k]) is not bool for k in ('lee_normal', 'lee_gold', 'vision_active',
+                                                           'vision_auto_stacker', 'unknown_bonus'))
+                or 'vision_combat_crossed' in econ and type(econ['vision_combat_crossed']) is not bool
+                or 'gap_at' in econ and (not count(econ['gap_at']) or econ['gap_at'] > len(row['tx']))):
+            raise ValueError('invalid ledger economy')
+        for b in econ['bounties']:
+            if (not isinstance(b['enemy_id'], str) or not count(b['coin']) or b['inst'] is not None and not count(b['inst'])
+                    or b['status'] not in ('pending', 'escaped', 'confirmed')):
+                raise ValueError('invalid bounty')
+
     def restore(self, data, seat, stream):
+        if (not isinstance(data, dict) or not isinstance(data['rows'], list)
+                or any(not isinstance(data[k], str) for k in ('segment', 'band', 'skill', 'candidate'))
+                or not data['segment'] or type(data['incomplete']) is not bool or type(data['finished']) is not bool
+                or any(type(data['dolls'][k]) is not int or data['dolls'][k] < 0 for k in ('normal', 'gold'))
+                or any(not isinstance(data[k], list) or any(type(n) is not int for n in data[k])
+                       for k in ('purchases', 'seen', 'kills'))
+                or not isinstance(data['live'], dict) or not isinstance(data['bounties'], list)):
+            raise ValueError('invalid ledger')
+        for row in data['rows']:
+            self._validate_row(row)
+        for key, (base, temp, active) in data['live'].items():
+            if not key.isdecimal() or type(base) is not int or type(temp) is not int or type(active) is not bool:
+                raise ValueError('invalid live bond')
         self.seat, self.stream = seat, stream
         self.segment = data['segment']
         self.band, self.skill, self.candidate = data['band'], data['skill'], data['candidate']
@@ -447,6 +500,12 @@ class RoundLedger:
         self.confirmed_purchases = set(data['purchases'])
         self.seen_bounties = set(data['seen'])
         self.rows = {row['r']: row for row in data['rows']}
+        if len(self.rows) != len(data['rows']) or list(self.rows) != sorted(self.rows):
+            raise ValueError('invalid ledger order')
+        for effect, enemy, index in data['bounties']:
+            if (type(effect) is not int or not isinstance(enemy, str) or type(index) is not int
+                    or not self.rows or not 0 <= index < len(data['rows'][-1]['econ']['bounties'])):
+                raise ValueError('invalid bounty index')
         if self.rows:
             self.row = self.rows[max(self.rows)]
             self.bonds = {bond['id']: bond for bond in self.row['bonds']}
@@ -455,7 +514,20 @@ class RoundLedger:
             self.live = {int(k): v for k, v in data['live'].items()}
             self.kills, self.finished = set(data['kills']), data['finished']
         self.shop = data['shop']
-        if self.shop:
+        if self.shop is not None:
+            shop = self.shop
+            if (not self.row or not isinstance(shop, dict) or shop['seat'] != seat or shop['round'] != self.row['r']
+                    or any(type(shop[k]) is not int or not 0 <= shop[k] <= 255 for k in
+                           ('seat', 'round', 'coin', 'spent_total', 'refresh_cost', 'refresh_seq',
+                            'free_refresh_cnt', 'shop_level', 'upgrade_cost'))
+                    or not isinstance(shop['shop'], list)
+                    or any(type(item[k]) is not int for item in shop['shop'] for k in ('slot', 'chess_id'))
+                    or any(not isinstance(shop[k], dict) for k in ('pieces', 'piece_equips', 'equips',
+                                                                    'traps', 'positions', 'pos_meta'))
+                    or any(type(n) is not int for k in ('pieces', 'equips', 'traps', 'positions') for n in shop[k].values())
+                    or any(not isinstance(values, list) or any(type(n) is not int for n in values)
+                           for k in ('piece_equips', 'pos_meta') for values in shop[k].values())):
+                raise ValueError('invalid ledger shop')
             for field in ('pieces', 'piece_equips', 'equips', 'traps', 'positions', 'pos_meta'):
                 self.shop[field] = {int(k): v for k, v in self.shop[field].items()}
 
@@ -515,7 +587,7 @@ class RoundLedger:
                     g=meta['is_golden'] if meta else None)
 
     def _refresh(self, new):
-        # 315 没有请求号。只允许完全相同的重播帧继续等待，不能滚动扣款基线。
+        # 315 没有请求号。重播帧不消耗请求，只有确认一次刷新后才推进基线。
         old = self.refresh_base
         delta = new['coin'] - old['coin']
         spent = new['spent_total'] - old['spent_total']
@@ -531,6 +603,9 @@ class RoundLedger:
         paid = delta < 0 and -delta == old['refresh_cost'] and (rolled or free != 0 or spent > 0)
         if paid or (delta == 0 and (rolled or free < 0)):
             self.row['tx'].append(dict(a='refresh' if paid else 'free_refresh', d=delta, b=new['coin']))
+            self.refresh_count -= 1
+            if self.refresh_count:
+                self.refresh_base = new
             self.revision += 1
 
     def _change(self, mid, req, new):
@@ -732,8 +807,16 @@ class RoundLedger:
                 seq = event['req_seq']
                 if seq in self.confirmed_purchases:
                     return
-                if self.shop and (fresh or self.row['stage'] not in self.PREP or not self._ack(mid, event, shop)):
-                    return
+                if self.shop:
+                    if fresh or self.row['stage'] not in self.PREP:
+                        return
+                    if not self._ack(mid, event, shop):
+                        # 跨进程只接收向前的本席余额，不用无请求的 354 猜测购买对象。
+                        if (self.pending or shop['spent_total'] < self.shop['spent_total']
+                                or shop['refresh_seq'] < self.shop['refresh_seq']):
+                            return
+                        self._mark_incomplete()
+                        self.row['econ'].setdefault('gap_at', len(self.row['tx']))
                 self.confirmed_purchases.add(seq)
             if shop and shop['skill_id']:
                 self.skill = shop['skill_id']
@@ -782,7 +865,9 @@ class RoundLedger:
         if self.row['stage'] in self.PREP:
             if mid in self.REQUESTS and self.shop:
                 if mid == 315:
-                    self.refresh_base = self.shop if self.refresh_base is None and not self.pending else None
+                    if not self.pending:
+                        self.refresh_count = self.refresh_count + 1 if self.refresh_base else 1
+                        self.refresh_base = self.shop
                     return
                 self.refresh_base = None
                 if mid == 317 and (event['req_seq'] in self.confirmed_purchases or any(
@@ -2034,8 +2119,10 @@ class MatchStats:
                                 data.note_boss_combat_damage_seq(seq)
                             elif remain == data.boss_hp:
                                 step_proved_zero_damage = True
-                        if sequence >= data.boss_live_hp_sequence and remain >= 0 and (not data.boss_hp or remain <= data.boss_hp):
-                            data.boss_live_hp_sequence = sequence
+                        earlier_kill = remain == 0 and data.boss_kill_seq is not None and 0 < seq < data.boss_kill_seq
+                        if earlier_kill or (sequence >= data.boss_live_hp_sequence and remain >= 0
+                                            and (not data.boss_hp or remain <= data.boss_hp)):
+                            data.boss_live_hp_sequence = max(sequence, data.boss_live_hp_sequence)
                             data.boss_live_hp = 0 if round_number in self.defeated_boss_rounds else remain
                             if remain == 0:
                                 data.boss_ended = True

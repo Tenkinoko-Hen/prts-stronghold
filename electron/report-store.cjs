@@ -12,6 +12,7 @@ const MAX_CAREER_ENTRIES = 10000;
 const MAX_CAREER_ENTRY_BYTES = 16 * 1024;
 const MAX_RECORD_BYTES = 8 * 1024 * 1024;
 const INDEX_FILENAME = '.prts-report-index.json';
+const PENDING_FILENAME = '.prts-pending-live.json';
 const EVICTED = Symbol('evicted');
 const verifiedEntries = new WeakSet();
 const SAFE_FILE_RE = /^report-[A-Za-z0-9._-]{1,88}\.json$/;
@@ -288,6 +289,7 @@ async function newerDestinationAsync(sourceText, dst) {
 
 function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_REPORTS, asyncIo = false }) {
   const configFile = path.join(userDataDir, 'report-storage.json');
+  const pendingFile = path.join(userDataDir, PENDING_FILENAME);
   const resolvedDefaultDir = path.resolve(defaultDir);
 
   let customDirLoaded = false;
@@ -739,8 +741,13 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
 
   function commitSync(op) {
     if (op.rejected) return op.rejected;
-    const dir = activeDir();
     try {
+      if (op.filename === PENDING_FILENAME) {
+        if (op.serialized) atomicWriteJson(pendingFile, op.serialized);
+        else fs.rmSync(pendingFile, { force: true });
+        return { ok: true };
+      }
+      const dir = activeDir();
       ensureCacheSync(dir);
       if (op.record) {
         const file = path.join(dir, op.filename);
@@ -760,8 +767,13 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
 
   async function commitAsync(op) {
     if (op.rejected) return op.rejected;
-    const dir = await activeDirAsync();
     try {
+      if (op.filename === PENDING_FILENAME) {
+        if (op.serialized) await atomicWriteJsonAsync(pendingFile, op.serialized, op);
+        else await fs.promises.rm(pendingFile, { force: true });
+        return { ok: true };
+      }
+      const dir = await activeDirAsync();
       // 未启动预热的首次写入本身已持有队列，直接完成扫描，不能再次排队等待自己。
       if (!reportIndex && !warmup) await startWarmup(dir, true);
       if (op.result) return op.result;
@@ -803,7 +815,21 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
     return op.done;
   }
 
-  function saveRecord(record) {
+  // 暂存只共享串行写入与退出刷盘，永不进入正式目录、索引、容量和迁移。
+  async function loadPending() {
+    await reportTail;
+    const item = await readReportText(userDataDir, { storageId: PENDING_FILENAME.slice(0, -5) });
+    const record = item && decodeStoredRecord(item.rawJson)?.record;
+    if (!record || !filenameFromStorageId(record.storageId) || record.key !== `saved:${record.storageId}`
+        || !Array.isArray(record.report.rounds)) return null;
+    return record;
+  }
+
+  function savePending(record) {
+    return record === null ? mutate({ filename: PENDING_FILENAME }) : saveRecord(record, true);
+  }
+
+  function saveRecord(record, provisional = false) {
     if (!record || typeof record !== 'object' || !record.report || typeof record.report !== 'object') {
       return { ok: false, error: 'invalid_record' };
     }
@@ -818,7 +844,7 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
     const storageId = (typeof record.storageId === 'string' && filenameFromStorageId(record.storageId))
       ? record.storageId.replace(/^saved:/, '').replace(/\.json$/, '')
       : storageIdFromRecord(record);
-    const filename = filenameFromStorageId(storageId);
+    const filename = provisional ? PENDING_FILENAME : filenameFromStorageId(storageId);
     const seenAt = Math.trunc(Number(record.seenAt));
     if (!filename || !Number.isFinite(seenAt) || seenAt <= 0) return { ok: false, error: 'invalid_storage_id' };
 
@@ -842,6 +868,7 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
       // 与同局在途的旧快照保持回执顺序，避免旧成功覆盖本次失败。
       return mutate({ filename, rejected: { ok: false, error: 'record_too_large' } });
     }
+    if (provisional) return mutate({ filename, serialized });
     return mutate({ filename, record: { storageId, seenAt, size }, serialized });
   }
 
@@ -1057,6 +1084,8 @@ function createReportStore({ userDataDir, defaultDir, maxReports = MAX_STORED_RE
     loadRecordsAsync,
     loadTextBatchAsync,
     warmCacheAsync,
+    loadPending,
+    savePending,
     saveRecord,
     deleteRecord,
     clearRecords,
@@ -1139,6 +1168,8 @@ function installReportStore({ app, ipcMain, dialog, shell, mainWindow, product, 
     'report-store-career-clear',
     'report-store-load',
     'report-store-load-text-batch',
+    'report-store-load-pending',
+    'report-store-save-pending',
     'report-store-save',
     'report-store-delete',
     'report-store-reset-dir',
@@ -1165,6 +1196,11 @@ function installReportStore({ app, ipcMain, dialog, shell, mainWindow, product, 
   ipcMain.handle('report-store-load-text-batch', (event, options) => {
     if (!checkSender(event)) return null;
     return store.loadTextBatchAsync(options);
+  });
+  ipcMain.handle('report-store-load-pending', event => checkSender(event) ? store.loadPending() : null);
+  ipcMain.handle('report-store-save-pending', (event, record) => {
+    if (!checkSender(event)) return { ok: false, error: 'untrusted' };
+    return store.savePending(record);
   });
   ipcMain.handle('report-store-save', (event, record) => {
     if (!checkSender(event)) return { ok: false, error: 'untrusted' };

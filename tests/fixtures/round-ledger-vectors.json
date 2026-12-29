@@ -7,6 +7,10 @@
     "expected": [289369,21.8]
   },
   "frames": {
+    "r4Fight": {"id":302,"direction":"down","body":"AAQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
+    "spectator": {"id":300,"direction":"down","body":"AA9tb2RlX211bHRpX2hhcmQACXN5bnRoZXRpYwAAAAAAAAAqAgAAAAIAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADBQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
+    "spectatorLeak": {"id":311,"direction":"up","body":"BQAAAgAAAAEAAAACAAAAAAAA"},
+    "rollPaidAgain": {"id":306,"direction":"down","body":"AQAUAQIGBwEAAAAAAQECAJ4ABgAAAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAA="},
     "r4Open": {"id":302,"direction":"down","body":"AAMEAAAAAAAAAAAAAAAAAAAAAQEAFAQCBwcBAAAAAAEBAgDwAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="},
     "r4Buy": {"id":317,"direction":"up","body":"AAAAVwEA"},
     "r4Bought": {"id":354,"direction":"down","body":"AAAAVwAAAQEAFAQCBQcBAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAACAAAAAAAAAAAAAAAAAAAAAAAAAA=="},
@@ -110,7 +114,14 @@
     "lateSeat": "pick r4Baseline refresh r4Refresh r4Late",
     "twoFree": "special lock locked rollStart refresh rollStart peer rollFirst rollFirst refresh rollSecond refresh",
     "paid": ["rollGift", "rollJump", "rollSame", "rollNormal"],
-    "interrupted": ["buy", "sell", "equip", "upgrade", "refresh", "rollDebit", "rollOther"],
+    "interrupted": ["buy", "sell", "equip", "upgrade", "rollDebit", "rollOther"],
+    "spectating": "r4Open r4Bought r4Fight hp310 spectator spectatorLeak",
+    "doubleRefresh": [
+      ["special lock locked rollStart refresh refresh rollFirst rollFirst rollSecond", [[10,1],[7,0,8],[7,0,8]]],
+      ["special lock locked rollFirst refresh refresh rollSecond rollNormal", [[10,1],[7,0,8],[6,-1,7]]],
+      ["special lock locked rollSecond refresh refresh rollNormal rollPaidAgain", [[10,1],[6,-1,7],[6,-1,6]]],
+      ["special lock locked rollSecond refresh refresh buy rollNormal rollPaidAgain", [[10,1]]]
+    ],
     "oldThenNew": "special B:special B:prep B:buy B:bought special prep B:buyGear B:gear",
     "wrongThenBuy": "special prep buy bought buyGear wrongSeq gear",
     "redeliver": "special prep buy bought buyGear gear bought buy bought",

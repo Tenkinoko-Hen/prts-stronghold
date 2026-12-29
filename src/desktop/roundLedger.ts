@@ -21,6 +21,7 @@ export interface RoundEconomy {
   vision_start?: number;
   vision_open?: number;
   unknown_bonus?: boolean;
+  gap_at?: number;
 }
 
 type ItemFields = [delta: number, balance: number, id: number, name: string, grade: -1 | 0 | 1];
@@ -72,6 +73,7 @@ function validRound(row: unknown): row is PackedRound {
       && observed(b[1]) && observed(b[2]) && (b.length === 3 || (b.length === 6 && b.slice(3).every(count))))
     && econ != null && typeof econ === 'object' && !Array.isArray(econ)
     && Object.entries(econ).every(([key, value]) => {
+      if (key === 'gap_at') return count(value) && value <= tx.length;
       if (key === 'bounties') return Array.isArray(value) && value.every(b => b && count(b.coin)
         && typeof b.enemy_id === 'string' && observed(b.inst) && ['pending', 'escaped', 'confirmed'].includes(b.status));
       return ['vision_active', 'vision_auto_stacker', 'vision_combat_crossed', 'lee_normal', 'lee_gold', 'unknown_bonus'].includes(key)
@@ -100,6 +102,7 @@ function mergeSettlement(old: PackedRound, next: PackedRound, stale: boolean): R
   const prev = old[12], econ = next[12];
   const merged = { ...econ };
   if (prev.unknown_bonus) merged.unknown_bonus = true;
+  if (prev.gap_at != null) merged.gap_at = prev.gap_at;
   if (prev.vision_combat_crossed) merged.vision_combat_crossed = true;
   for (const key of ['mlynar', 'vision_start', 'greed_normal', 'greed_gold',
     'sold_next_1', 'sold_next_2', 'thrifty_normal', 'thrifty_gold'] as const) {
@@ -206,7 +209,8 @@ export function mergeRoundLedger(previous?: RoundLedger, incoming?: RoundLedger)
       if (joined) {
         const combined: PackedRound = [...next];
         combined[10] = [...old[10].slice(0, joined.prefix), ...next[10]];
-        if (joined.gap) combined[12] = { ...next[12], unknown_bonus: true };
+        if (joined.gap) combined[12] = { ...next[12], unknown_bonus: true, gap_at: joined.prefix };
+        else if (next[12].gap_at != null) combined[12] = { ...next[12], gap_at: joined.prefix + next[12].gap_at };
         next = combined;
       }
     }
@@ -282,17 +286,20 @@ function nextFunds(ledger: RoundLedger, row: PackedRound) {
     && !econ.unknown_bonus && (Boolean(band) || end === 0);
   let pendingBonus = false;
   let sum = base ?? 0;
-  const add = (name: string, amount: number) => {
+  let minSum = sum;
+  const locked = !isPrep(stage);
+  const add = (name: string, amount: number, guaranteed = true) => {
     if (!amount) return;
     sources.push(`${name} +${amount}`);
     sum += amount;
+    if (guaranteed) minSum += amount;
   };
   // 这里只登记金额非负的未结算加成；缺快照或未知收支由 verified 单独否决。
   const pending = (reason: string) => { pendingBonus = true; sources.push(reason); };
   if (base != null) sources.push(`基础 ${base}`);
   if (band === 'band_cannot' && end != null) {
-    add('坎诺特结余', end);
-    if (end >= 5) add('利息', 1);
+    add('坎诺特结余', end, locked);
+    if (end >= 5) add('利息', 1, locked);
   }
   if (stage !== 'special_prep' && econ.mlynar) add('玛恩纳', econ.mlynar);
   if (band === 'band_mlynar' && stage !== 'special_prep' && econ.mlynar == null) pending('玛恩纳计数未采集');
@@ -305,7 +312,7 @@ function nextFunds(ledger: RoundLedger, row: PackedRound) {
   }
   const { vision_start: from, vision_open: to } = econ;
   if (econ.vision_active && from != null && to != null) {
-    add('远见', Math.max(0, Math.floor(to / 10) - Math.floor(from / 10)) * 2);
+    add('远见', Math.max(0, Math.floor(to / 10) - Math.floor(from / 10)) * 2, locked);
   }
   if (receipt == null) {
     if (econ.vision_combat_crossed) pending('远见战中跨档 · 待结算');
@@ -319,7 +326,7 @@ function nextFunds(ledger: RoundLedger, row: PackedRound) {
   }
   // 老鲤在休整结束时触发，v2 只有在场标记，没有触发数。
   if (econ.lee_normal || econ.lee_gold) pending('干员老鲤 · 休整结束收益待核验');
-  return result(verified && !pendingBonus ? sum : null, verified && pendingBonus && receipt == null ? sum : null);
+  return result(verified && !pendingBonus ? sum : null, verified && pendingBonus && receipt == null ? minSum : null);
 }
 
 const phases: Record<string, string> = { prep: '休整', special_prep: '特殊休整', self: '交战', assist: '协防',
@@ -330,7 +337,7 @@ export function ledgerDetail(ledger: RoundLedger | undefined, number: number) {
   const [r, stage, fighting, alive, start, end, spent, upgradeCost, refreshCost, receipt, tx, bonds, econ] = row;
   return {
     r, stage, phase: phases[stage] ?? '未采集', fighting, alive, seat: ledger.seat,
-    gapAt: ledger.joined?.round === r && ledger.joined.gap ? ledger.joined.prefix : undefined,
+    gapAt: econ.gap_at ?? (ledger.joined?.round === r && ledger.joined.gap ? ledger.joined.prefix : undefined),
     start, end, spent, upgradeCost, refreshCost, receipt, econ, net: difference(start, end),
     balanceLabel: isPrep(stage) ? '当前' : '开战', transactions: tx.map(decodeTransaction),
     bonds: bonds.map(([id, s, o, p, pb, pt]) => ({

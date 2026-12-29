@@ -3558,6 +3558,99 @@ function historyStore(records: ReportRecord[], overrides: Partial<ReportStoreBri
 
 const nextTask = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
+test('S-01: unsigned R4 and R1 snapshots use one durable slot until a successful claim or terminal save', async t => {
+  const { createReportStore } = createRequire(import.meta.url)('../../electron/report-store.cjs');
+  const dir = mkdtempSync(join(tmpdir(), 'prts-pending-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const options = { userDataDir: dir, defaultDir: join(dir, 'reports') };
+  const seed = createReportStore(options);
+  const token = 'a'.repeat(32);
+  for (let i = 1; i <= 100; i++) {
+    const old = { ...report(i, 1, { 1: { phase: 'prep' } }), continuity: i === 100 ? token : undefined };
+    const entry = updateLiveReport({ history: [] }, old, 1, 1000 + i).live!;
+    assert.equal(seed.saveRecord({ ...entry, label: `本地对局 ${i}` }).ok, true);
+  }
+  const disk = createReportStore({ ...options, asyncIo: true });
+  const writes: string[] = [];
+  let fail = false;
+  const bridge = {
+    load: disk.loadRecordsAsync, loadPending: disk.loadPending, savePending: disk.savePending,
+    save: async (entry: ReportRecord) => {
+      if (fail) return { ok: false, error: 'ENOSPC' };
+      writes.push(recordStorageId(entry));
+      return disk.saveRecord(entry);
+    },
+  };
+  const { state, persistence } = historyStore([], bridge);
+  await persistence.restore('load');
+  const frame = (n: number, segment: string, leaks: number) => readBattleReport({
+    capture: { match: 1, round: n, phase: 'prep' }, players: {}, rounds: { [n]: { phase: 'prep', self_leaks: leaks } },
+    round_ledger: { v: 2, segment, seat: null, mid_join: true, rounds: [] },
+  });
+  for (let i = 0; i < 10; i++) {
+    state.records = updateLiveReport(state.records, frame(4, 'middle', i), 1, 1500 + i);
+    assert.equal(await persistence.persist([state.records.live!]), true);
+    assert.equal((await disk.loadPending()).report.rounds[0].selfLeaks, i);
+  }
+  const cold = historyStore([], bridge);
+  assert.equal(await cold.persistence.restore('load'), true);
+  assert.equal(cold.state.records.history[0].report.roundLedger?.segment, 'middle');
+  await cold.persistence.persist(cold.state.records.history);
+  assert.deepEqual(writes, []);
+  const same = updateLiveReport(cold.state.records, frame(4, 'middle', 10), 2, 1800);
+  assert.equal(same.live!.storageId, 'report-1500-1');
+  assert.equal(same.history.some(item => item.report.roundLedger?.segment === 'middle'), false);
+  const separate = updateLiveReport(cold.state.records, frame(4, 'different', 10), 2, 1800);
+  assert.equal(separate.history[0].report.roundLedger?.segment, 'middle');
+  const late = historyStore([], bridge);
+  late.state.records = updateLiveReport(late.state.records, frame(4, 'middle', 10), 2, 1800);
+  await late.persistence.restore('load');
+  assert.equal(late.state.records.live!.storageId, 'report-1500-1');
+  assert.equal(late.state.records.history.some(item => item.report.roundLedger?.segment === 'middle'), false);
+  await cold.persistence.remove(cold.state.records.history[0]);
+  assert.equal(await disk.loadPending(), null);
+  cold.state.records = updateLiveReport(cold.state.records, frame(1, 'opening', 0), 2, 2000);
+  assert.equal(await cold.persistence.flushForRestart(() => cold.state.records), true);
+  assert.equal((await disk.loadPending()).storageId, 'report-2000-1');
+  assert.deepEqual(writes, []);
+  cold.state.records = updateLiveReport(cold.state.records, { ...frame(1, 'opening', 0), continuity: token }, 2, 2100);
+  fail = true;
+  assert.equal(await cold.persistence.persist([cold.state.records.live!]), false);
+  assert.equal((await disk.loadPending()).storageId, 'report-2000-1');
+  fail = false;
+  assert.equal(await cold.persistence.persist([cold.state.records.live!]), true);
+  assert.deepEqual(writes, ['report-1100-100']);
+  assert.equal(await disk.loadPending(), null);
+  const files = readdirSync(options.defaultDir).filter(name => name.startsWith('report-'));
+  assert.equal(files.length, 100);
+  assert.ok(files.includes('report-1001-1.json'));
+  assert.ok(!files.includes('report-2000-1.json'));
+  cold.state.records = updateLiveReport(cold.state.records, frame(4, 'terminal', 1), 3, 3000);
+  await cold.persistence.persist([cold.state.records.live!]);
+  cold.state.records = updateLiveReport(cold.state.records, { ...frame(4, 'terminal', 1), livePhase: 'end' }, 3, 3100);
+  await cold.persistence.persist([cold.state.records.live!]);
+  assert.equal(await disk.loadPending(), null);
+  assert.deepEqual(writes, ['report-1100-100', 'report-3000-1']);
+  assert.equal((await disk.loadRecordsAsync()).records[0].report.livePhase, 'end');
+});
+
+test('D-01: retain earlier round telemetry but replace a corrected same-round peak', () => {
+  const capture = (n: number, peak: number) => {
+    const round = { source: 'protocol_wire', coverage: 'protocol', scope: 'coop_boss',
+      peak_dps: peak, peak_dps_sec: 1, team_total_damage: peak, logic_seconds: 2,
+      timeline: [{ t: 1, total: peak, dps: peak }, { t: 2, total: peak, dps: 0 }], operators: [] };
+    return readBattleReport({ capture: { match: 1, round: n, phase: 'boss' }, players: {},
+      rounds: { [n]: { phase: 'boss' } }, telemetry: { ...round, rounds: { [n]: round } } });
+  };
+  let records = updateLiveReport({ history: [] }, capture(14, 5000), 1, 1000);
+  records = updateLiveReport(records, capture(15, 9000), 1, 2000);
+  records = updateLiveReport(records, capture(15, 4000), 1, 2100);
+  const telemetry = records.live!.report.telemetry!;
+  assert.equal(telemetry.rounds[14].peakDps, 5000);
+  assert.equal(telemetry.rounds[15].peakDps, 4000);
+  assert.equal(telemetry.peakDps, 4000);
+});
+
 test('S-01: two Worker processes keep one disk record, R1–15 forecast and the exact R4 ledger', async t => {
   const { createReportStore } = createRequire(import.meta.url)('../../electron/report-store.cjs');
   const dir = mkdtempSync(join(tmpdir(), 'prts-reopen-'));

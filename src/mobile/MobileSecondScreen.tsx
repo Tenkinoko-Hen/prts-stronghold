@@ -679,6 +679,8 @@ export function MobileSecondScreen({
     [report],
   );
   const maxOpDmg = Math.max(1, ...topOps.map(o => o.totalDamage));
+  const hasTelemetryCurves = report?.telemetry && (report.telemetry.timeline.length >= 2
+    || Object.values(report.telemetry.rounds).some(round => round.timeline.length >= 2));
   const bossPool = report?.telemetry?.enemyPool?.boss;
 
   const upcomingSpawns = useMemo(() => {
@@ -1590,7 +1592,7 @@ export function MobileSecondScreen({
               </button>
             </div>
             {combatSub === 'telemetry' ? (
-              topOps.length === 0 && mobileBoss && mobileBossPlayers.length > 0 ? (
+              !hasTelemetryCurves && topOps.length === 0 && mobileBoss && mobileBossPlayers.length > 0 ? (
                 <MobileBossPlayersCard boss={mobileBoss} />
               ) : (
                 <BattleReportTelemetry report={report ?? undefined} live={isLiveSecondScreen

@@ -129,6 +129,13 @@ test('report-store IPC gates operations before accessing reports, shell or dialo
     assert.equal(handlers.size, 0);
   });
   assert.deepEqual(call('save', {}, record), denied);
+  assert.deepEqual(call('save-pending', {}, record), denied);
+  assert.equal(call('load-pending', {}), null);
+  assert.equal((await call('save-pending', trusted, record)).ok, true);
+  assert.equal((await call('load-pending', trusted)).seenAt, record.seenAt);
+  assert.deepEqual(call('save-pending', {}, null), denied);
+  assert.equal((await call('save-pending', trusted, null)).ok, true);
+  assert.equal(await call('load-pending', trusted), null);
   assert.equal(call('load', trusted).records.length, 0);
   const { storageId } = call('save', trusted, record);
   assert.equal(call('load', {}), null);
@@ -146,6 +153,30 @@ test('report-store IPC gates operations before accessing reports, shell or dialo
   assert.equal(call('reset-dir', trusted).config.dir, defaultDir);
   assert.equal(call('delete', trusted, storageId).ok, true);
   assert.equal(call('load', trusted).records.length, 0);
+});
+
+test('pending live slot survives restart without entering the full index, migration or eviction', async t => {
+  const env = makeTempEnv(t);
+  const seed = createReportStore(env);
+  for (let i = 1; i <= 100; i++) seed.saveRecord(sampleRecord(i, i));
+  const before = fs.readdirSync(env.defaultDir);
+  const index = path.join(env.defaultDir, '.prts-report-index.json');
+  const original = fs.readFileSync(index, 'utf8');
+  const slot = path.join(env.userDataDir, '.prts-pending-live.json');
+  const store = createReportStore({ ...env, asyncIo: true });
+  assert.equal(filenameFromStorageId(path.basename(slot)), null);
+  assert.equal((await store.savePending(sampleRecord(101, 2000, 4))).ok, true);
+  const latest = store.savePending(sampleRecord(101, 2000, 5));
+  assert.equal(store.flushSync().ok, true);
+  assert.equal((await latest).ok, true);
+  assert.equal((await createReportStore(env).loadPending()).report.current, 5);
+  assert.deepEqual(fs.readdirSync(env.defaultDir), before);
+  assert.equal(fs.readFileSync(index, 'utf8'), original);
+  assert.equal((await store.setCustomDirectoryAsync(env.customDir)).migratedCount, 100);
+  assert.equal(fs.existsSync(path.join(env.customDir, path.basename(slot))), false);
+  assert.equal((await store.savePending(null)).ok, true);
+  assert.equal(fs.existsSync(slot), false);
+  assert.equal((await store.loadRecordsAsync()).records.length, 100);
 });
 
 test('storageIdFromRecord and filenameFromStorageId sanitize IDs and reject path traversal', () => {

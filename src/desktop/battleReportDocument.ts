@@ -416,12 +416,13 @@ function roundRow(row: Round, iconSlots: Map<string, number>, iconCount: number,
 function ledgerRound(row: LedgerDetail) {
   const { funds, balanceLabel } = row;
   const transactions = row.transactions.map(tx =>
-    `<div><span>${html(tx.label)}</span><b>${signedLedgerValue(tx.delta)}</b><b>${tx.balance ?? '—'}</b></div>`).join('');
+    `<div><span>${html(tx.label)}</span><b>${signedLedgerValue(tx.delta)}</b><b>${tx.balance ?? '—'}</b></div>`);
+  if (row.gapAt != null) transactions.splice(row.gapAt, 0, '<p>部分流水未采集</p>');
   const bonds = row.bonds.map(b =>
     `<div><span>${html(b.name)}</span><b>${signedLedgerValue(b.delta)}</b><b>${b.open ?? '—'}</b><b>${b.peak ?? '—'}${b.peak != null ? `（${b.parts}）` : ''}</b></div>`).join('');
   return `<article class="ledger-round">
 <div class="ledger-line"><strong>R${row.r} · ${html(row.phase)}</strong><span>本人 ${row.seat}号 · 休整开场 ${row.start ?? '—'}</span><span>${balanceLabel}余额 ${row.end ?? '—'}</span><span>净变化 ${signedLedgerValue(row.net)}</span></div>
-<div class="ledger-columns"><div><div><b>资金流水</b><span>变化</span><span>余额</span></div>${transactions || '<p>暂无流水记录</p>'}</div>
+<div class="ledger-columns"><div><div><b>资金流水</b><span>变化</span><span>余额</span></div>${transactions.join('') || '<p>暂无流水记录</p>'}</div>
 <div><div><b>盟约</b><span>休整新增</span><span>${balanceLabel}</span><span>战斗峰值</span></div>${bonds || '<p>未采集到有效叠层</p>'}</div></div>
 ${funds.next == null ? '' : `<div class="ledger-line"><b>R${funds.next} 资金</b>${funds.sources.map(s => `<span>${html(s)}</span>`).join('')}<strong>${funds.summary}</strong></div>`}</article>`;
 }

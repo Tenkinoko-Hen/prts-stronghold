@@ -117,6 +117,7 @@ export class ReportPersistence {
   private saved = new WeakSet<ReportRecord>();
   private fingerprints = new Map<string, string>();
   private pending = new Map<string, ReportRecord>();
+  private provisional?: ReportRecord;
   private awaitingHistory = new Map<string, ReportRecord>();
   private restoring?: Promise<boolean>;
   private finishPaging?: () => void;
@@ -287,7 +288,6 @@ export class ReportPersistence {
           if (nextOffset <= offset) break;
           offset = nextOffset;
         }
-        if (prepared.length > published) publish();
       } else {
         const result = directory?.records ? { config: directory.config, records: directory.records } : await this.store.load();
         if (gen !== this.generation) return;
@@ -302,8 +302,24 @@ export class ReportPersistence {
           prepared.push(prepareHistoryRecord(item, saved));
         }
         this.setConfig(result.config);
-        publish();
       }
+      if (this.store.loadPending && !this.provisional) {
+        const pending = await this.store.loadPending();
+        if (gen !== this.generation) return;
+        if (pending && !this.provisional) {
+          const recovered = prepareHistoryRecord(pending, saved);
+          this.provisional = recovered;
+          // 正式写入已成功但进程在清槽前中断：不再展示或重写同一份草稿。
+          if (prepared.some(item => this.ownsPending(item))) {
+            await this.clearPending();
+          } else if (!this.deleted.has(recordStorageId(recovered))) {
+            saved.add(recovered);
+            prepared.push(recovered);
+          }
+        }
+      }
+      if (gen !== this.generation) return;
+      if (prepared.length > published || switched && !published) publish();
       this.hydrated = true;
       if (action === 'reset' && directory) this.setNotice(`已恢复默认战报路径：${directory.config.dir}`);
       if (switched && choice) this.setNotice(choice.migratedCount > 0
@@ -335,6 +351,10 @@ export class ReportPersistence {
     this.awaitingHistory.delete(id);
     this.fingerprints.delete(id);
     this.setRecords(prev => removeHistoryRecord(prev, entry.key));
+    if (this.ownsPending(entry)) {
+      if (!await this.clearPending()) this.setError('删除暂存战报失败。');
+      return;
+    }
     const result = await this.store.remove(id).catch(() => ({ ok: false, config: undefined }));
     if (gen === this.generation && result.config) this.setConfig(result.config);
   }
@@ -348,8 +368,38 @@ export class ReportPersistence {
 
   private needsHistory(entry: ReportRecord) {
     // 不支持分页的旧壳允许推迟首次读盘；一旦开始读取，临时中途局也必须走认领队列。
-    return !this.hydrated && (entry.report.continuity || (awaitingReportIdentity(entry.report)
-      && (this.started || !this.cancelStart || this.store.loadTextBatch || entry.report.roundLedger)));
+    if (this.hydrated) return false;
+    if (entry.report.continuity) return true;
+    return (!this.store.savePending || !entry.report.roundLedger) && legacyMidJoin(entry.report)
+      && (this.started || !this.cancelStart || this.store.loadTextBatch || entry.report.roundLedger);
+  }
+
+  private ownsPending(entry: ReportRecord) {
+    const pending = this.provisional;
+    const segment = pending?.report.roundLedger?.segment;
+    return !!pending && (pending.key === entry.key || recordStorageId(pending) === recordStorageId(entry)
+      || (!!segment && segment === entry.report.roundLedger?.segment));
+  }
+
+  private async clearPending() {
+    const pending = this.provisional;
+    const ok = await this.store.savePending!(null).then(result => result.ok, () => false);
+    if (ok && pending === this.provisional) this.provisional = undefined;
+    return ok;
+  }
+
+  private async writeRecord(entry: ReportRecord, id: string) {
+    const record = { ...entry, storageId: id };
+    // 旧采集器不输出 v2 账本，也没有迟到认领能力；切换渲染模式仍须校验正式目录写入。
+    if (this.store.savePending && entry.report.roundLedger && awaitingReportIdentity(entry.report)
+        && (!entry.key.startsWith('saved:') || this.ownsPending(entry))) {
+      const result = await this.store.savePending(record);
+      if (result.ok) this.provisional = record;
+      return { ...result, config: undefined };
+    }
+    const result = await this.store.save(record);
+    if (result.ok && this.ownsPending(entry) && !await this.clearPending()) return { ok: false, config: result.config };
+    return result;
   }
 
   persist(entries: ReportRecord[]): Promise<boolean> {
@@ -382,7 +432,7 @@ export class ReportPersistence {
         continue;
       }
       const gen = this.generation;
-      const res = await this.store.save({ ...entry, storageId: id }).catch(() => ({ ok: false, config: undefined }));
+      const res = await this.writeRecord(entry, id).catch(() => ({ ok: false, config: undefined }));
       if (gen !== this.generation || this.deleted.has(id)) continue;
       if (!res.ok) {
         this.fingerprints.delete(id);
@@ -424,7 +474,7 @@ export class ReportPersistence {
     const id = recordStorageId(entry);
     this.pending.delete(id);
     if (this.saved.has(entry) || this.deleted.has(id) || this.fingerprints.get(id) === fingerprintRecord(entry)) return true;
-    if (this.needsHistory(entry)) return this.persist([entry]);
+    if (this.store.savePending || this.needsHistory(entry)) return this.persist([entry]);
     return this.store.save({ ...entry, storageId: id }).then(result => result.ok, () => false);
   }
 
@@ -439,6 +489,10 @@ export class ReportPersistence {
     }
     if (isPersistable(records.live)) void this.flushLive(records.live);
   }
+}
+
+function legacyMidJoin(report: ReportRecord['report']) {
+  return awaitingReportIdentity(report) && (report.current ?? report.rounds.at(-1)?.number ?? 0) > 1;
 }
 
 function loadFallbackRecords(): ReportRecord[] {
@@ -547,7 +601,7 @@ export function useReportPersistence({
     const timer = window.setInterval(() => {
       const target = latestRecordsRef.current.live;
       if (!persistence) saveFallbackRecords(latestRecordsRef.current);
-      else if (target && !(target.report.roundLedger && awaitingReportIdentity(target.report))) {
+      else if (target && (storeApi?.savePending || !(target.report.roundLedger && legacyMidJoin(target.report)))) {
         void persistence.persist([target]);
       }
     }, 1200);

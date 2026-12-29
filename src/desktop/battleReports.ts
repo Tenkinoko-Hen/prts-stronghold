@@ -117,6 +117,8 @@ export interface ReportStoreBridge {
   } | null>;
   onFlushReports?(save: () => Promise<boolean>): () => void;
   load(): Promise<ReportStoreLoadResult>;
+  loadPending?(): Promise<ReportRecord | null>;
+  savePending?(record: ReportRecord | null): Promise<{ ok: boolean; error?: string }>;
   save(record: ReportRecord): Promise<{ ok: boolean; storageId?: string; config?: ReportStoreConfig; error?: string }>;
   remove(keyOrId: string): Promise<{ ok: boolean; config?: ReportStoreConfig }>;
   chooseDir(options?: { migrate?: boolean; omitRecords?: boolean }): Promise<ReportStoreChooseResult>;
@@ -665,7 +667,15 @@ function resolveContinuity(report: BattleReport, history: ReportRecord[], now: n
 
 export function awaitingReportIdentity(report: BattleReport) {
   return report.match != null && !report.continuity && !isTerminal(report)
-    && (report.current ?? report.rounds.at(-1)?.number ?? 0) > 1;
+    && (report.current ?? report.rounds.at(-1)?.number ?? 0) > 0;
+}
+
+// 渲染进程重载时，采集器仍在同一段内。只认原始段标识，不凭局号或轮次猜测。
+function pendingSegment(report: BattleReport, history: ReportRecord[]) {
+  const segment = report.roundLedger?.segment;
+  if (!segment) return;
+  return history.find(({ report: old }) => old.roundLedger?.segment === segment
+    && awaitingReportIdentity(old) && compatibleProgress(old, report));
 }
 
 function resumeRecord(previous: ReportRecord, incoming: ReportRecord): ReportRecord {
@@ -680,6 +690,8 @@ function resumeRecord(previous: ReportRecord, incoming: ReportRecord): ReportRec
 }
 
 export function resumePendingRecord(entry: ReportRecord, loaded: ReportRecord[]): ReportRecord {
+  const pending = pendingSegment(entry.report, loaded);
+  if (pending) entry = resumeRecord(pending, entry);
   const claim = resolveContinuity(entry.report, loaded, entry.seenAt);
   return claim.state === 'resumed' ? resumeRecord(claim.previous, entry) : entry;
 }
@@ -724,6 +736,11 @@ export function mergePreparedHistory(current: ReportRecords, loaded: ReportRecor
   }
   let live = current.live;
   if (live) {
+    const pending = pendingSegment(live.report, merged);
+    if (pending) {
+      merged.splice(merged.indexOf(pending), 1);
+      live = resumeRecord(pending, live);
+    }
     const active = live;
     const claim = resolveContinuity(active.report, merged, active.seenAt);
     if (claim.state === 'resumed') {
@@ -980,6 +997,11 @@ function mergeSameMatch(previous: BattleReport, incoming: BattleReport): BattleR
   if (!telemetry && previous.telemetry) {
     telemetry = previous.telemetry;
     changed = true;
+  } else if (telemetry && previous.telemetry?.rounds
+      && Object.keys(previous.telemetry.rounds).some(n => !telemetry!.rounds?.[Number(n)])) {
+    // 同一轮服从最新裁剪结果，旧轮整份保留，不把不同时间窗的峰值拼在一起。
+    telemetry = { ...telemetry, rounds: { ...previous.telemetry.rounds, ...telemetry.rounds } };
+    changed = true;
   }
   let playerGameStates = incoming.playerGameStates;
   if ((!playerGameStates || Object.keys(playerGameStates).length === 0) && previous.playerGameStates && Object.keys(previous.playerGameStates).length > 0) {
@@ -1128,7 +1150,8 @@ export function updateLiveReport(records: ReportRecords, report: BattleReport | 
   const claim = sameLive?.report.continuity && sameLive.report.rounds.length ? undefined
     : resolveContinuity(report, live && !sameLive ? [live, ...history] : history, now);
   const original = claim?.state === 'resumed' ? claim.previous : undefined;
-  const previous = sameLive ?? original ?? history.find(item => local(item) && !item.report.continuity);
+  const pending = sameLive ? undefined : pendingSegment(report, history);
+  const previous = sameLive ?? pending ?? original ?? history.find(item => local(item) && !item.report.continuity);
   const incoming: ReportRecord = { key, report, seenAt: now, label: '本地实况' };
   let next = incoming;
   if (previous && report.match !== null) {
@@ -1147,10 +1170,11 @@ export function updateLiveReport(records: ReportRecords, report: BattleReport | 
     return { live: report.match === null ? { ...sameLive, report } : next, history };
   }
   if (previous === live && live) return { live: next, history };
+  if (pending && original) next = resumeRecord(original, next);
   if (live?.key === next.key || history.some(item => item.key === next.key && item !== previous)) {
     next.key = `${key}:${now}`;
   }
   if (live) archivedHistoryReports.add(live.report);
-  const rest = history.filter(entry => entry !== previous && entry.key !== live?.key);
+  const rest = history.filter(entry => entry !== previous && entry !== original && entry.key !== live?.key);
   return { live: next, history: (live ? [live, ...rest] : rest).slice(0, MAX_REPORT_HISTORY) };
 }

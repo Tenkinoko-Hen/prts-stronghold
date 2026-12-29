@@ -968,6 +968,15 @@ public final class VpnCodecAndWireTest {
     }
 
     private static void testLedgerContinuity(JSONObject frames, JSONObject sequences) throws Exception {
+        for (Object item : sequences.getJSONArray("doubleRefresh")) {
+            JSONArray vector = (JSONArray) item;
+            JSONArray row = replayLedger(frames, vector.getString(0));
+            check(vector.getJSONArray(1).similar(row.getJSONArray(10)), "double refresh: " + row);
+        }
+        replayLedger(frames, sequences.getString("spectating"));
+        JSONObject spectator = snapshot();
+        check(spectator.getInt("selfSeat") == 1 && spectator.getJSONArray("seats").getJSONObject(0).getInt("elimRound") == 4
+            && BattleCaptureState.buildLeakSnapshot(5).totalLeaks == 0, "late spectator roster must not replace eliminated seat");
         for (String key : new String[]{"unassigned", "unobserved", "otherStream", "lateSeat"}) {
             JSONArray row = replayLedger(frames, sequences.getString(key));
             JSONArray tx = row.getJSONArray(10);
@@ -2963,6 +2972,16 @@ public final class VpnCodecAndWireTest {
     }
 
     private static void testDefeatedBossZeroSeq() throws Exception {
+        for (int[] order : new int[][]{{20, 30}, {30, 20}}) {
+            BattleCaptureState.resetMatch();
+            BattleCaptureState.accept(singleFrame(1, wrapFrame(302, buildMinimalSceneBody(6, 14, 20, null, 0, 0, null, 10000, null))));
+            BattleCaptureState.accept(singleFrame(1, wrapFrame(348, buildStep348Body(10, 9000, 100, 1, 4, -1))));
+            for (int tick : order)
+                BattleCaptureState.accept(singleFrame(1, wrapFrame(348, buildStep348Body(tick, 0, 0, 1, 4, -1))));
+            JSONObject boss = snapshot().getJSONObject("bossRounds").getJSONObject("14");
+            check(boss.getInt("peak_dps") == 9000 && boss.getDouble("peak_dps_sec") == 2
+                && boss.getJSONArray("boss_timeline").similar(new JSONArray("[[1,1000],[2,10000]]")), "earliest kill: " + boss);
+        }
         BattleCaptureState.resetMatch();
         byte[] settlement = buildSceneBody(7, 14, 20, null, 0, 0, null, 1000, new int[]{0}, false, 14);
         BattleCaptureState.accept(singleFrame(1, wrapFrame(302, settlement)), 1_800_000_000_000L);

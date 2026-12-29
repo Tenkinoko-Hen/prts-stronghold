@@ -318,6 +318,15 @@ test('禁选接收器在窗口、剪贴板、快捷键、回填和换局竞态�
       check(!loads && writes.at(-1)===11,'old shell archive waited for history');
       await act(async()=>root.render(<Reports defer={false}/>));
       check(loads===1,'reports page did not trigger old shell restore');
+      const drafts=[];
+      window.electronAPI.reportStore={...window.electronAPI.reportStore,
+        loadPending:async()=>null,savePending:async entry=>{drafts.push(entry);return {ok:true};}};
+      await act(async()=>root.render(<Reports key="pending" defer={false}/>));
+      const mid=packet(45,4,known).report;
+      mid.round_ledger={v:2,seat:null,rounds:[],mid_join:true};
+      await act(async()=>setRecords(prev=>updateLiveReport(prev,readBattleReport(mid),1,201)));
+      await act(async()=>{await new Promise(resolve=>setTimeout(resolve,1350));});
+      check(drafts.at(-1)?.report.current===4 && writes.at(-1)===11,'unsigned R4 timer skipped pending slot or wrote formal history');
       const resumed=packet(8,4,{mode_id:'mode_single_7'});
       resumed.report.capture.continuity='c'.repeat(32);
       resumed.report.round_ledger={v:2,seat:null,rounds:[],mid_join:true};
@@ -529,6 +538,15 @@ test('resolvePacketSyncSnapshot pauses OCR auto-poll for 0-ban matches and no-Np
     },
   }, false, '2:3');
   assert.equal(quickFinalSettled.liveRound, 9);
+  for (const mode of ['mode_multi_funny', 'mode_single_1', 'mode_single_2', 'mode_single_3', 'mode_single_4', 'mode_single_7']) {
+    const snapshot = (round: number) => resolvePacketSyncSnapshot({
+      status: 'listening', reportRun: 2,
+      report: { capture: { match: 3, round }, battle_config: { mode_id: mode, banned_bonds: [] },
+        players: {}, rounds: { 14: { self_leaks: 0 } } },
+    }, false, '2:3');
+    assert.equal(snapshot(0).liveRound, mode === 'mode_single_7' ? 15 : 14);
+    assert.equal(snapshot(15).liveRound, 15);
+  }
 
   // 7. Direct transition to a brand-new match in pure pre-match state resets pause
   const nextMatchPre = resolvePacketSyncSnapshot({

@@ -4,6 +4,7 @@
 import ctypes as ct
 import hashlib
 import json
+from math import isfinite
 import os
 from pathlib import Path
 import sys
@@ -21,6 +22,56 @@ from .windows_capture import DeferredStats, RetiredConnections, segments
 class BattleCheckpoint:
     """磁盘记录只作候选；同一条仍存活的连接给出新回合证据后才接管。"""
     TTL = 30 * 60
+    BOSS_SEQS = ('boss_max_step_seq', 'boss_zero_damage_seq', 'boss_pre_combat_max_seq',
+                 'boss_combat_start_seq', 'boss_kill_seq')
+    BOSS_TIMES = ('boss_started_at', 'boss_last_at', 'boss_combat_started_at', 'boss_combat_ended_at')
+
+    @classmethod
+    def _boss_checkpoint(cls, row):
+        return dict(raw=row.boss_timeline.raw, hp=row.boss_hp, live=row.boss_live_hp,
+                    hp_seq=row.boss_live_hp_sequence, rank_seq=row.boss_rank_sequence,
+                    totals=row.boss_totals, official=row.boss_official, ended=row.boss_ended,
+                    **{k: getattr(row, k) for k in cls.BOSS_SEQS + cls.BOSS_TIMES})
+
+    @classmethod
+    def _restore_boss(cls, model, data):
+        row = model.rounds[model.current_round]
+        if (row.phase != 'boss' or not isinstance(data, dict) or not isinstance(data['raw'], list)
+                or type(data['ended']) is not bool or not isinstance(data['totals'], dict)
+                or not isinstance(data['official'], list)):
+            raise ValueError('invalid boss checkpoint')
+        for k in cls.BOSS_SEQS:
+            value = data[k]
+            if value is None and k not in ('boss_max_step_seq', 'boss_pre_combat_max_seq'):
+                continue
+            if type(value) is not int or not 0 <= value <= 36000:
+                raise ValueError('invalid boss step')
+            setattr(row, k, value)
+        for k in cls.BOSS_TIMES:
+            value = data[k]
+            if value is not None and (type(value) not in (int, float) or not isfinite(value) or value < 0):
+                raise ValueError('invalid boss time')
+            setattr(row, k, value)
+        if (any(data[k] is not None and (type(data[k]) is not int or data[k] < 0) for k in ('hp', 'live'))
+                or any(not isinstance(data[k], list) or len(data[k]) != 2 or any(type(n) is not int for n in data[k])
+                       for k in ('hp_seq', 'rank_seq'))
+                or any(int(k) not in range(1, 5) or type(v) is not int for k, v in data['totals'].items())
+                or any(type(hit[k]) is not int for hit in data['official'] for k in ('player', 'identifier', 'damage'))):
+            raise ValueError('invalid boss observations')
+        row.boss_hp, row.boss_live_hp = data['hp'], data['live']
+        row.boss_live_hp_sequence, row.boss_rank_sequence = tuple(data['hp_seq']), tuple(data['rank_seq'])
+        row.boss_totals = {int(k): v for k, v in data['totals'].items()}
+        row.boss_official, row.boss_ended = data['official'], data['ended']
+        if row.boss_live_hp == 0 or row.boss_kill_seq:
+            model.defeated_boss_rounds.add(model.current_round)
+        # 起点由原始无伤/首伤序列重新推导，不信任已抽稀的峰值。
+        raw = []
+        for tick, total in data['raw']:
+            if (type(tick) is not int or type(total) is not int or tick < 0 or total < 0
+                    or raw and tick <= raw[-1][0]):
+                raise ValueError('invalid boss timeline')
+            raw.append((tick, total))
+        row.align_boss_timeline(raw)
 
     def __init__(self, path):
         self.path = Path(path)
@@ -30,18 +81,39 @@ class BattleCheckpoint:
         try:
             data = json.loads(self.path.read_bytes())
             local, remote = data['flow']
+            if any(not isinstance(endpoint, list) or len(endpoint) != 2 or not isinstance(endpoint[0], str)
+                   or type(endpoint[1]) is not int or not 0 < endpoint[1] <= 65535 for endpoint in (local, remote)):
+                raise ValueError('invalid checkpoint flow')
             self.key = (tuple(local), tuple(remote))
             stage, seed, players, seat = data['match_key']
             number = data['round']
             if (data['v'] != 1 or not 0 <= time() - data['saved'] <= self.TTL
-                    or not isinstance(seed, int) or not seed or seat not in range(1, 5)
-                    or number not in range(1, 16) or data['phase'] in ('end', 'ended') or not players):
+                    or not isinstance(stage, str) or type(seed) is not int or not seed
+                    or type(seat) is not int or seat not in range(1, 5)
+                    or type(number) is not int or number not in range(1, 16)
+                    or not isinstance(data['phase'], str) or data['phase'] in ('end', 'ended', 'loading')
+                    or not isinstance(players, list) or not players
+                    or any(not isinstance(pair, list) or len(pair) != 2 or type(pair[0]) is not int
+                           or pair[0] not in range(1, 5) or not isinstance(pair[1], str) for pair in players)
+                    or len(dict(players)) != len(players)
+                    or not isinstance(data['config'], dict) or not isinstance(data['config']['mode_id'], str)
+                    or not isinstance(data['squads'], dict)
+                    or data['up_seq'] is not None and (type(data['up_seq']) is not int or not 0 <= data['up_seq'] < 2**32)):
                 raise ValueError('inactive checkpoint')
             model = MatchStats()
             model.stage_id = stage
             model.battle_config = data['config']
             model.set_players(dict(players))
-            model.squads = {int(s): slots for s, slots in data['squads'].items()}
+            for s, slots in data['squads'].items():
+                if (s not in ('1', '2', '3', '4') or not isinstance(slots, list)
+                        or any(not isinstance(slot, dict) or not isinstance(slot['bonds'], list)
+                               or any(not isinstance(b, str) for b in slot['bonds'])
+                               or any(not isinstance(slot[k], str) for k in ('char_id', 'chess_id', 'tmpl_id',
+                                                                            'cultivate_id', 'uniequip_id'))
+                               or any(type(slot[k]) is not int for k in ('potential', 'skill_index', 'slot_type'))
+                               or type(slot['is_banned']) is not bool for slot in slots)):
+                    raise ValueError('invalid squad')
+                model.squads[int(s)] = slots
             for r, action, enemy, row in data['plan']:
                 if (r not in range(1, 16) or not isinstance(action, int) or not isinstance(enemy, str)
                         or not isinstance(row['count'], int) or not isinstance(row['seen_round'], int)
@@ -49,6 +121,8 @@ class BattleCheckpoint:
                     raise ValueError('invalid forecast')
                 model.spawn_plan[r, action, enemy] = row
             model.set_phase(number, data['phase'])
+            if 'boss' in data:
+                self._restore_boss(model, data['boss'])
             model.ledger.restore(data['ledger'], seat, None)
             if (model.ledger.row and (model.ledger.row['stage'] == 'end' or model.ledger.row['r'] > number)
                     or model.ledger.shop and (model.ledger.shop['seat'] != seat or model.ledger.shop['round'] != number)):
@@ -58,7 +132,7 @@ class BattleCheckpoint:
             self.pending = (data['saved'], (stage, seed, tuple(map(tuple, players)), seat), model)
         except FileNotFoundError:
             pass
-        except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError):
+        except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError, OverflowError):
             self.clear()
 
     def clear(self):
@@ -90,20 +164,45 @@ class BattleCheckpoint:
                 or event.get('player_status', {}).get(seat, {}).get('connection') == 3):
             self.clear()
             return False
-        if mid not in (302, 306, 354, 311, 313):
+        phase = model.rounds[model.current_round].phase
+        boss_step = mid in (344, 348) and phase == 'boss' and any(
+            op in (8, 9, 20) for _, actions in event['steps'] for op, _ in actions)
+        if not boss_step and mid not in (302, 306, 354, 311, 313):
             return False
-        number = event['preparation'][2] if mid in (306, 354) else event['round']
+        number = (model.current_round if boss_step else
+                  event['preparation'][2] if mid in (306, 354) else event['round'])
         if (not model.current_round <= number <= 15
                 or mid in (306, 354) and event['preparation'][0] not in range(1, 5)
                 or mid == 354 and event['preparation'][0] != seat):
             self.clear()
             return False
+        if mid == 306 and event['preparation'][0] != seat:
+            return False
+        if number == model.current_round:
+            ledger = model.ledger
+            incoming = next((s for s in event.get('shops', ()) if s['seat'] == seat and s['round'] == number), None)
+            next_phase = 'prep' if mid in (306, 354) else event.get('phase')
+            backwards = (next_phase in ledger.PREP and phase in (*ledger.FIGHT, 'settle')
+                         or phase == 'settle' and next_phase in ledger.FIGHT
+                         or phase == 'assist' and next_phase == 'self'
+                         or phase == 'prep' and next_phase == 'special_prep')
+            rolled_back = incoming and ledger.shop and (
+                incoming['spent_total'] < ledger.shop['spent_total']
+                or incoming['refresh_seq'] < ledger.shop['refresh_seq'])
+            reset_opening = (number == 1 and next_phase in ledger.PREP and incoming and not incoming['spent_total']
+                             and ledger.row and any(tx['a'] in ('buy_op', 'buy_equip') or tx.get('d', 0) < 0
+                                                    for tx in ledger.row['tx']))
+            if backwards or rolled_back or reset_opening:
+                self.clear()
+                return False
         self.pending = None
         model.ledger.unassigned = conn.model.ledger.unassigned
         model.ledger.stream = conn.generation
         model.spawn_plan.update(conn.model.spawn_plan)
         conn.match_key, conn.player, conn.model = match, seat, model
-        conn.last_phase = (model.current_round, model.rounds[model.current_round].phase)
+        conn.last_phase = (model.current_round, phase)
+        if phase == 'boss':
+            conn.boss_round = model.current_round
         return True
 
     def sync(self, current, *, force=False):
@@ -133,6 +232,8 @@ class BattleCheckpoint:
                     config=model.battle_config, squads=model.squads, ledger=model.ledger.checkpoint(),
                     plan=[[*k, row] for k, row in model.spawn_plan.items()],
                     up_seq=stream.next_seq % (1 << 32) if aligned else self.up_seq)
+        if data['phase'] == 'boss':
+            data['boss'] = self._boss_checkpoint(model.rounds[model.current_round])
         tmp = self.path.with_suffix(f'.{os.getpid()}.tmp')
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)

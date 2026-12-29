@@ -129,6 +129,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       upsertCareerEntries: (entries) => ipcRenderer.invoke('report-store-career-upsert', entries),
       clearCareerLedger: () => ipcRenderer.invoke('report-store-career-clear'),
       load: () => ipcRenderer.invoke('report-store-load'),
+      loadPending: () => ipcRenderer.invoke('report-store-load-pending'),
+      savePending: (record) => ipcRenderer.invoke('report-store-save-pending', record),
       save: (record) => ipcRenderer.invoke('report-store-save', record),
       remove: (keyOrId) => ipcRenderer.invoke('report-store-delete', keyOrId),
       chooseDir: (options) => ipcRenderer.invoke('report-store-choose-dir', options),

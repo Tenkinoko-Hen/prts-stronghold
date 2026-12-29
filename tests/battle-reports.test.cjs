@@ -5,6 +5,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { PassThrough } = require('node:stream');
 const test = require('node:test');
+const workerApp = { isPackaged: false, getAppPath: () => path.resolve(__dirname, '..'),
+  getPath: name => { assert.equal(name, 'userData'); return path.join(os.tmpdir(), `prts-worker-${process.pid}`); } };
 const { createCloudRoomCredentials, encryptCompanionFrame, decryptCompanionFrame } = require('../electron/companion-crypto.cjs');
 
 test('PRTSCP01 authenticates room and header and interoperates with the mobile WebCrypto decoder', async () => {
@@ -251,7 +253,7 @@ function diagnosticFixture(t) {
   const handlers = new Map();
   const webContents = Object.assign(new EventEmitter(), { mainFrame: { url: 'prts://app/' }, send() {} });
   const manager = installBattleReports({
-    app: { isPackaged: false, getAppPath: () => process.cwd() },
+    app: workerApp,
     mainWindow: Object.assign(new EventEmitter(), { webContents, isDestroyed: () => false }),
     ipcMain: { handle: (k, fn) => handlers.set(k, fn), removeHandler: k => handlers.delete(k) },
     product: loadProduct('stronghold'), screenApi: null, hasNpcapFn: () => true,
@@ -380,7 +382,7 @@ test('diagnostic parses PRTS_REPORT_BONDS 7B hex samples and renders them in dia
   };
 
   const br = installBattleReports({
-    app: { isPackaged: false, getAppPath: () => path.resolve(__dirname, '..') },
+    app: workerApp,
     mainWindow: fakeMain,
     ipcMain: {
       handle: (name, fn) => handlers.set(name, fn),
@@ -878,7 +880,7 @@ test('boss HP coalesces for 100ms while structural board and leak changes publis
   });
   const reports = [];
   const br = installBattleReports({
-    app: { isPackaged: false, getAppPath: () => path.resolve(__dirname, '..') },
+    app: workerApp,
     mainWindow: win, ipcMain: { handle() {}, removeHandler() {} }, product: loadProduct('stronghold'),
     hasNpcapFn: () => true, spawnFn: () => child, telemetryCoalesceMs: 400,
     onPublish: state => { if (state.report) reports.push(state.report); },
@@ -945,7 +947,7 @@ test('window handoff flushes pending telemetry to its owner and waits for a new 
   });
   const published = [];
   const br = installBattleReports({
-    app: { isPackaged: false, getAppPath: () => path.resolve(__dirname, '..') },
+    app: workerApp,
     mainWindow: win, ipcMain: { handle() {}, removeHandler() {} }, product: loadProduct('stronghold'),
     hasNpcapFn: () => true, spawnFn: () => child, telemetryCoalesceMs: 400,
     onPublish: (state, target) => published.push([target?.pid, state.overlaySession, state.report?.tick]),
@@ -990,7 +992,7 @@ test('installBattleReports syncs worker source events and resets clientSource on
   });
 
   const br = installBattleReports({
-    app: { isPackaged: false, getAppPath: () => path.resolve(__dirname, '..') },
+    app: workerApp,
     mainWindow: fakeMain,
     ipcMain: {
       handle: (name, fn) => handlers.set(name, fn),
@@ -1237,7 +1239,7 @@ test('worker supervisor auto-restarts on startup timeout and crash, then recover
   });
 
   const br = installBattleReports({
-    app: { isPackaged: false, getAppPath: () => path.resolve(__dirname, '..') },
+    app: workerApp,
     mainWindow: fakeMain,
     ipcMain: {
       handle: (name, fn) => handlers.set(name, fn),
@@ -1351,7 +1353,7 @@ test('worker supervisor fails fast without useless retries when antivirus quaran
   });
 
   const br = installBattleReports({
-    app: { isPackaged: true, getAppPath: () => path.resolve(__dirname, '..') },
+    app: { ...workerApp, isPackaged: true },
     mainWindow: fakeMain,
     ipcMain: { handle: () => {}, removeHandler: () => {} },
     product: loadProduct('stronghold'),
@@ -1407,7 +1409,7 @@ test('corrupted worker stdout chunks and extreme window coordinates never throw 
   });
 
   const br = installBattleReports({
-    app: { isPackaged: false, getAppPath: () => path.resolve(__dirname, '..') },
+    app: workerApp,
     mainWindow: fakeMain,
     ipcMain: { handle: () => {}, removeHandler: () => {} },
     product: loadProduct('stronghold'),
@@ -2155,7 +2157,7 @@ test('battle-reports-install-npcap stops worker before install, surfaces failure
   });
 
   const br = installBattleReports({
-    app: { isPackaged: false, getAppPath: () => path.resolve(__dirname, '..') },
+    app: workerApp,
     mainWindow: fakeMain,
     ipcMain: {
       handle: (name, fn) => handlers.set(name, fn),
@@ -2761,7 +2763,7 @@ test('battle-reports schedules background recovery after unavailable exit and st
   const handlers = new Map();
   const ipcMain = { handle: (ch, fn) => handlers.set(ch, fn), removeHandler: ch => handlers.delete(ch) };
   const reports = installBattleReports({
-    app: { isPackaged: false, getAppPath: () => process.cwd() },
+    app: workerApp,
     mainWindow,
     ipcMain,
     product: { desktop: { workerName: 'PRTS-Worker' } },
@@ -2976,7 +2978,7 @@ test('terminal prep_trace snapshot and pending coalesced report are delivered be
   });
 
   const br = installBattleReports({
-    app: { isPackaged: false, getAppPath: () => path.resolve(__dirname, '..') },
+    app: workerApp,
     mainWindow: fakeMain,
     ipcMain: { handle: () => {}, removeHandler: () => {} },
     product: loadProduct('stronghold'),
@@ -3066,7 +3068,7 @@ test('terminal prep_trace snapshot and pending coalesced report are delivered be
   }
 });
 
-test('worker checkpoints use the active userData and normal exit gives EOF a bounded flush window', t => {
+test('worker checkpoints use the active userData and normal exit gives EOF a bounded flush window', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const profile of ['full', 'lite']) {
     const dir = path.join(os.tmpdir(), `prts-test-${process.pid}`, profile);
@@ -3086,11 +3088,20 @@ test('worker checkpoints use the active userData and normal exit gives EOF a bou
       },
     });
     service.start();
+    const stopping = service.stop();
+    assert.equal(service.stopAndWait(), stopping);
+    let done = false;
+    stopping.then(() => { done = true; });
+    t.mock.timers.tick(1);
+    await Promise.resolve();
+    assert.equal(done, false);
     service.dispose();
     assert.equal(child.stdin.destroyed, true);
     assert.equal(child.kill.mock.callCount(), 0);
     if (profile === 'full') child.emit('exit', 0);
-    t.mock.timers.tick(1500);
+    t.mock.timers.tick(1499);
+    await stopping;
+    assert.equal(done, true);
     assert.equal(child.kill.mock.callCount(), profile === 'full' ? 0 : 1);
   }
 });
@@ -3105,7 +3116,7 @@ test('focus loss, brief disconnect, bounded resume and confirmed end', t => {
   });
   let latest, status, ended;
   const service = installBattleReports({
-    app: { isPackaged: false, getAppPath: () => path.resolve(__dirname, '..') },
+    app: workerApp,
     mainWindow: win, ipcMain: { handle() {}, removeHandler() {} }, product: loadProduct('stronghold'),
     hasNpcapFn: () => true, spawnFn: () => child, telemetryCoalesceMs: 0,
     onPublish: state => { latest = state.report; status = state.status; ended = state.reportEnded; },
@@ -3186,7 +3197,7 @@ test('actual transport follows only the active worker and is cleared on pause or
   const control = enabled => handlers.get('battle-reports-enable')({ sender: webContents, senderFrame: frame }, enabled);
   let child, installed = false;
   const manager = installBattleReports({
-    app: { isPackaged: false, getAppPath: () => path.resolve(__dirname, '..') },
+    app: workerApp,
     mainWindow, product: loadProduct('stronghold'), screenApi: null, hasNpcapFn: () => installed,
     ipcMain: { handle: (k, fn) => handlers.set(k, fn), removeHandler: k => handlers.delete(k) },
     spawnFn: () => child = Object.assign(new EventEmitter(), {

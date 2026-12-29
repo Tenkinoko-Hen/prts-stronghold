@@ -80,6 +80,28 @@ test('only verified modes project a next round; strategist overrides and live in
   assert.equal(funds(noBand).total, null);
 });
 
+test('F-02: spendable balance, interest and removable vision tiers are not guaranteed before combat', () => {
+  const ledger = sample(4, {}, 'band_cannot');
+  const row = ledger.rounds[0];
+  row[5] = 5;
+  assert.equal(funds(ledger).total, 14);
+  row[12].bounties = [{ inst: 4, enemy_id: 'a', coin: 2, status: 'pending' }];
+  for (const stage of ['prep', 'special_prep', 'self', 'settle']) {
+    row[1] = stage;
+    assert.equal(funds(ledger).value, stage.endsWith('prep') ? '至少 8' : '至少 14');
+  }
+  Object.assign(row[12], { vision_active: true, vision_start: 9, vision_open: 21 });
+  row[1] = 'prep';
+  assert.equal(funds(ledger).minTotal, 8);
+  row[1] = 'self';
+  row[2] = 1;
+  assert.equal(funds(ledger).minTotal, 18);
+  row[5] = 0;
+  row[12].vision_active = false;
+  row[12].bounties[0].status = 'escaped';
+  assert.equal(funds(ledger).total, 8);
+});
+
 test('confirmed sources survive uncertainty; special prep does not double count the previous Mlynar counter', () => {
   const ledger = sample(4, { mlynar: 2, greed_normal: 1, greed_gold: 2, sold_next_1: 2, sold_next_2: 1,
     bounties: [{ inst: 1, enemy_id: 'a', coin: 3, status: 'confirmed' }, { inst: 2, enemy_id: 'b', coin: 4, status: 'escaped' }] });
@@ -364,13 +386,25 @@ test('HUD、移动明细和双导出同显至少与实收；末轮只保留明�
   const markup = render(r6);
   assert.match(markup[0], /下轮资金 <\/span><b>至少 12<\/b>/);
   for (const html of markup) assert.match(html, /合计 至少 12/);
-  for (const [mode, r] of [['mode_single_funny', 9], ['mode_training_2', 4], ['mode_multi_normal', 15], ['mode_single_20', 15]] as const) {
+  const gap = sample();
+  gap.joined = { round: 4, prefix: 1, gap: true };
+  for (const html of render(gap)) {
+    assert.equal(html.split('部分流水未采集').length, 2);
+    assert.match(html, /刷新.*部分流水未采集/s);
+  }
+  gap.rounds[0][10].push([1, -2, 4, 240, '陨星', 0]);
+  for (const html of render(gap)) assert.match(html, /刷新.*部分流水未采集.*购买干员 陨星/s);
+  const empty = sample(4, { gap_at: 0, unknown_bonus: true });
+  empty.rounds[0][10] = [];
+  for (const html of render(empty)) assert.match(html, /部分流水未采集/);
+  for (const [mode, r] of [['mode_single_funny', 9], ['mode_training_2', 4], ['mode_multi_normal', 15], ['mode_single_20', 15],
+    ['mode_multi_funny', 14], ['mode_single_1', 14], ['mode_single_2', 14], ['mode_single_3', 14], ['mode_single_4', 14]] as const) {
     const last = sample(r, {}, undefined, mode);
     const output = render(last);
     assert.match(output[0], /data-testid="hud-v2-funds"[^>]*>回合明细</);
     for (const html of output) {
       assert.match(html, /休整开场/);
-      assert.doesNotMatch(html, /下轮资金|R(?:5|10|16|null) 资金/);
+      assert.doesNotMatch(html, /下轮资金|R(?:5|10|15|16|null) 资金/);
     }
     last.rounds[0][9] = 0;
     for (const html of render(last)) assert.match(html, /已到账 0/);

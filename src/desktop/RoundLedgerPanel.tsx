@@ -42,7 +42,9 @@ export function RoundLedgerPanel({ detail, missingLedger, emptyText }: {
             <Change value={tx.delta} /><b>{tx.balance ?? '—'}</b>
           </div>
         </Fragment>)}
-        {!transactions.length && <div className="rl-empty">{net == null ? '收支未采集' : '暂无流水记录'}</div>}
+        {detail.gapAt === transactions.length
+          ? <div className="rl-empty">部分流水未采集</div>
+          : !transactions.length && <div className="rl-empty">{net == null ? '收支未采集' : '暂无流水记录'}</div>}
       </div>
       <div>
         <div className="rl-row rl-bond rl-label">

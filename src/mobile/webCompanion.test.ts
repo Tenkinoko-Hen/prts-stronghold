@@ -1039,6 +1039,22 @@ test('MobileSecondScreen UI state persistence restores tab/combatSub/scrollByTab
     );
     assert.ok(html.includes('aria-pressed="true"'));
     assert.ok(html.includes('Boss 伤害剖析'));
+    writeSecondScreenUiSnapshot({ tab: 'combat', combatSub: 'telemetry', matchSig: '',
+      bossRoundPick: null, guideRoundOverride: null, scrollByTab: {} }, mockGlobalStorage);
+    const combat = (timeline: number[][]) => {
+      const lan: MobileLanBridgeState = { ...lanState, payload: {
+        ...lanState.payload!, hostKind: 'android', status: 'running',
+        mobileCapture: { ...captureFixture, round: 14, phase: 'boss', boss: {
+          enemyId: 'boss', name: '首领', hp: 2000, maxHp: 10000, hpPct: 20, teamDamage: 8000, teamDps: 1600, elapsedSec: 5,
+          players: [{ rank: 1, seat: 2, name: '甲', isSelf: true, damage: 8000, dps: 1600, sharePct: 100 }],
+        } },
+        report: { capture: { match: 7, round: 14, phase: 'boss' }, players: {}, battle_config: { mode_id: 'mode_multi_hard' },
+          rounds: { 14: { phase: 'boss', boss_duration: 5, boss_timeline: timeline } } },
+      } };
+      return renderToStaticMarkup(createElement(MobileSecondScreen, { lan, onDisconnect: () => {} })).split('ms-sub-switch').at(-1)!;
+    };
+    assert.match(combat([[1, 2000], [5, 8000]]), /DPS 走势 · R14 首领/);
+    assert.match(combat([]), /aria-label="Boss 战 4 人伤害与 DPS 排行"/);
   } finally {
     Object.defineProperty(globalThis, 'sessionStorage', {
       value: prevSession,

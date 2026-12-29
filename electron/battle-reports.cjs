@@ -318,6 +318,7 @@ function installBattleReports({
   };
   let run = 0;
   let worker;
+  let stopping = Promise.resolve();
   let startupTimer;
   let restartTimer;
   let recoveryTimer;
@@ -475,7 +476,7 @@ function installBattleReports({
   };
   mainWindow.on('focus', onWindowFocus);
 
-  function stop(graceful = false) {
+  function stop(graceful = false, timeoutMs = 1500) {
     clearTransientStatus();
     cancelLeave();
     const previous = worker;
@@ -491,15 +492,31 @@ function installBattleReports({
     lastReportStructuralSig = '';
     lastReportPublishedAt = 0;
     if (previous) {
-      try { previous.stdin.destroy(); } catch {}
-      if (graceful) {
-        // stdin EOF 让采集器在 finally 中刷完本局检查点；不阻塞主进程退出。
-        const deadline = setTimeout(() => { try { previous.kill(); } catch {} }, 1500);
+      stopping = new Promise(resolve => {
+        const kill = () => {
+          try {
+            if (previous.kill() === false) console.warn('PRTS_WORKER_KILL_FAILED', 'NOT_SENT');
+          } catch (err) {
+            console.warn('PRTS_WORKER_KILL_FAILED', err.code);
+          }
+        };
+        const done = () => {
+          clearTimeout(deadline);
+          previous.removeListener('close', done);
+          previous.removeListener('exit', done);
+          resolve();
+        };
+        const deadline = setTimeout(() => {
+          if (graceful) kill();
+          done();
+        }, Math.max(0, timeoutMs));
         deadline.unref();
-        previous.once('exit', () => clearTimeout(deadline));
-      } else {
-        try { previous.kill(); } catch {}
-      }
+        previous.once('close', done);
+        previous.once('exit', done);
+        // 正常退出先交付 EOF，让采集器在 finally 中刷完检查点。
+        previous.stdin.destroy();
+        if (!graceful) kill();
+      });
     }
     if (state.clientSource !== 'none' || state.mumuWindow !== null || state.captureTransport) {
       if (disposed) {
@@ -508,31 +525,11 @@ function installBattleReports({
         publish({ clientSource: 'none', mumuWindow: null, captureTransport: undefined, restarting: false });
       }
     }
+    return stopping;
   }
 
   function stopAndWait(timeoutMs = 1500) {
-    const previous = worker;
-    if (!previous || typeof previous.once !== 'function') {
-      stop();
-      return Promise.resolve();
-    }
-    return new Promise((resolve) => {
-      let settled = false;
-      let timer;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        previous.removeListener?.('close', done);
-        previous.removeListener?.('exit', done);
-        resolve();
-      };
-      previous.once('close', done);
-      previous.once('exit', done);
-      timer = setTimeout(done, Math.max(0, timeoutMs));
-      if (typeof timer.unref === 'function') timer.unref();
-      stop();
-    });
+    return stop(false, timeoutMs);
   }
 
   function buildFailureAdvice(errCode, timedOut) {
@@ -580,8 +577,7 @@ function installBattleReports({
     const spawnArgs = [...args, '--battle-report'];
     const spawnOpts = {
       cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, PRTS_BATTLE_CHECKPOINT: app.getPath
-        ? path.join(app.getPath('userData'), 'active-battle.json') : '' },
+      env: { ...process.env, PRTS_BATTLE_CHECKPOINT: path.join(app.getPath('userData'), 'active-battle.json') },
     };
     if (hotCatalogDir) {
       spawnArgs.push('--catalog-dir', hotCatalogDir);

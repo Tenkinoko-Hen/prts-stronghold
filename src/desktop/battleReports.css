@@ -5608,7 +5608,6 @@ html.prts-hud-safe-gpu #root {
 @container hud-shell (max-width: 400px) {
   .d-hud-v2-ribbon .d-hud-v2-funds > span { display: none; }
   .d-hud-v2-ribbon .d-hud-v2-pool-alert-chip { min-width: 38px; padding-inline: 2px; gap: 2px; }
-  .d-hud-v2-ribbon .d-hud-v2-prep-solo { flex: none; }
 }
 
 .rl-fold, .round-ledger, .rl-empty {

@@ -31,6 +31,7 @@ export interface GuideRoundFollowState {
 export function maxRoundForMode(mode: string): number {
   if (mode === 'mode_training_2') return 4;
   if (mode === 'mode_single_funny') return 9;
+  if (mode === 'mode_multi_funny' || /^mode_single_[1-4]$/.test(mode)) return 14;
   return 15;
 }
 

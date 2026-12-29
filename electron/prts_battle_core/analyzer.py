@@ -419,7 +419,7 @@ class Analyzer:
         ledger = conn.model.ledger
         if message_id not in (802, 809) and not conn.phase_broken:
             ledger.accept(message_id, event, conn.player, conn.generation, conn.model.squads.get(conn.player, ()))
-        if self.checkpoint and message_id in (302, 303, 306, 311, 313, 320, 328, 332, 354):
+        if self.checkpoint and message_id in (300, 302, 303, 306, 310, 311, 313, 320, 328, 332, 341, 344, 348, 354):
             self.checkpoint.dirty = True
         if conn.explicitly_ended():
             if self.checkpoint and key == self.checkpoint.key:
@@ -567,6 +567,10 @@ class Analyzer:
                 model = MatchStats()
                 model.rounds = {round_number: row for round_number, row in provisional.rounds.items()
                                 if round_number <= number}
+                model.eliminated = {seat: r for seat, r in provisional.eliminated.items() if r <= number}
+                for seat in model.eliminated:
+                    model.hp[seat] = provisional.hp[seat]
+                    model.runtime_alive[seat] = False
                 model.spawn_plan = {key: row for key, row in provisional.spawn_plan.items()
                                     if key[0] >= number}
                 model.self_battle_peaks = {

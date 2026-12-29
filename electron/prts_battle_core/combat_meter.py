@@ -874,13 +874,14 @@ def build_protocol_telemetry(match_snapshot: Mapping) -> dict | None:
             for r in r_list:
                 r["share_ratio"] = round(r["total_damage"] / r_total, 4) if r_total > 0 else 0.0
             r_pool = None
+            r_srv = row.get("boss_damage") or row.get("boss_settlement") or row.get("boss_totals") or {}
+            r_srv_total = float(sum(v for v in r_srv.values() if isinstance(v, (int, float)) and v > 0)) if isinstance(r_srv, Mapping) else 0.0
+            r_uplink = row.get("boss_uplink") or {}
+            r_uplink_total = float(sum(v for v in r_uplink.values() if isinstance(v, (int, float)) and v > 0)) if isinstance(r_uplink, Mapping) else 0.0
+            r_eff = max(r_total, r_srv_total, r_uplink_total, float(row.get("boss_dealt_hp") or 0),
+                        round_tl[-1]["total"] if round_tl else 0)
             if r_boss_hp:
                 r_defeated = round_no in defeated_rounds
-                r_srv = row.get("boss_damage") or row.get("boss_settlement") or row.get("boss_totals") or {}
-                r_srv_total = float(sum(v for v in r_srv.values() if isinstance(v, (int, float)) and v > 0)) if isinstance(r_srv, Mapping) else 0.0
-                r_uplink = row.get("boss_uplink") or {}
-                r_uplink_total = float(sum(v for v in r_uplink.values() if isinstance(v, (int, float)) and v > 0)) if isinstance(r_uplink, Mapping) else 0.0
-                r_eff = max(r_total, r_srv_total, r_uplink_total, float(row.get("boss_dealt_hp") or 0))
                 live_hp = row.get("boss_live_hp")
                 r_remain = float(live_hp) if live_hp is not None else max(0.0, r_boss_hp - r_eff)
                 if r_defeated:
@@ -905,7 +906,7 @@ def build_protocol_telemetry(match_snapshot: Mapping) -> dict | None:
                 "coverage": "protocol",
                 "retained_round": None,
                 "logic_seconds": dur_sec,
-                "team_total_damage": row["boss_dealt_hp"] if row.get("boss_dealt_hp") is not None else r_total,
+                "team_total_damage": r_eff,
                 "team_total_healing": None,
                 "operators": r_list,
                 "stage_devices": [],

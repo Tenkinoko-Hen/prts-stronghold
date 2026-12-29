@@ -130,7 +130,8 @@ class Analyzer:
         except ValueError:
             conn.shop_pending = None
             conn.shop_states.clear()
-            conn.model.ledger.disconnect()
+            if not self._superseded(conn):
+                conn.model.ledger.interrupt()
             self.reassembly_errors += 1
             gap = conn.tcp_gap_details.get(direction)
             if gap and gap['status'] == 'waiting':
@@ -191,7 +192,8 @@ class Analyzer:
                 self.tcp_gap_resumes += 1
                 # 缺口两侧的半帧不能拼接，也不再沿用可能已过期的阶段。
                 conn.decoder.reset(direction)
-                conn.model.ledger.disconnect()
+                if not self._superseded(conn):
+                    conn.model.ledger.interrupt()
                 if direction == 'down':
                     self._invalidate_phase(conn)
                 conn.pending_plan = None
@@ -281,7 +283,7 @@ class Analyzer:
                 if msg.message_id in [300, 302, 306, 354]:
                     conn.shop_pending = None
                     conn.shop_states.clear()
-                    conn.model.ledger.disconnect()
+                    conn.model.ledger.interrupt()
                 continue
             if event is None:
                 if msg.message_id > 2:

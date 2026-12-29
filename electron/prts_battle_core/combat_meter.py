@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
+from math import isfinite
 from typing import Iterable, Mapping
 
 from .operator_catalog import (
@@ -603,8 +604,6 @@ def build_protocol_telemetry(match_snapshot: Mapping) -> dict | None:
 
     operator_totals: dict[tuple[int, str], dict] = {}
     round_snaps: dict[str, dict] = {}
-    latest_duration: float | None = None
-    total_duration: float = 0.0
     latest_timeline: list[dict] = []
     enemy_pool = None
     defeated_rounds = {int(r) for r in (match_snapshot.get("defeated_boss_rounds") or ()) if str(r).isdigit()}
@@ -614,10 +613,8 @@ def build_protocol_telemetry(match_snapshot: Mapping) -> dict | None:
         if not isinstance(row, Mapping):
             continue
         duration = row.get("boss_duration")
-        dur_sec = float(duration) if isinstance(duration, (int, float)) and duration > 0 else None
+        dur_sec = float(duration) if isinstance(duration, (int, float)) and isfinite(duration) and duration > 0 else None
         raw_tl = row.get("boss_timeline") or ()
-        if dur_sec is not None:
-            latest_duration = dur_sec
 
         # 每轮独立从零累计；不足一秒按整秒计，避免首个 100ms 包被放大十倍。
         round_tl: list[dict] = []
@@ -799,8 +796,6 @@ def build_protocol_telemetry(match_snapshot: Mapping) -> dict | None:
                     },
                 }
                 enemy_pool = r_pool
-            if dur_sec and dur_sec > 0:
-                total_duration = round(total_duration + dur_sec, 2)
             round_snaps[str(round_no)] = {
                 "scope": scope,
                 "source": "protocol_wire",
@@ -825,12 +820,16 @@ def build_protocol_telemetry(match_snapshot: Mapping) -> dict | None:
         r["share_ratio"] = round(r["total_damage"] / total_dmg, 4) if total_dmg > 0 else 0.0
 
 
+    total_duration = sum(r["logic_seconds"] or 0 for r in round_snaps.values())
+    missing_duration = any(r["logic_seconds"] is None and (
+        r["team_total_damage"] > 0 or any(op["total_damage"] > 0 for op in r["operators"])
+    ) for r in round_snaps.values())
     return {
         "scope": scope,
         "source": "protocol_wire",
         "coverage": "protocol",
         "retained_round": None,
-        "logic_seconds": total_duration if total_duration > 0 else latest_duration,
+        "logic_seconds": round(total_duration, 2) if total_duration > 0 and not missing_duration else None,
         "team_total_damage": sum(r["team_total_damage"] for r in round_snaps.values()),
         "team_total_healing": None,
         "operators": operators,

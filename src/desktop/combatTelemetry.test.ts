@@ -13,6 +13,7 @@ import {
   BattleReportTelemetry,
   buildDpsAreaChartModel,
   buildDpsReadout,
+  telemetrySeatFilter,
   CompactOperatorBadge,
   SeatLineupsStrip,
 } from './BattleReportTelemetry';
@@ -1305,12 +1306,15 @@ test('CompactOperatorBadge falls back to season catalog avatar via charId and Bo
   assert.doesNotMatch(teleHtml, /<select[\s>]/);
 });
 
+const assetHook = `export async function load(url, context, nextLoad) {
+  const path = url.split('?')[0];
+  if (path.endsWith('.css')) return { format: 'module', shortCircuit: true, source: 'export default {};' };
+  if (path.endsWith('.webp')) return { format: 'module', shortCircuit: true, source: 'export default ' + JSON.stringify(path) };
+  return nextLoad(url, context);
+}`;
+register(`data:text/javascript;base64,${Buffer.from(assetHook).toString('base64')}`, import.meta.url);
+
 test('R3-Fix-1: LiteCockpit Boss lowerBound, BossContributionDonut spacing, long-name filter bar, Npcap done copy, and HUD leak contrast/bars', async () => {
-  const cssStub = `export async function load(url, context, nextLoad) {
-    if (url.split('?')[0].endsWith('.css')) return { format: 'module', shortCircuit: true, source: 'export default {};' };
-    return nextLoad(url, context);
-  }`;
-  register(`data:text/javascript;base64,${Buffer.from(cssStub).toString('base64')}`, import.meta.url);
   const { LiteCockpitView } = await import('./LiteCockpitView');
   const { default: HudStripApp } = await import('./HudStripApp');
 
@@ -1713,6 +1717,63 @@ test('双首领累计保留两轮总伤与时长，峰值、曲线、均值线�
   assert.match(missing, /R15 峰值 DPS<\/small><strong class="is-cyan">—/);
 });
 
+test('旧累计战报不能用部分时长除全部伤害，无伤等待轮不使既有时长失效', () => {
+  const report = bossDpsFixture();
+  const tele = report.telemetry!;
+  tele.teamTotalDamage = 3000;
+  tele.operators.forEach(op => { op.totalDamage = 1500; });
+  tele.logicSeconds = 10;
+  tele.rounds[14].logicSeconds = 10;
+  tele.rounds[14].teamTotalDamage = 1000;
+  const last = tele.rounds[15];
+  last.teamTotalDamage = 2000;
+  const render = () => renderToStaticMarkup(createElement(BattleReportTelemetry, { report, live: true }));
+  for (const duration of [null, 0]) {
+    last.logicSeconds = duration;
+    const html = render();
+    assert.match(html, /累计交战时长<\/small><strong>—/);
+    assert.match(html, /全程平均 DPS<\/small><strong>—/);
+    assert.match(html, /累计总伤<\/small><strong>3,000/);
+  }
+  last.logicSeconds = 5;
+  assert.match(render(), /累计交战时长<\/small><strong>15s/);
+  assert.match(render(), /全程平均 DPS<\/small><strong>200 \/s/);
+  last.logicSeconds = null;
+  last.teamTotalDamage = 0;
+  last.operators = [];
+  assert.match(render(), /累计交战时长<\/small><strong>10s/);
+});
+
+test('单席筛选切到缺该席或仅一席的回合时恢复全队口径', () => {
+  assert.equal(telemetrySeatFilter(2, [1, 2]), 2);
+  for (const seats of [[1], [2], [1, 3], []]) assert.equal(telemetrySeatFilter(2, seats), 'all');
+  const snap = bossDpsFixture().telemetry!.rounds[14];
+  const dps = buildDpsReadout(snap, telemetrySeatFilter(2, [1]), false, 1000);
+  assert.equal(dps.teamReference, false);
+  assert.equal(dps.currentDps, 23600);
+});
+
+test('战报宿主仅在当前局监听时展示实时 DPS，暂停、断连、结束与历史显示末段', async () => {
+  const { default: Reports } = await import('./BattleReportsView');
+  const noop = () => {};
+  const report = bossDpsFixture();
+  const records = updateLiveReport({ history: [] }, report, 1, 100);
+  const render = (status: 'listening' | 'paused' | 'connecting', reportEnded = false, history = false) => {
+    const feed = async () => ({ status, report: null, reportRun: 1 });
+    return renderToStaticMarkup(createElement(Reports, {
+      visible: true, api: { getState: feed, setEnabled: feed, onState: () => noop, showDiagnostics: async () => {} },
+      shared: { status, reportEnded, records: history ? updateLiveReport(records, null, 1, 101) : records, setRecords: noop },
+      sharedView: { openedKey: null, setOpenedKey: noop, tab: 'telemetry', setTab: noop, perspective: null,
+        setPerspective: noop, bossFilter: null, setBossFilter: noop, previewFilter: null, setPreviewFilter: noop },
+    }));
+  };
+  assert.match(render('listening'), /当前实时 DPS<\/small><strong>0 \/s/);
+  for (const html of [render('paused'), render('connecting'), render('listening', true), render('listening', false, true)]) {
+    assert.doesNotMatch(html, /当前实时 DPS/);
+    assert.match(html, /末段输出 DPS<\/small><strong>2,020 \/s/);
+  }
+});
+
 test('筛选单席后不显示全队峰值和末段或实时 DPS，曲线保留本轮全队均值', () => {
   const snapshot = bossDpsFixture().telemetry!.rounds[15];
   const personalAvg = snapshot.operators[0].totalDamage / snapshot.logicSeconds!;
@@ -1738,6 +1799,8 @@ test('击破、战斗结束和中途归档均显示最后非零窗，真实对�
   assertFinished(render({ ...report, defeatedBossRounds: [14, 15] }));
   assertFinished(render({ ...report, rounds: report.rounds.map(r => ({ ...r, bossEnded: true })) }));
   assertFinished(render({ ...report, livePhase: 'end' }));
+  assertFinished(render({ ...report, playerConnStates: { 1: 2 } }, true));
+  assertFinished(render({ ...report, playerConnStates: { 1: 3 } }, true));
   assertFinished(render(report, false));
   const store = updateLiveReport({ history: [] }, report, 1, 100);
   const archived = updateLiveReport(store, null, 1, 110).history[0].report;

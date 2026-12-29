@@ -1593,7 +1593,8 @@ export function MobileSecondScreen({
               topOps.length === 0 && mobileBoss && mobileBossPlayers.length > 0 ? (
                 <MobileBossPlayersCard boss={mobileBoss} />
               ) : (
-                <BattleReportTelemetry report={report ?? undefined} />
+                <BattleReportTelemetry report={report ?? undefined} live={isLiveSecondScreen
+                  && (isAndroidHost ? lan.payload?.status === 'running' : lan.payload?.status === 'listening')} />
               )
             ) : !report?.rounds.some(r => Object.keys(r.bossDamage).length || r.bossOfficial.length) && mobileBoss && mobileBossPlayers.length > 0 ? (
               <MobileBossPlayersCard boss={mobileBoss} showHpBar={false} />

@@ -496,7 +496,7 @@ function BattleReportsViewInner({
         )}
         {(activeTab === 'telemetry' || visitedTabs.has('telemetry')) && (
           <ReportTabPanel active={activeTab === 'telemetry'}>
-            <BattleReportTelemetry key={key} report={report} />
+            <BattleReportTelemetry key={key} report={report} live={liveView && !restarting && !(shared ? shared.reportEnded : localEnded)} />
           </ReportTabPanel>
         )}
         {(activeTab === 'boss' || visitedTabs.has('boss')) && (

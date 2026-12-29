@@ -1838,7 +1838,7 @@ export default function MumuDrawerApp({
               )}
               {visitedReportSubTabs.has('telemetry') && (
                 <div className="mumu-subtab-panel" hidden={reportSubTab !== 'telemetry'}>
-                  <BattleReportTelemetry key={entryKey} report={report} />
+                  <BattleReportTelemetry key={entryKey} report={report} live={liveView && !restarting && banSync.liveRound !== null} />
                 </div>
               )}
               {visitedReportSubTabs.has('preview') && (

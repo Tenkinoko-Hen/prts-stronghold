@@ -678,6 +678,49 @@ class MatchStatsTests(unittest.TestCase):
         self.assertEqual(r15_rows[(2, 501, 1)]['operator_name'], '车尔尼')
 
 class CaptureProtocolVectorTests(unittest.TestCase):
+    def test_ledger_reconnect_purchases_gaps_and_combat(self):
+        data = json.loads((Path(__file__).parent / 'fixtures/round-ledger-vectors.json').read_text(encoding='utf8'))
+        sequences = data['sequences']
+
+        def play(steps, drop=None):
+            analyzer, offsets = Analyzer(), {}
+            for name in steps.split():
+                packet = data['frames'][name.removeprefix('B:')]
+                direction = packet['direction']
+                key = NEW if name.startswith('B:') else OLD
+                endpoints = key if direction == 'up' else key[::-1]
+                payload = frame(packet['id'], base64.b64decode(packet['body']))
+                seq = offsets.get(endpoints, 1)
+                offsets[endpoints] = seq + len(payload)
+                if name != drop:
+                    analyzer.accept(segment(endpoints, seq, payload), direction)
+                if drop and name == 'useGreed':
+                    analyzer.accept(Segment(1.0, *OLD[::-1], b'', offsets[OLD[::-1]], False, True, False, False,
+                                            ack_sequence=offsets[OLD]), 'down')
+                    analyzer.resume_acknowledged_gaps(2.0)
+                    self.assertEqual(1, analyzer.tcp_gap_resumes)
+            return analyzer.snapshot(False)['round_ledger']['rounds'][-1]
+
+        for key in ('oldThenNew', 'wrongThenBuy', 'redeliver'):
+            row = play(sequences[key])
+            self.assertEqual((4, [-2, -2]), (row[5], [tx[1] for tx in row[10]]), key)
+        self.assertEqual(0, play(sequences['oldThenNew'] + ' reset')[5])
+        self.assertEqual(6, play('bought')[5])
+        doll = sequences['doll']
+        self.assertNotIn('unknown_bonus', play(doll)[12])
+        self.assertTrue(play(doll.replace(' useThrifty ', ' '))[12]['unknown_bonus'])
+        self.assertTrue(play(doll, 'useThrifty')[12]['unknown_bonus'])
+        for frame_name in ('hp0', 'hp310', 'finished', 'shopZero', 'end20'):
+            self.assertEqual(0, play('zeroVision ' + frame_name)[3], frame_name)
+        self.assertEqual(1, play('zeroVision negative')[3])
+        self.assertEqual(1, play('zeroVision hp310 recovered')[3])
+        for suffix in (' temporary', ' ten', ' stack', ' peak ten'):
+            row = play(sequences['vision'] + suffix)
+            self.assertEqual(9, row[12]['vision_open'])
+            self.assertEqual(suffix != ' temporary', 'vision_combat_crossed' in row[12])
+            if suffix == ' peak ten':
+                self.assertEqual([17, 9, 8], row[11][0][3:])
+
     def test_shared_round_ledger(self):
         from electron.prts_battle_core.wire import Message, WireDecoder, decode_message
 
@@ -1411,6 +1454,17 @@ class AnalyzerTests(unittest.TestCase):
 
 
 class RealtimeFrameTests(unittest.TestCase):
+    def test_cumulative_damage_requires_every_contributing_duration(self):
+        from electron.prts_battle_core.combat_meter import build_protocol_telemetry
+
+        for damage, duration, expected in [(2000, None, None), (2000, 0, None), (2000, 5, 15), (0, None, 10)]:
+            snapshot = build_protocol_telemetry({'rounds': {
+                14: {'boss_hp': 12000, 'boss_duration': 10, 'boss_dealt_hp': 1000},
+                15: {'boss_hp': 12000, 'boss_duration': duration, 'boss_dealt_hp': damage},
+            }})
+            self.assertEqual(1000 + damage, snapshot['team_total_damage'])
+            self.assertEqual(expected, snapshot['logic_seconds'])
+
     def setUp(self):
         self.analyzer = Analyzer()
         self.offset = {'up': 2, 'down': 100}

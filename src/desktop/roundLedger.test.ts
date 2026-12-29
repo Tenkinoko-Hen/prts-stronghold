@@ -151,6 +151,85 @@ test('same-match stale packets cannot erase tx/receipt, later corrections apply,
   assert.equal(state.live!.report.roundLedger, undefined);
 });
 
+test('淘汰、未知存活与终局不再预测，下轮实收包括零仍可复核', () => {
+  for (const [stage, alive] of [['end', 1], ['settle', 0], ['prep', null]] as const) {
+    const ledger = sample(4, { greed_gold: 1 }, 'band_cannot');
+    ledger.rounds[0][1] = stage;
+    ledger.rounds[0][3] = alive;
+    assert.equal(funds(ledger).total, null);
+    assert.deepEqual(funds(ledger).sources, []);
+    ledger.rounds[0][9] = 0;
+    assert.equal(funds(ledger).summary, '已到账 0');
+  }
+});
+
+test('永久远见战中跨档不改开战值，临时峰值不触发跨档，实收优先', () => {
+  const ledger = sample(4, { vision_active: true, vision_start: 0, vision_open: 9 });
+  const row = ledger.rounds[0];
+  row[1] = 'self';
+  row[2] = 1;
+  row[11] = [['visiShip', 0, 9, 17, 9, 8]];
+  assert.equal(funds(ledger).total, 8);
+  row[12].vision_combat_crossed = true;
+  const crossed = readRoundLedger(ledger)!;
+  assert.equal(funds(crossed).total, null);
+  assert.deepEqual(funds(crossed).sources, ['基础 8', '远见战中跨档 · 待结算']);
+  const partial = structuredClone(ledger);
+  partial.rounds[0][12] = { vision_open: 9 };
+  assert.equal(funds(mergeRoundLedger(crossed, partial)!).total, null);
+  row[9] = 10;
+  assert.equal(funds(ledger).summary, '已到账 10');
+});
+
+test('缺峰值的稀疏逃逸帧仍修正悬赏，同时保留余额、实收、流水与同刻峰值', () => {
+  const bounty = { inst: 900, enemy_id: 'e', coin: 2, status: 'confirmed' } as const;
+  const original = sample(4, { bounties: [bounty] });
+  const row = original.rounds[0];
+  row[1] = 'self';
+  row[2] = 1;
+  row[11] = [['visiShip', 0, 7, 15, 7, 8], ['preciShip', 1, 0, 4, 4, 0]];
+  const sparse = structuredClone(original);
+  const next = sparse.rounds[0];
+  next[4] = next[5] = null;
+  next[9] = 0;
+  next[10] = [];
+  next[11] = [['visiShip', null, 7]];
+  next[12] = { bounties: [{ ...bounty, status: 'escaped' }] };
+  const merged = mergeRoundLedger(original, sparse)!;
+  assert.equal(funds(merged).total, 8);
+  assert.equal(funds(merged).summary, '已到账 0');
+  assert.deepEqual(merged.rounds[0].slice(4, 9), row.slice(4, 9));
+  assert.deepEqual(merged.rounds[0].slice(10, 12), row.slice(10, 12));
+  const gap = structuredClone(sparse);
+  gap.rounds[0][12] = { unknown_bonus: true };
+  const replay = mergeRoundLedger(mergeRoundLedger(merged, gap), original)!;
+  assert.equal(replay.rounds[0][12].bounties?.[0].status, 'escaped');
+  assert.equal(funds(replay).total, null);
+});
+
+test('同阶段缺库存标记保留条件收益，真实出售或完整开战帧允许更新', () => {
+  for (const flag of ['lee_normal', 'lee_gold', 'vision_auto_stacker'] as const) {
+    const original = sample(4, { [flag]: true, vision_active: true, vision_open: 10, vision_start: 0 });
+    const sparse = sample(4, { vision_open: 10 });
+    for (const ledger of [original, sparse]) {
+      ledger.rounds[0][1] = 'self';
+      ledger.rounds[0][2] = 1;
+    }
+    const merged = mergeRoundLedger(original, sparse)!;
+    assert.equal(merged.rounds[0][12][flag], true);
+    assert.equal(funds(merged).total, null);
+  }
+  const initial = sample(4, { lee_normal: true });
+  const sold = sample();
+  sold.rounds[0][10].push([4, 1, 7, 192, '老鲤', 0]);
+  sold.rounds[0][5] = 7;
+  assert.equal(funds(mergeRoundLedger(initial, sold)!).total, 8);
+  const fight = sample();
+  fight.rounds[0][1] = 'self';
+  fight.rounds[0][2] = 1;
+  assert.equal(funds(mergeRoundLedger(initial, fight)!).total, 8);
+});
+
 test('same-length late packets retain the observed peak and settlement; escape and explicit zero override a kill', () => {
   const older = sample(4, { mlynar: 2, bounties: [{ inst: 8, enemy_id: 'e', coin: 2, status: 'confirmed' }] });
   const row = older.rounds[0];

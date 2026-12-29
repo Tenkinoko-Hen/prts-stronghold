@@ -950,6 +950,51 @@ public final class VpnCodecAndWireTest {
                 label + ": waves " + waves);
     }
 
+    private static JSONArray replayLedger(JSONObject frames, String steps) throws Exception {
+        BattleCaptureState.resetMatch();
+        StrongholdWireDecoder main = new StrongholdWireDecoder(), other = new StrongholdWireDecoder();
+        for (String name : steps.split(" ")) {
+            if (name.equals("interrupt")) {
+                BattleCaptureState.noteGameConnectionClosing();
+                continue;
+            }
+            boolean second = name.startsWith("B:");
+            acceptVectorFrame(second ? other : main, frames.getJSONObject(second ? name.substring(2) : name), name);
+            JSONObject poll = new JSONObject(BattleCaptureState.jsonForLivePoll(12345L)).getJSONObject("round_ledger");
+            check(poll.similar(snapshot().getJSONObject("round_ledger")), "cached ledger after " + name);
+        }
+        JSONArray rows = snapshot().getJSONObject("round_ledger").getJSONArray("rounds");
+        return rows.getJSONArray(rows.length() - 1);
+    }
+
+    private static void testLedgerContinuity(JSONObject frames, JSONObject sequences) throws Exception {
+        for (String key : new String[]{"oldThenNew", "wrongThenBuy", "redeliver"}) {
+            JSONArray row = replayLedger(frames, sequences.getString(key)), tx = row.getJSONArray(10);
+            check(row.getInt(5) == 4 && tx.length() == 2 && tx.getJSONArray(0).getInt(1) == -2
+                    && tx.getJSONArray(1).getInt(1) == -2, key);
+        }
+        check(replayLedger(frames, sequences.getString("oldThenNew") + " reset").getInt(5) == 0, "new match on old stream");
+        check(replayLedger(frames, "bought").getInt(5) == 6, "mid-join from 354");
+        String doll = sequences.getString("doll");
+        check(!replayLedger(frames, doll).getJSONObject(12).has("unknown_bonus"), "matched doll");
+        for (String replacement : new String[]{" ", " interrupt "}) {
+            check(replayLedger(frames, doll.replace(" useThrifty ", replacement)).getJSONObject(12)
+                    .getBoolean("unknown_bonus"), "missing doll persists across rounds");
+        }
+        for (String name : new String[]{"hp0", "hp310", "finished", "shopZero", "end20"})
+            check(replayLedger(frames, "zeroVision " + name).getInt(3) == 0, "eliminated " + name);
+        check(replayLedger(frames, "zeroVision negative").getInt(3) == 1, "unknown HP");
+        check(replayLedger(frames, "zeroVision hp310 recovered").getInt(3) == 1, "positive HP");
+        for (String suffix : new String[]{" temporary", " ten", " stack", " peak ten"}) {
+            JSONArray row = replayLedger(frames, sequences.getString("vision") + suffix);
+            JSONObject econ = row.getJSONObject(12);
+            check(econ.getInt("vision_open") == 9 && econ.has("vision_combat_crossed") == !suffix.equals(" temporary"),
+                    "permanent vision crossing " + suffix);
+            if (suffix.equals(" peak ten"))
+                check(row.getJSONArray(11).getJSONArray(0).getInt(3) == 17, "retain earlier temporary peak");
+        }
+    }
+
     private static void testSharedRoundLedger() throws Exception {
         StrongholdEnemyCatalog.loadStrongholdCatalogJson(new String(Files.readAllBytes(
                 Paths.get("electron/prts_battle_core/stronghold_catalog.json")), StandardCharsets.UTF_8));
@@ -970,6 +1015,7 @@ public final class VpnCodecAndWireTest {
             byte[] bad = wrapFrame(spec[0], new byte[spec[1] + 1]);
             check(new StrongholdWireDecoder().feed(1 - spec[0] % 2, bad, 0, bad.length).isEmpty(), "length: " + spec[0]);
         }
+        testLedgerContinuity(frames, fixture.getJSONObject("sequences"));
         JSONArray vectors = fixture.getJSONArray("vectors");
         for (int i = 0; i < vectors.length(); i++) {
             BattleCaptureState.resetMatch();

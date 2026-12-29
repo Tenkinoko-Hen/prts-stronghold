@@ -327,6 +327,7 @@ class RoundLedger:
         self.rows = {}
         self.dolls = dict(normal=0, gold=0)
         self.seen_bounties = set()
+        self.confirmed_purchases = set()
         self.revision = 0
         self.stream = None
         self.closed = False
@@ -347,6 +348,16 @@ class RoundLedger:
         self.pending.clear()
         self.shop = None
         self.candidate = ''
+
+    def interrupt(self):
+        self.disconnect()
+        if self.row and not self.closed:
+            self._mark_incomplete()
+
+    def _mark_incomplete(self):
+        self.incomplete = True
+        self.row['econ']['unknown_bonus'] = True
+        self.revision += 1
 
     def _clear_bonuses(self):
         self.dolls = dict(normal=0, gold=0)
@@ -435,6 +446,8 @@ class RoundLedger:
             item['o'] = base
             if bond == 'visiShip':
                 row['econ'].update(vision_start=item['s'], vision_open=base, vision_active=active or base > 0)
+        elif row['fighting'] and bond == 'visiShip' and item['o'] is not None and base // 10 > item['o'] // 10:
+            row['econ']['vision_combat_crossed'] = True
         self.live[ident] = (base, temp, active)
         if row['fighting'] and base + temp > item.get('p', -1):
             item.update(p=base + temp, pb=base, pt=temp)
@@ -532,7 +545,25 @@ class RoundLedger:
                 self.pending.pop(i)
                 self.row['tx'].append(tx)
                 self.revision += 1
+                return req
+
+    def _check_dolls(self, shop, consumed):
+        # 装备表还包含已穿戴的实例。只有无法由穿戴或 323 消费解释的消失才算漏采。
+        for inst, ident in self.shop['equips'].items():
+            if inst == consumed or inst in shop['equips']:
+                continue
+            if TRAP_BY_IDENTIFIER.get(ident, {}).get('trap_id') not in ('trap_1113_acarm113', 'trap_1116_acarm116'):
+                continue
+            if not any(inst in items for state in (self.shop, shop) for items in state['piece_equips'].values()):
+                self._mark_incomplete()
                 return
+
+    def _observe_alive(self, hp, finished):
+        if finished or (hp is not None and hp >= 0):
+            alive = not finished and hp > 0
+            if self.row['alive'] != alive:
+                self.row['alive'] = alive
+                self.revision += 1
 
     def _bounties(self, shop, event):
         entries = self.row['econ']['bounties']
@@ -604,6 +635,7 @@ class RoundLedger:
             return
         if mid == 300:
             if self.stream is not None and self.stream != stream:
+                self.confirmed_purchases.clear()
                 self._clear_bonuses()
                 self.incomplete = True
                 if self.row and self.row['r'] == event['round']:
@@ -615,6 +647,9 @@ class RoundLedger:
         shop = None
         if 'shops' in event:
             shop = next((s for s in event['shops'] if s['seat'] == seat and 'spent_total' in s), None)
+        status = event.get('player_status', {}).get(seat, {})
+        if mid == 310 and self.row:
+            self._observe_alive(status.get('hp'), status.get('finished'))
         if scene or shop:
             number = event['round'] if scene else shop['round']
             stage = event['phase'] if scene else 'prep'
@@ -622,14 +657,26 @@ class RoundLedger:
                 return
             if shop and shop['round'] != number:
                 shop = None
+            fresh = number not in self.rows
+            if mid == 354:
+                seq = event['req_seq']
+                if seq in self.confirmed_purchases:
+                    return
+                if self.shop and (fresh or self.row['stage'] not in self.PREP or not self._ack(mid, event, shop)):
+                    return
+                self.confirmed_purchases.add(seq)
             if shop and shop['skill_id']:
                 self.skill = shop['skill_id']
             if stage == 'loading':
                 return
-            fresh = number not in self.rows
+            hp = status.get('hp', shop['hp'] if shop else None)
+            finished = status.get('finished')
             if fresh:
-                hp = event.get('player_status', {}).get(seat, {}).get('hp', shop['hp'] if shop else None)
-                self._begin(number, stage, hp, shop if scene and stage in self.PREP else None)
+                if self.shop and shop:
+                    self._check_dolls(shop, None)
+                self._begin(number, stage, 0 if finished else hp, shop if scene and stage in self.PREP else None)
+            else:
+                self._observe_alive(hp, finished)
             row = self.row
             if not scene and row['stage'] not in self.PREP:
                 return
@@ -641,9 +688,10 @@ class RoundLedger:
             if not row['alive']:
                 return
             if shop and (row['stage'] in self.PREP or row['fighting']):
-                if not scene and self.shop:
-                    self._ack(mid, event, shop)
                 if row['stage'] in self.PREP or at_start:
+                    if self.shop:
+                        req = self._ack(mid, event, shop) if mid == 306 else None
+                        self._check_dolls(shop, req.get('equip_inst') if req else None)
                     self._balance(shop)
                 self._raw(shop['raw_bonds'], opening=fresh and row['start_coin'] is not None, at_start=at_start)
                 target = shop['display_params'].get('value_target')
@@ -659,6 +707,9 @@ class RoundLedger:
             return
         if self.row['stage'] in self.PREP:
             if mid in self.REQUESTS and self.shop:
+                if mid == 317 and (event['req_seq'] in self.confirmed_purchases or any(
+                        m == 317 and req['req_seq'] == event['req_seq'] for m, req in self.pending)):
+                    return
                 if mid != 331 or (mid, event) not in self.pending:
                     self.pending.append((mid, event))
             elif mid in (320, 332) and event['seat'] == seat:

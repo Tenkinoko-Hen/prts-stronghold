@@ -14,6 +14,7 @@ import {
   reportLeader,
   REPORT_SEATS,
   type BattleReport,
+  type ReportSeat,
   type SelfOperatorPeak,
 } from './battleReportData';
 import { isArchivedBattleReport } from './battleReports';
@@ -1421,6 +1422,19 @@ export function buildDpsReadout(
   };
 }
 
+export function telemetrySeatFilter(pick: number | 'all', seats: number[]) {
+  return pick !== 'all' && seats.length > 1 && seats.includes(pick) ? pick : 'all';
+}
+
+function cumulativeDuration(rounds: Record<number, CombatTelemetrySnapshot>) {
+  let seconds = 0;
+  for (const round of Object.values(rounds)) {
+    if (round.logicSeconds != null && round.logicSeconds > 0) seconds += round.logicSeconds;
+    else if (round.teamTotalDamage > 0 || round.operators.some(op => op.totalDamage > 0)) return null;
+  }
+  return seconds || null;
+}
+
 export function BattleReportTelemetry({ report, live }: { report?: BattleReport; live?: boolean }) {
   const desktopThemeId = useDesktopTheme();
   const [domThemeId, setDomThemeId] = useState<string>(() => (
@@ -1450,7 +1464,7 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
   const [caliber, setCaliber] = useState<TelemetryCaliber>('active');
   const [metric, setMetric] = useState<TelemetryMetricMode>('damage');
   const [roundPick, setSelectedRound] = useState<number | 'live'>('live');
-  const [seatFilter, setSeatFilter] = useState<number | 'all'>('all');
+  const [seatPick, setSeatFilter] = useState<number | 'all'>('all');
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
 
   const rootTele = report?.telemetry ?? null;
@@ -1480,6 +1494,7 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
   const midstream = activeSnap?.coverage === 'midstream';
   const allOperators = activeSnap?.operators ?? [];
   const multiSeats = [...new Set(allOperators.flatMap(o => (o.seat ? [o.seat] : [])))].sort((a, b) => a - b);
+  const seatFilter = telemetrySeatFilter(seatPick, multiSeats);
   const visibleOps = allOperators
     .filter(op => seatFilter === 'all' || op.seat === seatFilter)
     .filter(op => (metric === 'healing' ? op.healing > 0 || op.onField : op.totalDamage > 0 || op.onField))
@@ -1514,7 +1529,9 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
   const effectiveDisplayTotal = isCoopBossProtocolTele
     ? Math.max(totalMetricSum, activeSnap!.teamTotalDamage)
     : totalMetricSum;
-  const durationSec = activeSnap?.logicSeconds ?? null;
+  const cumulative = protocolBoss && selectedRound === 'live' && roundNumbers.length > 1;
+  // 旧战报的根时长可能只包含部分回合，必须按实际贡献伤害的回合复核。
+  const durationSec = cumulative ? cumulativeDuration(activeSnap.rounds) : activeSnap?.logicSeconds ?? null;
   const avgDps = durationSec && durationSec > 0 ? effectiveDisplayTotal / durationSec : null;
   const activeBossRoundNo = selectedRound !== 'live'
     ? selectedRound
@@ -1525,11 +1542,12 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
   const isBossDefeated = Boolean(
     activeBossRoundNo !== null && report.defeatedBossRounds.includes(activeBossRoundNo),
   );
-  const cumulative = protocolBoss && selectedRound === 'live' && roundNumbers.length > 1;
   // 根快照累计多轮，但曲线和血池只属于一轮；缺失时不能借上一轮的数据。
   const chartSnap = cumulative ? activeSnap.rounds[activeBossRoundNo] : activeSnap;
   const pool = chartSnap?.enemyPool;
-  const liveDps = live !== false && !isArchivedBattleReport(report) && report.livePhase !== 'end'
+  const connection = report.self === null ? undefined : report.playerConnStates?.[report.self as ReportSeat];
+  const liveDps = live !== false && connection !== 2 && connection !== 3
+    && !isArchivedBattleReport(report) && report.livePhase !== 'end'
     && !isBossDefeated && !activeBossRow?.bossEnded
     && (!protocolBoss || (report.current === activeBossRoundNo && report.livePhase === 'boss'));
   const dps = buildDpsReadout(chartSnap, seatFilter, liveDps, avgDps);

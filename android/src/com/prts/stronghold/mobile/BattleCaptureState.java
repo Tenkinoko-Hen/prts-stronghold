@@ -810,7 +810,7 @@ final class BattleCaptureState {
         stateVersion++;
         if (!active || !running) {
             sessionFresh = false;
-            ledger.disconnect();
+            ledger.interrupt();
             // OverlayFrameState retains these exact entries until a new live shelf arrives.
             awaitingFreshShelf = true;
         }
@@ -1104,7 +1104,7 @@ final class BattleCaptureState {
 
     private static final class LedgerRound {
         final int number;
-        final Boolean alive;
+        Boolean alive;
         final Integer start;
         Integer receipt, coin, spent, upgrade, refresh;
         String stage;
@@ -1117,10 +1117,10 @@ final class BattleCaptureState {
         final Map<String, Map<String, Object>> bountyCandidates = new HashMap<>();
         final Set<Integer> kills = new HashSet<>();
 
-        LedgerRound(int number, String stage, Integer hp, Integer opening, int normal, int gold) {
+        LedgerRound(int number, String stage, Boolean alive, Integer opening, int normal, int gold) {
             this.number = number;
             this.stage = stage;
-            alive = hp == null || hp < 0 ? null : hp > 0;
+            this.alive = alive;
             start = Boolean.TRUE.equals(alive) ? opening : null;
             econ.put("mlynar", JSONObject.NULL);
             econ.put("greed_normal", 0);
@@ -1153,6 +1153,8 @@ final class BattleCaptureState {
                     econ.put("vision_open", base);
                     econ.put("vision_active", active || base > 0);
                 }
+            } else if (fighting && "visiShip".equals(id) && item.open != null && base / 10 > item.open / 10) {
+                econ.put("vision_combat_crossed", true);
             }
             item.base = base;
             item.temp = temp;
@@ -1236,11 +1238,23 @@ final class BattleCaptureState {
         final JSONArray history = new JSONArray();
         final List<StrongholdWireDecoder.Event> pending = new ArrayList<>();
         final Set<Integer> seen = new HashSet<>();
+        final Set<Integer> confirmedPurchases = new HashSet<>();
+        final Set<Object> retiredStreams = new HashSet<>();
 
         void disconnect() {
             pending.clear();
             shop = null;
             candidate = "";
+        }
+
+        void interrupt() {
+            disconnect();
+            if (row != null && !closed) markIncomplete();
+        }
+
+        void markIncomplete() {
+            incomplete = true;
+            row.econ.put("unknown_bonus", true);
         }
 
         void clearBonuses() {
@@ -1437,7 +1451,7 @@ final class BattleCaptureState {
             return true;
         }
 
-        void ack(StrongholdWireDecoder.Event ev) {
+        StrongholdWireDecoder.Event ack(StrongholdWireDecoder.Event ev) {
             for (int i = 0; i < pending.size(); i++) {
                 StrongholdWireDecoder.Event req = pending.get(i);
                 Map<String, Object> tx = new LinkedHashMap<>();
@@ -1454,8 +1468,30 @@ final class BattleCaptureState {
                 } else continue;
                 pending.remove(i);
                 row.tx.add(tx);
+                return req;
+            }
+            return null;
+        }
+
+        void checkDolls(StrongholdWireDecoder.Event ev, StrongholdWireDecoder.Event matched) {
+            Map<Integer, Integer> inventory = ev.equipInstToIdentBySeat.get(seat);
+            for (Map.Entry<Integer, Integer> item : shop.equipInstToIdentBySeat.get(seat).entrySet()) {
+                int inst = item.getKey();
+                if (inventory.containsKey(inst) || (matched != null && matched.messageId == 323 && matched.equipInst == inst))
+                    continue;
+                String trap = StrongholdEnemyCatalog.trapIdForIdent(item.getValue());
+                if (!"trap_1113_acarm113".equals(trap) && !"trap_1116_acarm116".equals(trap)) continue;
+                if (shop.pieceEquipsBySeat.get(seat).values().stream().anyMatch(items -> items.contains(inst))
+                        || ev.pieceEquipsBySeat.get(seat).values().stream().anyMatch(items -> items.contains(inst))) continue;
+                markIncomplete();
                 return;
             }
+        }
+
+        Boolean alive(StrongholdWireDecoder.Event ev) {
+            if (Boolean.TRUE.equals(ev.finishedBySeat.get(seat))) return false;
+            Integer hp = ev.hpBySeat.get(seat);
+            return hp == null || hp < 0 ? null : hp > 0;
         }
 
         void bounty(StrongholdWireDecoder.PrepEnemy enemy, int instance) {
@@ -1524,15 +1560,22 @@ final class BattleCaptureState {
             String stage = scene ? ev.phase : "prep";
             if (number < 1 || number > 15 || (row != null && number < row.number)) return;
             if (economy != null && economy.round != number) economy = null;
+            boolean fresh = row == null || row.number != number;
+            if (ev.messageId == 354) {
+                if (confirmedPurchases.contains(ev.reqSeq)) return;
+                if (shop != null && (fresh || !row.preparing() || ack(ev) == null)) return;
+                confirmedPurchases.add(ev.reqSeq);
+            }
             String currentSkill = ev.skillIdBySeat.getOrDefault(seat, "");
             if (economy != null && !currentSkill.isEmpty()) skill = currentSkill;
             if ("loading".equals(stage)) return;
-            boolean fresh = row == null || row.number != number;
+            Boolean observed = alive(ev);
             if (fresh) {
+                if (shop != null && economy != null) checkDolls(ev, null);
                 pending.clear();
                 shop = null;
                 boolean opening = scene && ("prep".equals(stage) || "special_prep".equals(stage));
-                LedgerRound next = new LedgerRound(number, stage, ev.hpBySeat.get(seat),
+                LedgerRound next = new LedgerRound(number, stage, observed,
                     opening && economy != null && economy.spentTotal == 0 ? economy.coin : null, normal, gold);
                 if (row != null) {
                     if (number == row.number + 1) row.receipt = next.start;
@@ -1542,7 +1585,7 @@ final class BattleCaptureState {
                 incomplete |= next.start == null || number != history.length() + 1;
                 next.econ.put("unknown_bonus", incomplete);
                 row = next;
-            }
+            } else if (observed != null) row.alive = observed;
             if (!scene && !row.preparing()) return;
             boolean combat = "self".equals(stage) || "assist".equals(stage) || "boss".equals(stage);
             boolean atStart = scene && ("self".equals(stage) || "boss".equals(stage)) && !row.fighting;
@@ -1553,8 +1596,10 @@ final class BattleCaptureState {
             }
             if (!Boolean.TRUE.equals(row.alive)) return;
             if (economy != null && (row.preparing() || row.fighting)) {
-                if (!scene && shop != null) ack(ev);
-                if (row.preparing() || atStart) balance(ev, economy);
+                if (row.preparing() || atStart) {
+                    if (shop != null) checkDolls(ev, ev.messageId == 306 ? ack(ev) : null);
+                    balance(ev, economy);
+                }
                 row.observe(economy.bonds, fresh && row.start != null, atStart, false);
                 if (!"special_prep".equals(row.stage) && economy.valueTarget != null && economy.valueTarget[0] >= 0)
                     row.econ.put("mlynar", Math.min(3, economy.valueTarget[0]));
@@ -1590,10 +1635,13 @@ final class BattleCaptureState {
                 if (choices.size() == 1) candidate = choices.iterator().next();
             }
             if (selfSeat < 1 || selfSeat > 4 || (seat != 0 && seat != selfSeat)) return;
-            if (stream != null && ev.stream != stream && mid != 300) return;
+            if (stream != null && ev.stream != stream && (mid != 300 || retiredStreams.contains(ev.stream))) return;
             seat = selfSeat;
             if (mid == 300) {
                 if (stream != null && stream != ev.stream) {
+                    // 仅本局作废旧连接标记；另一局的 300 已由 clearMatch 创建新账本。
+                    retiredStreams.add(stream);
+                    confirmedPurchases.clear();
                     clearBonuses();
                     incomplete = true;
                     if (row != null && row.number == ev.round) {
@@ -1610,10 +1658,19 @@ final class BattleCaptureState {
             boolean scene = mid == 300 || mid == 302;
             StrongholdWireDecoder.Economy economy = ev.economy.get(seat);
             if (scene || economy != null) snapshot(ev, economy, scene);
+            if (mid == 310 && row != null) {
+                Boolean observed = alive(ev);
+                if (observed != null && !observed.equals(row.alive)) {
+                    row.alive = observed;
+                    stateVersion++;
+                }
+            }
             if (row == null || !Boolean.TRUE.equals(row.alive)) return;
             if (row.preparing()) {
                 if (shop != null && (mid == 315 || mid == 317 || mid == 319 || mid == 321 || mid == 323
                         || mid == 325 || mid == 331)) {
+                    if (mid == 317 && (confirmedPurchases.contains(ev.reqSeq)
+                            || pending.stream().anyMatch(req -> req.messageId == 317 && req.reqSeq == ev.reqSeq))) return;
                     if (mid == 331) for (StrongholdWireDecoder.Event req : pending)
                         if (req.messageId == 331 && req.option == ev.option) return;
                     pending.add(ev);
@@ -3666,7 +3723,7 @@ final class BattleCaptureState {
     }
 
     static synchronized void noteGameConnectionClosing() {
-        ledger.disconnect();
+        ledger.interrupt();
         if (!overlayFrame().inMatch()) return;
         overlayPresence = OverlayPresence.SUSPECT;
         stateVersion++;
@@ -3674,7 +3731,7 @@ final class BattleCaptureState {
     }
 
     static synchronized void noteGameConnectionClosed() {
-        ledger.disconnect();
+        ledger.interrupt();
         ambiguousSpawnPreviews = null;
         if (currentRound <= 0 || "idle".equals(phase) || "end".equals(phase)) return;
         phase = "end";

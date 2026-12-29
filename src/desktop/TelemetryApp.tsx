@@ -1275,7 +1275,7 @@ export default function TelemetryApp({
               )}
               {(activeTab === 'telemetry' || visitedTabs.has('telemetry')) && (
                 <LiteTabPanel active={activeTab === 'telemetry'}>
-                  <BattleReportTelemetry key={key} report={report} />
+                  <BattleReportTelemetry key={key} report={report} live={liveView && !restarting} />
                 </LiteTabPanel>
               )}
               {(activeTab === 'boss' || visitedTabs.has('boss')) && (

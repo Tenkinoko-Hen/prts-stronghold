@@ -4,10 +4,11 @@ import { register } from 'node:module';
 import test from 'node:test';
 import { createElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { MetaCompGuide } from '../data/strongholdData';
+import { META_COMPS, type MetaCompGuide } from '../data/strongholdData';
 import { PACT_WEAPONS } from '../data/pactEncyclopedia';
 import { evaluateCompUnderBans } from '../utils/tacticalLogic';
 import { buildStaticCompGuideTacticalBrief } from './compGuideTacticalBrief';
+import { createDefaultWorkshopLineup, workshopLineupToMetaCompGuide } from './lineupWorkshopModel';
 import type { WorkshopLineup } from '../shared/lineupSchema';
 import { readBattleReport, type BattleReport } from './battleReportData';
 import type { ShopGood } from './combatTelemetry';
@@ -101,7 +102,7 @@ function verifiedRollPct(odds: ReturnType<typeof computeOperatorOdds>): string {
   assert.ok(odds.oddsReliable);
   return (odds.perRollProb * 100).toFixed(1);
 }
-const { filterActiveCovenantsByBans, resolveCompTransitionResetId } = await import('./useShopOverlayController');
+const { filterActiveCovenantsByBans, resolveCompTransitionResetId, useShopOverlayController } = await import('./useShopOverlayController');
 const { GameOverlayApp, buildDemoOverlayPayload, resolveOverlayEnvelopeUiScale } = await import('./GameOverlayApp');
 const { CATALOG_EQUIPS, ShopTargetInlineBar, ShopTargetModal } = await import('./ShopTargetModal');
 const { AppErrorBoundary } = await import('../components/AppErrorBoundary');
@@ -804,6 +805,163 @@ test('deriveCompShopTargets stage-scopes 3-phase comps (速五乌萨斯 style), 
   for (const endgame of ['塔露拉', '冻河', '怒潮凛冬', '魔王', '变形同构体']) {
     assert.equal(r5Names.has(endgame), true, `${endgame} should unlock at Phase 2 / 4本`);
   }
+});
+
+function earlyLevelComp(): MetaCompGuide {
+  const phase = { covenantTarget: '', keyActions: [], benchOperators: [] };
+  return makeSampleComp({
+    coverOps: ['涤火杰西卡', '塔露拉', '莎草'],
+    banPolicy: { criticalOperators: ['真理', '佩佩'] },
+    equipmentTips: [],
+    roundPace: [{ round: 1, tier: 2, action: '' }, { round: 5, tier: 4, action: '' }],
+    phases: [
+      { ...phase, phaseName: '起步', rounds: '1~4', shopTier: '二本',
+        fieldOperators: [{ name: '拜松', tier: 'I', role: '核心' }, { name: '砾', tier: 'II', role: '卡普通' }],
+        benchOperators: [{ name: '铸铁', tier: 'II', note: '' }] },
+      { ...phase, phaseName: '过渡', rounds: '5~7', shopTier: '四本',
+        fieldOperators: [
+          { name: '仇白', tier: 'IV', role: '主C' }, { name: '冻河', tier: 'V', role: '核心' },
+          { name: '华法琳', tier: 'IV', role: '挂件' }, { name: '莎草', tier: 'II', role: '上阵', note: '卡普通' },
+        ], benchOperators: [{ name: '云迹', tier: 'II', note: '' }] },
+      { ...phase, phaseName: '成型', rounds: '8~10', shopTier: '五本',
+        fieldOperators: [
+          { name: '乌啾', tier: 'III', role: '核心' }, { name: '涤火杰西卡', tier: 'IV', role: '上阵' },
+          { name: '流明', tier: 'IV', role: '挂件' }, { name: '砾', tier: 'II', role: '核心' },
+          { name: '鸿雪', tier: 'V', role: '上阵' },
+        ], benchOperators: [{ name: '真理', tier: 'II', note: '' }, { name: '深靛', tier: 'I', note: '勿合' }] },
+      { ...phase, phaseName: '终局', rounds: '11~15', shopTier: '六本',
+        fieldOperators: [
+          { name: '圣聆初雪', tier: 'V', role: '主C' }, { name: '佩佩', tier: 'V', role: '上阵' },
+          { name: '塔露拉', tier: 'VI', role: '核心' }, { name: '魔王', tier: 'VI', role: '上阵' },
+        ] },
+    ],
+  });
+}
+
+test('提前升本仅放行可购的远期核心和挂件，紧邻核心仍能预判，禁选和勿合不失效', () => {
+  const comp = earlyLevelComp();
+  const input = { comp, hasExplicitComp: true, round: 3, productMode: 'full' as const };
+  const targets = (liveShopLevel?: number) => deriveCompShopTargets({ ...input, liveShopLevel });
+  assert.deepEqual(targets().map(t => t.name), ['拜松', '砾', '仇白', '莎草', '铸铁']);
+  assert.deepEqual(targets(2), targets());
+  assert.deepEqual(targets(1), targets());
+  const four = targets(4);
+  assert.deepEqual(four.map(t => t.name), [
+    '拜松', '砾', '仇白', '冻河', '乌啾', '涤火杰西卡', '真理', '铸铁', '华法琳', '莎草', '云迹', '流明', '深靛',
+  ]);
+  assert.deepEqual(four.filter(t => t.mode === 'hold').map(t => t.name), ['砾', '莎草', '深靛']);
+  assert.deepEqual(four.filter(t => t.mode === 'key').map(t => t.name), ['拜松', '仇白', '冻河', '乌啾', '涤火杰西卡', '真理']);
+  const hold = { char_id: 'char_4139_papyrs', name: '莎草', tier: 2 };
+  const report = makeLiveReport({ shopLevel: 4, deployed: [hold, hold], shopGoods: [
+    { ...hold, kind: 'operator', slot: 0, price: 2, frozen: false },
+    { char_id: 'char_4042_lumen', name: '流明', tier: 4, kind: 'operator', slot: 1, price: 4, frozen: false },
+  ] });
+  const payload = buildGameOverlayPayload({ ...input, report, live: true, targets: four,
+    prefs: { ...DEFAULT_SHOP_OVERLAY_PREFS, autoTriple: true } });
+  assert.deepEqual(Object.fromEntries(payload.shopMarkers.map(m => [m.name, m.badge])), { 莎草: '勿合', 流明: '拿牌' });
+  const five = targets(5);
+  assert.deepEqual(five.filter(t => t.tier >= 5).map(t => [t.name, t.mode]),
+    [['冻河', 'key'], ['圣聆初雪', 'key'], ['佩佩', 'key'], ['鸿雪', 'track']]);
+  const banned = deriveCompShopTargets({ ...input, liveShopLevel: 5,
+    bannedOperators: ['乌啾', 'char_171_bldsk'], bannedCovenants: ['灵巧', '奇迹'] });
+  assert.deepEqual(banned, five.filter(t => !['乌啾', '华法琳', '云迹'].includes(t.name)));
+  comp.coverOps!.push('拜松');
+  const sold = deriveCompShopTargets({ ...input, round: 5, liveShopLevel: 5 });
+  assert.ok(!sold.some(t => t.name === '拜松'));
+  // 紧邻阶段非核心的封面高阶牌受实盘本数限制，4 本不得借 lookaheadMaxTier 提前塞入 T6 遥
+  comp.phases[1].fieldOperators.push({ name: '遥', tier: 'VI', role: '上阵' });
+  comp.coverOps!.push('遥');
+  assert.ok(!targets(4).some(t => t.name === '遥'));
+  assert.equal(targets(6).find(t => t.name === '遥')?.mode, 'key');
+});
+
+test('提前升本满 24 席时，后续挂件只能占当前主力、核心、整备区和其余装备之后的空位', () => {
+  const comp = earlyLevelComp();
+  const current = comp.phases[0];
+  current.fieldOperators[0].note = '精准狙击镜、炎国短刀、萨尔贡浓茶、坚守盾牌';
+  const extras = ['折桠', '烈夏', '星极', '哈洛德', '幽灵鲨', '白铁', '海沫', '蓝毒', '风絮', '耶拉', '罗比菈塔'];
+  current.fieldOperators.push(...extras.map(name => ({ name, tier: 'II', role: '上阵' })));
+  const input = { comp, hasExplicitComp: true, round: 3, liveShopLevel: 4, productMode: 'full' as const };
+  const full = deriveCompShopTargets(input);
+  assert.equal(full.length, 24);
+  assert.deepEqual(full.map(t => t.name), [
+    '拜松', '砾', ...extras, '精准狙击镜', '炎国短刀', '仇白', '冻河', '乌啾', '涤火杰西卡', '真理',
+    '铸铁', '萨尔贡浓茶', '坚守盾牌', '华法琳',
+  ]);
+  current.fieldOperators.push({ name: '夜烟', tier: 'I', role: '上阵' });
+  assert.deepEqual(deriveCompShopTargets(input).map(t => t.name), [
+    ...full.slice(0, 13).map(t => t.name), '夜烟', ...full.slice(13, -1).map(t => t.name),
+  ]);
+});
+
+test('工坊后期装备按实盘本数解封：排除早期专属、隐藏和当期缓买，保留重用、勿合及四件上限', t => {
+  const lineup = createDefaultWorkshopLineup();
+  const [past, active, later] = lineup.stages;
+  const unit = (opId: string, tier: number, equips: string[]) => ({ opId, tier, equips, skill: 1 as const, isCore: false, note: '' });
+  past.units = [unit('拜松', 1, ['维式重锤', '萨尔贡浓茶'])];
+  active.gearNote = '不要买精准狙击镜';
+  active.units = [unit('星极', 2, ['炎国短刀'])];
+  later.units = [{ ...unit('莎草', 2, ['精准狙击镜', '萨尔贡浓茶', '信标', '终极维式重锤']), elite: 1 }];
+  later.gearNote = '谢拉格不融冰；无炎国短刀时改买动能轰击弩';
+  lineup.coverOps = ['莎草', '拜松'];
+  const comp = workshopLineupToMetaCompGuide(lineup);
+  const input = { comp, hasExplicitComp: true, round: 3, productMode: 'full' as const };
+  const derive = (liveShopLevel: number, workshopLineup?: WorkshopLineup) =>
+    deriveCompShopTargets({ ...input, liveShopLevel, workshopLineup });
+  const equips = (targets: ShopTargetEntry[]) => targets.filter(t => t.kind === 'equip').map(t => t.name);
+  assert.deepEqual(equips(derive(3, lineup)), ['炎国短刀']);
+  for (const ws of [lineup, undefined]) {
+    const four = derive(4, ws);
+    assert.deepEqual(equips(four), ['炎国短刀', '萨尔贡浓茶', '谢拉格不融冰']);
+    assert.equal(four.find(t => t.name === '莎草')?.mode, 'hold');
+    assert.ok(!four.some(t => t.name === '拜松'));
+    assert.deepEqual(equips(derive(5, ws)), ['炎国短刀', '萨尔贡浓茶', '信标', '谢拉格不融冰']);
+    assert.deepEqual(equips(derive(6, ws)), ['炎国短刀', '萨尔贡浓茶', '信标', '终极维式重锤']);
+  }
+  const hidden = PACT_WEAPONS.find(w => w.name === '信标')!;
+  const prev = hidden.hideInShop;
+  t.after(() => { hidden.hideInShop = prev; });
+  hidden.hideInShop = true;
+  assert.deepEqual(equips(derive(6, lineup)), ['炎国短刀', '萨尔贡浓茶', '终极维式重锤', '谢拉格不融冰']);
+  comp.phases[2].fieldOperators[0].note = '';
+  assert.equal(derive(4, lineup).find(t => t.name === '莎草')?.mode, 'hold', '工坊 elite=1 优先于封面推荐');
+});
+
+test('本人阵容包缺失时，控制器、选牌弹窗和 HUD 顶栏都按本人 shop_levels 提前放行，不借用队友本数', () => {
+  const comp = earlyLevelComp();
+  const hudProbe = META_COMPS.map(c => {
+    const base = new Set(deriveCompShopTargets({ comp: c, hasExplicitComp: true, round: 3, productMode: 'full' }).map(t => t.name));
+    const added = deriveCompShopTargets({ comp: c, hasExplicitComp: true, round: 3, liveShopLevel: 4, productMode: 'full' })
+      .find(t => t.kind === 'operator' && !base.has(t.name));
+    return added ? { comp: c, op: added.name } : null;
+  }).find((item): item is { comp: MetaCompGuide; op: string } => Boolean(item));
+  assert.ok(hudProbe, '应存在 R3 提前升 4 本解锁新干员的内置阵容');
+  const render = (levels: Record<number, number>) => withMockBrowser(() => {
+    const raw = { capture: { match: 9001, round: 3, self: 2, phase: 'prep' },
+      players: { 1: 'A', 2: 'B' }, rounds: { 3: { phase: 'prep' } }, lineups: {}, shop_levels: levels };
+    const report = readBattleReport(raw);
+    assert.equal(report.lineups[2], undefined);
+    const props = { hasExplicitComp: true, comp, round: 3, productMode: 'full' as const };
+    function Probe() {
+      const { resolvedTargets } = useShopOverlayController({ ...props, isLive: true, liveReport: report });
+      return createElement('output', null, resolvedTargets.map(t => t.name).join(','));
+    }
+    const bar = renderToStaticMarkup(createElement(Probe));
+    const modal = renderToStaticMarkup(createElement(ShopTargetModal, { ...props, open: true, onClose: () => {}, report }));
+    const hud = renderToStaticMarkup(createElement(HudStripApp, {
+      ribbonV2: true, initialExpanded: true, initialRibbonTab: 'targets',
+      previewState: { open: true, locked: false, leftMode: 'off', scale: 'md', shortcut: '', shortcutAvailable: false,
+        status: 'listening', report: raw, guide: { round: 3, selectedCompId: hudProbe.comp.id, compTitle: hudProbe.comp.title,
+          paceTip: '', suggestedOperators: [] } },
+    }));
+    return [
+      bar.includes('流明'),
+      modal.includes('class="st-pill-name">流明</span>'),
+      hud.includes(`class="d-hud-v2-target-pill-name">${hudProbe.op}</span>`),
+    ];
+  });
+  assert.deepEqual(render({ 1: 2, 2: 4 }), [true, true, true]);
+  assert.deepEqual(render({ 1: 5 }), [false, false, false]);
 });
 
 test('deriveCompShopTargets drops sold Phase-1 transition units at Phase 2, caps equips <= 4, and excludes hideInShop weapons', () => {

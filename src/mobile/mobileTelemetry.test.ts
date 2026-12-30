@@ -506,6 +506,38 @@ test('Full 自由选牌与 Lite 的当局星标不进入旧壳常驻名单，保
   }
 });
 
+test('Android 跟阵提前升本仅下发已可购的远期核心、挂件和装备，保留勿合与禁选', async () => {
+  const { buildAndroidShopTargetsPayload } = await import('./MobileShopTargetSheet');
+  const { createDefaultWorkshopLineup, workshopLineupToMetaCompGuide } = await import('../desktop/lineupWorkshopModel');
+  const { createEmptyShopTargetUserState } = await import('../desktop/shopTargetStore');
+  const lineup = createDefaultWorkshopLineup();
+  const [first, next, last] = lineup.stages;
+  const unit = (opId: string, tier: number, isCore = false) =>
+    ({ opId, tier, isCore, skill: 1 as const, note: '', equips: [] });
+  Object.assign(first, { endRound: 4, recommendedLevel: 2, units: [unit('拜松', 1, true)] });
+  next.startRound = 5;
+  next.units = [unit('仇白', 4, true), unit('华法琳', 4), { ...unit('云迹', 2), elite: 1 }];
+  last.units = [
+    { ...unit('涤火杰西卡', 4, true), equips: ['谢拉格不融冰'] }, unit('流明', 4),
+    { ...unit('佩佩', 5, true), equips: ['信标'] }, { ...unit('塔露拉', 6, true), equips: ['终极维式重锤'] },
+  ];
+  const input = { comp: workshopLineupToMetaCompGuide(lineup), matchSerial: 777, productMode: 'full' as const,
+    enabled: true, userState: createEmptyShopTargetUserState(), bannedCovenants: [], bannedOperators: [] };
+  const normal = buildAndroidShopTargetsPayload({ ...input, round: 2, liveShopLevel: 2 });
+  assert.deepEqual(normal.coreNames, ['拜松', '仇白']);
+  assert.deepEqual([...normal.transitionNames, ...normal.holdNames], []);
+  const four = buildAndroidShopTargetsPayload({ ...input, round: 3, liveShopLevel: 4 });
+  assert.deepEqual(four.coreNames, ['拜松', '仇白', '涤火杰西卡']);
+  assert.deepEqual(four.transitionNames, ['华法琳', '流明']);
+  assert.deepEqual(four.holdNames, ['云迹']);
+  assert.deepEqual(four.equipNames, ['谢拉格不融冰']);
+  const five = buildAndroidShopTargetsPayload({ ...input, round: 3, liveShopLevel: 5, bannedOperators: ['华法琳'] });
+  assert.deepEqual(five.coreNames, ['拜松', '仇白', '涤火杰西卡', '佩佩']);
+  assert.deepEqual(five.transitionNames, ['流明']);
+  assert.deepEqual(five.holdNames, ['云迹']);
+  assert.deepEqual(five.equipNames, ['谢拉格不融冰', '信标']);
+});
+
 test('Android Full/Lite 仅下发本席有效禁选，公共池目标保留在描框载荷中', async () => {
   const { buildAndroidShopTargetsPayload } = await import('./MobileShopTargetSheet');
   const { createEmptyShopTargetUserState } = await import('../desktop/shopTargetStore');

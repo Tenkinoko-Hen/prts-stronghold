@@ -638,8 +638,9 @@ const ShopTargetModalOpen: React.FC<ShopTargetModalProps> = ({
   );
 
   const selfSeat = report ? (report.self ?? (report.deckPool?.isSingle ? 1 : null)) : null;
-  const selfLineup = selfSeat !== null ? report?.lineups?.[selfSeat] : undefined;
-  const liveShopLevel = selfLineup?.shopLevel ?? null;
+  const liveShopLevel = selfSeat !== null
+    ? report?.lineups?.[selfSeat]?.shopLevel ?? report?.shopLevels?.[selfSeat] ?? null
+    : null;
   const effectiveRound = round ?? report?.current ?? 1;
   const showCompSync = isFullMode && hasExplicitComp && Boolean(comp);
   const activeCompId = showCompSync && comp?.id ? comp.id : undefined;

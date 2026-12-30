@@ -43,6 +43,9 @@ test('条件佩戴与佩戴后卸下不同，不能误伤前一件默认装', ()
     ['plain', 'equipped-caveat']);
   assert.equal(scan('治疗吃紧时卸下源石溶剂')[0].caveat, 'equipped-caveat');
   assert.equal(scan('不退者之盾防晕，治疗吃紧时不带源石溶剂')[0].caveat, 'plain');
+  assert.deepEqual(scan('无维式重锤时改买可靠怀表').map(h => [h.name, h.caveat]), [
+    ['维式重锤', 'deny'], ['可靠怀表', 'conditional'],
+  ]);
   assert.deepEqual(createEquipScanner([])('任意装备'), []);
 });
 

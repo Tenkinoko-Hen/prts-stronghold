@@ -246,7 +246,9 @@ export function useShopOverlayController(options: UseShopOverlayControllerOption
 
   const matchKey = useMemo(() => buildDeckMatchKey(liveReport), [liveReport]);
   const selfSeat = liveReport ? (liveReport.self ?? (liveReport.deckPool?.isSingle ? 1 : null)) : null;
-  const liveShopLevel = selfSeat !== null ? (liveReport?.lineups?.[selfSeat]?.shopLevel ?? null) : null;
+  const liveShopLevel = selfSeat !== null
+    ? liveReport?.lineups?.[selfSeat]?.shopLevel ?? liveReport?.shopLevels?.[selfSeat] ?? null
+    : null;
   const syncRound = isLive
     ? (liveRound && liveRound >= 1
       ? liveRound

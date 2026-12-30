@@ -4,7 +4,7 @@ import { PACT_ALL_OPERATORS, PACT_WEAPONS, type PactOperator, type PactWeapon } 
 import type { MetaCompGuide } from '../data/strongholdData';
 import type { WorkshopLineup, WorkshopStage, WorkshopUnit } from '../shared/lineupSchema';
 import { createEquipScanner, isDefaultEquip, nonDefaultEquipNames } from '../shared/equipCaveat';
-import { phaseGearNote } from '../components/guidePresentation';
+import { fieldEquipNames, phaseGearNote } from '../components/guidePresentation';
 import { shopSceneReasonText, type ShopSceneReason } from '../shared/overlaySceneReasons';
 import type { BattleReport } from './battleReportData';
 import type { DeckPoolOperator } from './combatTelemetry';
@@ -1919,6 +1919,7 @@ export function deriveCompShopTargets(input: DeriveCompShopTargetsInput): ShopTa
   const effectiveLiveShopLevel = typeof input.liveShopLevel === 'number' && Number.isFinite(input.liveShopLevel)
     ? Math.max(1, Math.min(6, Math.trunc(input.liveShopLevel)))
     : 0;
+  const aheadOfPace = effectiveLiveShopLevel > recommendedTier;
   const lookaheadMaxTier = Math.min(6, Math.max(recommendedTier, effectiveLiveShopLevel) + 2);
 
   // Build sets of explicit core, key, hold (elite === 1 / 卡普通), and stage-scoped operators
@@ -1928,6 +1929,8 @@ export function deriveCompShopTargets(input: DeriveCompShopTargetsInput): ShopTa
   const earlierPhaseOps = new Set<string>();
   const currentPhaseOps = new Set<string>();
   const nextPhaseOps = new Set<string>();
+  const laterPhaseOps = new Set<string>();
+  const futureHolds = new Set<string>();
   const registerName = (target: Set<string>, raw?: string) => {
     if (!raw) return;
     const norm = normalizeOperatorName(raw);
@@ -1946,38 +1949,45 @@ export function deriveCompShopTargets(input: DeriveCompShopTargetsInput): ShopTa
     return false;
   };
 
+  const phaseBucket = (offset: number) => {
+    if (offset < 0) return earlierPhaseOps;
+    if (offset === 0) return currentPhaseOps;
+    if (offset === 1) return nextPhaseOps;
+    return aheadOfPace ? laterPhaseOps : null;
+  };
   for (let i = 0; i < comp.phases.length; i++) {
     const phase = comp.phases[i];
-    const bucket = i < phaseIndex
-      ? earlierPhaseOps
-      : i === phaseIndex
-        ? currentPhaseOps
-        : i === phaseIndex + 1
-          ? nextPhaseOps
-          : null;
+    const bucket = phaseBucket(i - phaseIndex);
     if (!bucket) continue;
-    for (const op of phase.fieldOperators) registerName(bucket, op.name);
-    for (const op of phase.benchOperators) registerName(bucket, op.name);
+    for (const op of [...phase.fieldOperators, ...phase.benchOperators]) {
+      registerName(bucket, op.name);
+      if (aheadOfPace && i > phaseIndex) {
+        const role = 'role' in op ? op.role : '';
+        if (COMP_HOLD_NOTE_RE.test(`${role} ${op.note ?? ''}`) || role === 'hold') registerName(futureHolds, op.name);
+      }
+    }
   }
   if (workshopLineup?.stages?.length) {
     for (let i = 0; i < workshopLineup.stages.length; i++) {
-      const bucket = i < activeStageIdx
-        ? earlierPhaseOps
-        : i === activeStageIdx
-          ? currentPhaseOps
-          : i === activeStageIdx + 1
-            ? nextPhaseOps
-            : null;
+      const bucket = phaseBucket(i - activeStageIdx);
       if (!bucket) continue;
-      for (const unit of workshopLineup.stages[i].units) registerName(bucket, unit.opId);
+      for (const unit of workshopLineup.stages[i].units) {
+        registerName(bucket, unit.opId);
+        if (aheadOfPace && i > activeStageIdx && (unit.elite === 1 || COMP_HOLD_NOTE_RE.test(unit.note))) {
+          registerName(futureHolds, unit.opId);
+        }
+      }
     }
   }
 
   const isFinalPhase = comp.phases.length === 0 || phaseIndex === comp.phases.length - 1;
   const shouldIncludeKeyRef = (raw?: string): boolean => {
     if (!raw) return false;
-    if (comp.phases.length === 0) return true;
-    if (hasNameInSet(currentPhaseOps, raw) || hasNameInSet(nextPhaseOps, raw)) return true;
+    if (hasNameInSet(currentPhaseOps, raw)) return true;
+    // 提前升本时按后续阶段的实际等阶、勿合标记处理封面和刚需，不能只凭名字预判。
+    if (hasNameInSet(nextPhaseOps, raw)) return !aheadOfPace;
+    if (hasNameInSet(laterPhaseOps, raw)) return false;
+    if (!aheadOfPace && comp.phases.length === 0) return true;
     if (isFinalPhase && !hasNameInSet(earlierPhaseOps, raw)) return true;
     return false;
   };
@@ -2028,18 +2038,28 @@ export function deriveCompShopTargets(input: DeriveCompShopTargetsInput): ShopTa
     }
   }
 
-  for (const name of comp.coverOps ?? []) {
-    if (shouldIncludeKeyRef(name)) registerName(keyNormNames, name);
+  const immediateKeyRefs: string[] = [];
+  const futureKeyRefs = new Set<string>();
+  for (const name of [...(comp.coverOps ?? []), ...(comp.banPolicy?.criticalOperators ?? [])]) {
+    if (shouldIncludeKeyRef(name)) {
+      immediateKeyRefs.push(name);
+      registerName(keyNormNames, name);
+    } else if (aheadOfPace) {
+      registerName(futureKeyRefs, name);
+    }
   }
-  for (const name of comp.banPolicy?.criticalOperators ?? []) {
-    if (shouldIncludeKeyRef(name)) registerName(keyNormNames, name);
+  if (aheadOfPace && workshopLineup) {
+    for (const name of workshopLineup.coverOps ?? []) registerName(futureKeyRefs, name);
+    for (const name of workshopLineup.banPolicy?.criticalOperators ?? []) registerName(futureKeyRefs, name);
   }
 
-  type OpScope = 'current-field' | 'next-lookahead' | 'current-bench';
+  type OpScope = 'current-field' | 'next-lookahead' | 'later-core' | 'current-bench' | 'later-purchasable';
   const scopeRank: Readonly<Record<OpScope, number>> = {
     'current-field': 0,
     'next-lookahead': 1,
-    'current-bench': 2,
+    'later-core': 2,
+    'current-bench': 3,
+    'later-purchasable': 4,
   };
   const operatorEntries = new Map<string, { entry: ShopTargetEntry; scope: OpScope }>();
 
@@ -2058,8 +2078,8 @@ export function deriveCompShopTargets(input: DeriveCompShopTargetsInput): ShopTa
     const canonicalName = cat?.name || rawName.trim();
     const tier = parseTierNumber(cat?.tier ?? rawTier, 1);
 
-    // Current-phase field operators are always included; bench & next-phase lookahead respect lookaheadMaxTier
-    if (scope !== 'current-field' && tier > lookaheadMaxTier) return;
+    const purchasableOnly = scope === 'later-core' || scope === 'later-purchasable';
+    if (scope !== 'current-field' && tier > (purchasableOnly ? effectiveLiveShopLevel : lookaheadMaxTier)) return;
 
     const isExplicitCore = explicitCoreNormNames.has(id) || (norm ? explicitCoreNormNames.has(norm) : false);
     const isHold = (holdNormNames.has(id) || (norm ? holdNormNames.has(norm) : false) || preferredMode === 'hold')
@@ -2076,6 +2096,8 @@ export function deriveCompShopTargets(input: DeriveCompShopTargetsInput): ShopTa
       return;
     }
 
+    // 后续阶段的指令不能覆盖当期上阵、紧邻预判或已经要求勿合的牌。
+    if (purchasableOnly && (scopeRank[existing.scope] < scopeRank[scope] || existing.entry.mode === 'hold')) return;
     const nextScope: OpScope = scopeRank[scope] < scopeRank[existing.scope] ? scope : existing.scope;
     let nextMode = existing.entry.mode;
     if (isHold && !isExplicitCore) {
@@ -2124,12 +2146,7 @@ export function deriveCompShopTargets(input: DeriveCompShopTargetsInput): ShopTa
       }
     }
   }
-  for (const name of comp.coverOps ?? []) {
-    if (shouldIncludeKeyRef(name)) addOperator(name, undefined, 'key', 'next-lookahead');
-  }
-  for (const name of comp.banPolicy?.criticalOperators ?? []) {
-    if (shouldIncludeKeyRef(name)) addOperator(name, undefined, 'key', 'next-lookahead');
-  }
+  for (const name of immediateKeyRefs) addOperator(name, undefined, 'key', 'next-lookahead');
 
   // 3. Current phase bench operators (tier <= lookaheadMaxTier)
   if (activePhase) {
@@ -2139,22 +2156,62 @@ export function deriveCompShopTargets(input: DeriveCompShopTargetsInput): ShopTa
     }
   }
 
+  if (aheadOfPace) {
+    const addFuture = (name: string, tier: string | number, next: boolean, core: boolean) => {
+      if (next && core) return; // 紧邻阶段显式核心已按原预判窗口加入。
+      const hold = hasNameInSet(futureHolds, name);
+      if (core || (!hold && hasNameInSet(futureKeyRefs, name))) {
+        addOperator(name, tier, 'key', 'later-core');
+      } else {
+        addOperator(name, tier, hold ? 'hold' : 'track', 'later-purchasable');
+      }
+    };
+    for (let i = phaseIndex + 1; i < comp.phases.length; i++) {
+      const phase = comp.phases[i];
+      const next = i === phaseIndex + 1;
+      for (const op of phase.fieldOperators) {
+        addFuture(op.name, op.tier, next, COMP_KEY_ROLE_RE.test(op.role));
+      }
+      for (const op of phase.benchOperators) {
+        addFuture(op.name, op.tier, next, false);
+      }
+    }
+    const stages = workshopLineup?.stages ?? [];
+    for (let i = activeStageIdx + 1; i < stages.length; i++) {
+      for (const unit of stages[i].units) {
+        addFuture(unit.opId, unit.tier, i === activeStageIdx + 1, unit.isCore);
+      }
+    }
+  }
+
   // Equipment derivation: stage-explicit equips always allowed; non-stage comp-level equips gated by lookaheadMaxTier
   const weaponKeyOf = (weapon: PactWeapon): string => weapon.trapId || cleanEquipName(weapon.name);
+
+  // Android 只传工坊转换后的攻略。提前升本时用配对的槽位记录和阶段前缀还原配装顺序。
+  const guideTips = aheadOfPace && !workshopLineup ? new Set(comp.equipmentTips) : null;
+  const equipStages = workshopLineup?.stages ?? (guideTips ? comp.phases.map(phase => ({
+    gearNote: phaseGearNote(comp, phase.phaseName),
+    units: phase.fieldOperators.map(op => ({
+      isCore: COMP_KEY_ROLE_RE.test(op.role),
+      equips: fieldEquipNames(op, phase.phaseName, guideTips),
+    })),
+  })) : []);
+  const equipStageIdx = workshopLineup ? activeStageIdx : phaseIndex;
+  const activeEquipStage = equipStages[equipStageIdx];
 
   // Stage-scoped operator notes & gearNote (never scans loose prose in activePhase.keyActions)
   const stageNotesCorpus = [
     ...(activePhase?.fieldOperators.map(o => o.note ?? '') ?? []),
     ...(activePhase?.benchOperators.map(o => o.note ?? '') ?? []),
-    activeWorkshopStage?.gearNote ?? '',
+    activeEquipStage?.gearNote ?? '',
   ].filter(Boolean).join('\n');
 
   // 本阶段明确缓买的装备不能被全局简报、后期槽位或文本兜底重新带回。
-  const gearNote = activeWorkshopStage?.gearNote ?? (activePhase ? phaseGearNote(comp, activePhase.phaseName) : '');
+  const gearNote = activeEquipStage?.gearNote ?? (activePhase ? phaseGearNote(comp, activePhase.phaseName) : '');
   const excluded = nonDefaultEquipNames(scanWeapons, gearNote);
   const currentStageEquipKeys = new Set<string>();
-  if (activeWorkshopStage) {
-    for (const unit of activeWorkshopStage.units) {
+  if (activeEquipStage) {
+    for (const unit of activeEquipStage.units) {
       for (const eqName of unit.equips) {
         const w = resolveCatalogWeapon(eqName);
         if (w && !w.hideInShop) {
@@ -2170,32 +2227,33 @@ export function deriveCompShopTargets(input: DeriveCompShopTargetsInput): ShopTa
     }
   }
 
-  // Identify equips that belong ONLY to other workshop stages (not activeStage and not summary.gear)
+  // 其他阶段专属装备不走全局预判；提前升本时，可购的后期装备另排在当前配装之后。
   const otherStageOnlyEquipKeys = new Set<string>();
-  if (workshopLineup?.stages && workshopLineup.stages.length > 1) {
-    const summaryGearKeys = new Set(
-      extractLongestWeaponHits(workshopLineup.summary?.gear ?? '').map(h => weaponKeyOf(h.weapon)),
-    );
-    for (let i = 0; i < workshopLineup.stages.length; i++) {
-      if (i === activeStageIdx) continue;
-      const st = workshopLineup.stages[i];
+  const laterEquipKeys = new Set<string>();
+  if (equipStages.length > 1) {
+    const summaryGear = workshopLineup ? workshopLineup.summary?.gear ?? '' : comp.equipmentTips.filter(tip =>
+      !comp.phases.some(p => tip.startsWith(`${p.phaseName}：`) || tip.startsWith(`${p.phaseName} · `))).join('\n');
+    const summaryGearKeys = new Set(extractLongestWeaponHits(summaryGear).map(h => weaponKeyOf(h.weapon)));
+    const registerOtherStageEquip = (weapon: PactWeapon, index: number, allowLater = true) => {
+      const key = weaponKeyOf(weapon);
+      if (currentStageEquipKeys.has(key) || summaryGearKeys.has(key)) return;
+      otherStageOnlyEquipKeys.add(key);
+      if (allowLater && aheadOfPace && index > equipStageIdx && parseTierNumber(weapon.tier, 1) <= effectiveLiveShopLevel) {
+        laterEquipKeys.add(key);
+      }
+    };
+    for (let i = 0; i < equipStages.length; i++) {
+      if (i === equipStageIdx) continue;
+      const st = equipStages[i];
       for (const unit of st.units) {
         for (const eqName of unit.equips) {
           const w = resolveCatalogWeapon(eqName);
-          if (!w || w.hideInShop) continue;
-          const k = weaponKeyOf(w);
-          if (!currentStageEquipKeys.has(k) && !summaryGearKeys.has(k)) {
-            otherStageOnlyEquipKeys.add(k);
-          }
+          if (w && !w.hideInShop) registerOtherStageEquip(w, i);
         }
       }
-      if (st.gearNote) {
-        for (const hit of extractLongestWeaponHits(st.gearNote)) {
-          const k = weaponKeyOf(hit.weapon);
-          if (!currentStageEquipKeys.has(k) && !summaryGearKeys.has(k)) {
-            otherStageOnlyEquipKeys.add(k);
-          }
-        }
+      const laterExcluded = nonDefaultEquipNames(scanWeapons, st.gearNote);
+      for (const hit of extractLongestWeaponHits(st.gearNote)) {
+        registerOtherStageEquip(hit.weapon, i, !laterExcluded.has(hit.cleanName));
       }
     }
   }
@@ -2246,16 +2304,16 @@ export function deriveCompShopTargets(input: DeriveCompShopTargetsInput): ShopTa
   };
 
   // 1. Explicit current workshop stage unit equips (highest priority, always allowed)
-  if (activeWorkshopStage) {
+  if (activeEquipStage) {
     let idx = 0;
-    for (const unit of activeWorkshopStage.units) {
+    for (const unit of activeEquipStage.units) {
       for (const eqName of unit.equips) {
         pushEquip(eqName, unit.isCore ? 0 : 1, idx++, true);
       }
     }
   }
 
-  // 2. Explicit current-phase operator notes & activeWorkshopStage.gearNote
+  // 2. Explicit current-phase operator notes & gearNote
   if (stageNotesCorpus) {
     scanTextForEquips(stageNotesCorpus, 1, true);
   }
@@ -2297,7 +2355,7 @@ export function deriveCompShopTargets(input: DeriveCompShopTargetsInput): ShopTa
         const baseWeapon = resolveCatalogWeapon(item.baseTrapId || item.baseEquipName);
         const baseStageExplicit = Boolean(
           item.stageBound && (
-            !activeWorkshopStage
+            !activeEquipStage
             || (baseWeapon && currentStageEquipKeys.has(weaponKeyOf(baseWeapon)))
             || stageNotesCorpus.includes(`${item.targetCovenant}转`)
             || stageNotesCorpus.includes(`转${item.targetCovenant}`)
@@ -2327,7 +2385,7 @@ export function deriveCompShopTargets(input: DeriveCompShopTargetsInput): ShopTa
         const eqWeapon = resolveCatalogWeapon(item.trapId || item.name);
         const eqStageExplicit = Boolean(
           item.stageBound && (
-            !activeWorkshopStage
+            !activeEquipStage
             || (eqWeapon && currentStageEquipKeys.has(weaponKeyOf(eqWeapon)))
           ),
         );
@@ -2346,6 +2404,7 @@ export function deriveCompShopTargets(input: DeriveCompShopTargetsInput): ShopTa
     scanTextForEquips(comp.equipmentTips.filter(Boolean).join('\n'), 2, false, 2);
   }
 
+  for (const key of laterEquipKeys) pushEquip(key, 3, matchedEquips.length, true);
   matchedEquips.sort((a, b) => a.priority - b.priority || a.order - b.order);
 
   const equipEntries: ShopTargetEntry[] = matchedEquips.slice(0, MAX_COMP_DERIVED_EQUIPS).map((item, idx) => ({
@@ -2353,26 +2412,30 @@ export function deriveCompShopTargets(input: DeriveCompShopTargetsInput): ShopTa
     kind: 'equip',
     name: item.weapon.name.replace(/★$/, '').trim(),
     tier: parseTierNumber(item.weapon.tier, 1),
-    mode: idx < 2 ? 'key' : 'track',
+    mode: idx < 2 && item.priority !== 3 ? 'key' : 'track',
   }));
 
   // Strict priority order:
   // 1. Current-phase field key ops -> 2. Current-phase field track/hold ops ->
   // 3. Current-stage key equips -> 4. Next-phase lookahead key ops ->
-  // 5. Current-phase bench ops & remaining track equips
+  // 5. Purchasable later cores -> 6. Current bench -> 7. Other equips -> 8. Future support
   const opRecords = [...operatorEntries.values()];
   const currentFieldKeyOps = opRecords.filter(r => r.scope === 'current-field' && r.entry.mode === 'key').map(r => r.entry);
   const currentFieldOtherOps = opRecords.filter(r => r.scope === 'current-field' && r.entry.mode !== 'key').map(r => r.entry);
   const nextLookaheadKeyOps = opRecords.filter(r => r.scope === 'next-lookahead').map(r => r.entry);
+  const laterCoreOps = opRecords.filter(r => r.scope === 'later-core').map(r => r.entry);
   const currentBenchOps = opRecords.filter(r => r.scope === 'current-bench').map(r => r.entry);
+  const laterPurchasableOps = opRecords.filter(r => r.scope === 'later-purchasable').map(r => r.entry);
 
   const ordered: ShopTargetEntry[] = [
     ...currentFieldKeyOps,
     ...currentFieldOtherOps,
     ...equipEntries.filter(e => e.mode === 'key'),
     ...nextLookaheadKeyOps,
+    ...laterCoreOps,
     ...currentBenchOps,
     ...equipEntries.filter(e => e.mode !== 'key'),
+    ...laterPurchasableOps,
   ];
 
   return dedupeTargetEntries(ordered, MAX_SHOP_TARGET_ENTRIES);

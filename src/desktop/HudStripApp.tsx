@@ -1450,7 +1450,8 @@ export default function HudStripApp({
   const selfLineup = selfSeat !== null ? parsed?.lineups[selfSeat] : undefined;
   const resolveSeatShopLevel = (s: number | null) =>
     s !== null ? (Math.max(parsed?.lineups[s]?.shopLevel ?? 0, parsed?.shopLevels?.[s] ?? 0) || undefined) : undefined;
-  const liveShopLevel = (selfSeat !== null ? (Math.max(selfLineup?.shopLevel ?? 0, parsed?.shopLevels?.[selfSeat] ?? 0) || undefined) : undefined)
+  const selfShopLevel = resolveSeatShopLevel(selfSeat) ?? null;
+  const liveShopLevel = selfShopLevel
     ?? REPORT_SEATS.map(resolveSeatShopLevel).find((v): v is number => v !== undefined)
     ?? 1;
 
@@ -2130,7 +2131,7 @@ export default function HudStripApp({
       comp: activeRibbonComp,
       hasExplicitComp: true,
       round: effectiveRibbonRound,
-      liveShopLevel: parsed ? liveShopLevel : null,
+      liveShopLevel: selfShopLevel,
       workshopLineup: activeRibbonWorkshop,
       featuredLoadouts: activeCompBrief?.featuredLoadouts,
       bannedCovenants: effectiveBannedCovs,
@@ -2144,8 +2145,7 @@ export default function HudStripApp({
     effectiveBannedOps,
     effectiveRibbonRound,
     isLiteBrand,
-    liveShopLevel,
-    parsed,
+    selfShopLevel,
   ]);
 
   const compDerivedIdSet = useMemo(

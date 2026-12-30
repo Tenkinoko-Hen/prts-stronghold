@@ -21,7 +21,7 @@ function classify(before: string, after: string): EquipCaveat {
       || /^(?:[（(：:]|默认|先|暂时|暂|直接|一律)*(?:不带|不装|不拿|不用|不要|不买|不推荐|别带|禁用)/.test(right)) return 'deny';
   // “吃紧时卸下”说明常态已装备；不能据此取消默认槽位。
   if (remove.test(left.slice(-5)) || remove.test(right) || remove.test(next)) return 'equipped-caveat';
-  if (/(?:再|才)(?:装|穿|带|使用|用|考虑|配|给|上|买)$/.test(left)
+  if (/(?:再|才|时(?:改|换|转)|否则(?:改|换|转)?)(?:装|穿|带|使用|用|考虑|配|给|上|买|拿|选)$/.test(left)
       || /(?:仅在|只在|视情况|看情况|酌情|按需)[^，]{0,10}$/.test(left)
       || /^(?:[（(：:]|仅作|作为)?(?:仅在|只在|看情况|视情况|酌情|按需|可选)/.test(right)
       || /(?:看|视|留到|等到|充足|足够|有余|富余|够用|有空槽|有余量|时).{0,12}(?:再|才)(?:装|穿|带|用|给|配|上|考虑)/.test(right)

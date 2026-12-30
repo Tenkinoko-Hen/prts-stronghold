@@ -1,6 +1,7 @@
 // 青逝痕 Tenkinoko 制作
 import assert from 'node:assert/strict';
-import { register } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { createRequire, register } from 'node:module';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -10,7 +11,7 @@ import { updateLiveReport } from './battleReports';
 import { summarizeBattleReport } from './battleReportExport';
 import { renderBattleReportHtml } from './battleReportDocument';
 import { WaveDetails } from './BattleReportRounds';
-import { MobileRoundLedger } from './RoundLedgerPanel';
+import { MobileRoundLedger, RoundLedgerPanel } from './RoundLedgerPanel';
 import { ledgerDetail, mergeRoundLedger, readRoundLedger, type RoundEconomy, type RoundLedger } from './roundLedger';
 
 const cssLoader = `export async function load(url, context, next) {
@@ -25,6 +26,53 @@ function sample(r = 4, econ: RoundEconomy = {}, band = 'band_amiya', mode = 'mod
     rounds: [[r, 'prep', 0, 1, 7, 6, 1, 5, 1, null, [[6, -1, 6]], [], econ]] };
 }
 const funds = (ledger: RoundLedger) => ledgerDetail(ledger, ledger.rounds[0][0])!.funds;
+
+test('HUD 回合明细：四主题三字号的流水内滚、表头固定、资金栏完整', { skip: process.platform !== 'win32' }, t => {
+  const runElectron = createRequire(import.meta.url)('../../tests/activity-center-ui.test.cjs');
+  const css = readFileSync('src/desktop/battleReports.css', 'utf8');
+  const panels = [1, 15, 20].map(count => {
+    const ledger = sample(5);
+    ledger.rounds[0][10] = Array.from({ length: count }, () => [6, -1, 6]);
+    return renderToStaticMarkup(createElement(RoundLedgerPanel, { detail: ledgerDetail(ledger, 5), missingLedger: false }));
+  });
+  runElectron(t, `window.run = () => {
+    const style = document.createElement('style');
+    style.textContent = ${JSON.stringify(css)} + '* { animation: none !important; box-sizing: border-box; }';
+    document.head.append(style);
+    document.body.innerHTML = '<div class="d-hud-v2-root"><div class="d-hud-v2-shell is-expanded"><div class="d-hud-v2-card"><div class="d-hud-v2-body"></div></div></div></div>';
+    const root = document.querySelector('.d-hud-v2-root');
+    const body = document.querySelector('.d-hud-v2-body');
+    const rect = el => el.getBoundingClientRect();
+    for (const theme of ['endfield','protocol','ursus','closure']) for (const scale of ['sm','md','lg']) {
+      root.dataset.theme = document.documentElement.dataset.theme = theme;
+      root.dataset.scale = scale;
+      for (const width of [535,640]) {
+        root.firstChild.style.width = width + 'px';
+        let height;
+        for (const panel of ${JSON.stringify(panels)}) {
+          body.innerHTML = panel;
+          const table = body.querySelector('.rl-columns');
+          const funds = body.querySelector('.rl-funds');
+          const rows = table.firstChild.children;
+          const top = rect(funds).top;
+          const outer = rect(body.firstChild).height;
+          const check = (ok, msg) => { if (!ok) throw Error([theme, scale, width, rows.length, msg].join(' ')); };
+          height ??= outer;
+          check(outer === height && rect(funds).bottom <= rect(body).bottom && rect(funds).bottom <= innerHeight, 'funds clipped');
+          check(funds.textContent.includes('R6 资金') && body.scrollHeight === body.clientHeight, 'body scroll');
+          if (rows.length > 5) {
+            check(rect(rows[4]).bottom <= rect(table).bottom, 'fourth row clipped');
+            table.scrollTop = table.scrollHeight;
+            check(table.scrollTop > 0 && rect(funds).top === top, 'scroll');
+            for (const head of table.querySelectorAll('.rl-label')) {
+              check(Math.abs(rect(head).top - rect(table).top) < 1 && !getComputedStyle(head).backgroundColor.startsWith('rgba'), 'header');
+            }
+          }
+        }
+      }
+    }
+  }; void 0;`);
+});
 
 test('native v2 vectors retain all eleven transaction codes, zero observations and same-tick peaks', () => {
   const codes = new Set<number>();

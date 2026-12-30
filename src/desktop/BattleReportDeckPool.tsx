@@ -1,6 +1,7 @@
 // 青逝痕 Tenkinoko 制作
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Crosshair, Layers, Lock, RefreshCw, Search, Sparkles, Star, Store } from 'lucide-react';
+import { AlertTriangle, Crosshair, Layers, Lock, Pin, Plus, RefreshCw, Search, Sparkles, Star, Store, Trash2, X } from 'lucide-react';
+import { PACT_ALL_OPERATORS, PACT_WEAPONS } from '../data/pactEncyclopedia';
 import { buildOperatorSearchIndex, matchesOperatorQuery } from '../data/operatorSearchAlias';
 import { REPORT_SEATS, type BattleReport } from './battleReportData';
 import { seatDisplayText } from './BattleReportPanels';
@@ -14,14 +15,22 @@ import { formatAxisNumber, getThemeChartPalette, niceTicks, PRTS_FONT_NUM, PRTS_
 import { useChartFontScale, useChartHostWidth } from './useChartViewport';
 import {
   buildDeckMatchKey,
+  clearPinnedWishlistPreset,
   hasPersistedWishlist,
+  MAX_PINNED_WISHES,
   MAX_PERSISTED_WISHLIST_KEYS,
+  readPinnedWishlistPreset,
   readPersistedWishlist,
+  sameWishlist,
   seedWishlistFromShopTargets,
+  subscribePinnedWishlistPreset,
   subscribeWishlistChanges,
+  wishlistInPool,
   WISHLIST_STORAGE_PREFIX,
+  writePinnedWishlistPreset,
   writePersistedWishlist,
   type PersistedWishlist,
+  type PinnedWishlistPreset,
 } from './deckWishlistStorage';
 import {
   cleanEquipName,
@@ -117,6 +126,51 @@ function ProbGauge({ prob, label, sub, chart }: { prob: number; label: string; s
   );
 }
 
+function PinnedTargets({ preset, current, onAdd }: {
+  preset: PinnedWishlistPreset | null;
+  current?: PersistedWishlist;
+  onAdd?: () => void;
+}) {
+  const [error, setError] = useState(false);
+  const saved = current && preset && sameWishlist(current, preset);
+  const count = current ? current.chars.length + current.traps.length : 0;
+  const save = (next: PinnedWishlistPreset | null) => {
+    setError(!(next && (next.chars.length || next.traps.length)
+      ? writePinnedWishlistPreset(next) : clearPinnedWishlistPreset()));
+  };
+  return <>
+    <div className="d-wish-pins">
+      {current && count > 0 && <button type="button" disabled={!!saved || count > MAX_PINNED_WISHES}
+        onClick={() => save({ ...current, autoApply: preset?.autoApply ?? true })}>
+        <Pin size={13} />{count > MAX_PINNED_WISHES ? `常驻上限 ${MAX_PINNED_WISHES} 项` : saved ? '已存常驻' : preset ? '更新常驻' : '存为常驻'}
+      </button>}
+      {preset && <>
+        <label><input type="checkbox" checked={preset.autoApply}
+          onChange={e => save({ ...preset, autoApply: e.target.checked })} />每局自动挂上</label>
+        {onAdd && <button type="button" onClick={onAdd}><Plus size={13} />挂入常驻预选</button>}
+        <button type="button" onClick={() => save(null)}><Trash2 size={13} />清空常驻</button>
+      </>}
+      {error && <span role="alert">常驻预选保存失败</span>}
+    </div>
+    {!current && preset && <div className="d-wish-pinned-list">
+      {preset.chars.map(id => {
+        const name = PACT_ALL_OPERATORS.find(op => op.charId === id)?.name ?? id;
+        return <button type="button" key={id} aria-label={`取消常驻${name}`}
+          onClick={() => save({ ...preset, chars: preset.chars.filter(item => item !== id) })}>
+          <CompactOperatorBadge name={name} charId={id} size={24} />{name}<X size={13} />
+        </button>;
+      })}
+      {preset.traps.map(id => {
+        const name = PACT_WEAPONS.find(eq => eq.trapId === id)?.name ?? id;
+        return <button type="button" key={id} aria-label={`取消常驻${name}`}
+          onClick={() => save({ ...preset, traps: preset.traps.filter(item => item !== id) })}>
+          <EquipIcon trapId={id} name={name} size={24} />{name}<X size={13} />
+        </button>;
+      })}
+    </div>}
+  </>;
+}
+
 export function BattleReportDeckPool({
   report,
   suggestedOperatorNames = [],
@@ -173,6 +227,8 @@ export function BattleReportDeckPool({
   const tierChartWidth = useChartHostWidth(tierChartHostRef, 420, { min: 260, max: 1120 });
   const matchKey = buildDeckMatchKey(report);
   const scopedCompId = activeCompId?.trim() || '';
+  const [preset, setPreset] = useState(readPinnedWishlistPreset);
+  useEffect(() => subscribePinnedWishlistPreset(setPreset), []);
   const readEffectiveWishlist = (mk: string): PersistedWishlist => {
     const saved = readPersistedWishlist(mk, true);
     if (saved.chars.length > 0 || saved.traps.length > 0 || !mk || mk === 'none' || hasPersistedWishlist(mk)) {
@@ -191,16 +247,18 @@ export function BattleReportDeckPool({
     const saved = readEffectiveWishlist(matchKey);
     return { chars: saved.chars, traps: saved.traps };
   });
-  const wishChars = wishState.chars;
-  const wishTraps = wishState.traps;
+  // 主窗可能在牌池到达前已初始化本局名单；只投影可刷目标，不改常驻模板。
+  const { chars: wishChars, traps: wishTraps } = useMemo(() =>
+    preset?.autoApply && report?.deckPool ? wishlistInPool(wishState, report) : wishState,
+  [preset, report, wishState]);
   const [storeTick, setStoreTick] = useState(0);
   const [browseTab, setBrowseTab] = useState<'operators' | 'equips'>('operators');
   const [tierFilter, setTierFilter] = useState<number | 'all'>('all');
   const [query, setQuery] = useState('');
 
   useEffect(() => {
-    if (!scopedCompId && matchKey && matchKey !== 'none' && !hasPersistedWishlist(matchKey)) {
-      seedWishlistFromShopTargets(matchKey);
+    if (!scopedCompId && report) {
+      seedWishlistFromShopTargets(matchKey, undefined, report);
     }
     const saved = readEffectiveWishlist(matchKey);
     setWishState(prev => {
@@ -208,7 +266,7 @@ export function BattleReportDeckPool({
       const sameTraps = prev.traps.length === saved.traps.length && prev.traps.every((v, i) => v === saved.traps[i]);
       return sameChars && sameTraps ? prev : { chars: saved.chars, traps: saved.traps };
     });
-  }, [matchKey, scopedCompId]);
+  }, [matchKey, scopedCompId, !!pool]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -302,6 +360,11 @@ export function BattleReportDeckPool({
 
   if (!report || !pool || !summary) {
     return (
+      <div className="d-pool-shell">
+      {preset && <section className="d-pool-wishlist" aria-label="常驻心仪预选">
+        <header className="d-tele-subhead"><span><Pin size={13} />常驻心仪预选（{preset.chars.length + preset.traps.length}）</span></header>
+        <PinnedTargets preset={preset} />
+      </section>}
       <section className="d-tele-empty">
         <Layers size={20} />
         <div className="d-tele-empty-body">
@@ -323,6 +386,7 @@ export function BattleReportDeckPool({
           )}
         </div>
       </section>
+      </div>
     );
   }
 
@@ -370,15 +434,15 @@ export function BattleReportDeckPool({
   const matchedSuggestedOps = matchSuggestedPoolOperators(pool.operators, suggestedOperatorNames);
   const matchedSuggestedEquips = matchSuggestedPoolEquips(pool.equips, suggestedEquipNames);
 
-  const importSuggestedTargets = () => {
+  const importTargets = (operators: DeckPoolOperator[], equips: DeckPoolEquip[]) => {
     const batchItems = [
-      ...matchedSuggestedOps.map(op => ({
+      ...operators.map(op => ({
         kind: 'operator' as const,
         id: op.charId,
         name: op.name,
         tier: op.tier,
       })),
-      ...matchedSuggestedEquips.map(eq => ({
+      ...equips.map(eq => ({
         kind: 'equip' as const,
         id: eq.trapId,
         name: eq.name,
@@ -395,8 +459,8 @@ export function BattleReportDeckPool({
       return;
     }
     onDeckPoolBatchAddWish(batchItems, { compTargetIds, matchKey });
-    const matchedChars = matchedSuggestedOps.map(op => op.charId);
-    const matchedTraps = matchedSuggestedEquips.map(eq => eq.trapId);
+    const matchedChars = operators.map(op => op.charId);
+    const matchedTraps = equips.map(eq => eq.trapId);
     const prevWl = readPersistedWishlist(matchKey, true);
     const nextChars = matchedChars.length ? [...new Set([...wishChars, ...matchedChars])] : wishChars;
     const nextTraps = matchedTraps.length ? [...new Set([...wishTraps, ...matchedTraps])] : wishTraps;
@@ -405,6 +469,14 @@ export function BattleReportDeckPool({
   };
 
   const canImportSuggested = matchedSuggestedOps.length > 0 || matchedSuggestedEquips.length > 0;
+  const current = {
+    chars: [...new Set(summary.operatorOdds.map(item => item.operator.charId))],
+    traps: [...new Set(summary.equipOdds.map(item => item.equip.trapId))],
+  };
+  const available = preset && wishlistInPool(preset, report);
+  const addPinned = available && (available.chars.some(id => !wishCharSet.has(id)) || available.traps.some(id => !wishTrapSet.has(id)))
+    ? () => importTargets(pool.operators.filter(op => available.chars.includes(op.charId)),
+      pool.equips.filter(eq => available.traps.includes(eq.trapId))) : undefined;
 
   const ownBoardCharIds: string[] = [];
   const seenBoardIds = new Set<string>();
@@ -523,7 +595,7 @@ export function BattleReportDeckPool({
             <button
               type="button"
               className="d-button d-small d-primary"
-              onClick={importSuggestedTargets}
+              onClick={() => importTargets(matchedSuggestedOps, matchedSuggestedEquips)}
               title={compTitle ? `一键将「${compTitle}」核心干员与装备加入心仪追踪` : '导入当前跟打阵容核心'}
             >
               <Sparkles size={12} />导入当前阵容核心
@@ -756,12 +828,13 @@ export function BattleReportDeckPool({
       )}
 
       {/* 3. Wishlisted Operators & Equips Detailed Tracker */}
-      {(summary.operatorOdds.length > 0 || summary.equipOdds.length > 0) && (
+      {(preset || summary.operatorOdds.length > 0 || summary.equipOdds.length > 0) && (
         <section className="d-pool-wishlist" aria-label="心仪目标实时概率追踪">
           <header className="d-tele-subhead">
             <span><Star size={13} />心仪目标实时追踪（{summary.operatorOdds.length} 干员 · {summary.equipOdds.length} 装备）</span>
             <small>金卡按实际合成张数扣除，自选外援只扣本人持有量</small>
           </header>
+          <PinnedTargets preset={preset} current={current} onAdd={addPinned} />
 
           <div className="d-wish-cards">
             {summary.operatorOdds.map(item => {

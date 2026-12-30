@@ -369,7 +369,7 @@ export class ReportPersistence {
   private needsHistory(entry: ReportRecord) {
     // 不支持分页的旧壳允许推迟首次读盘；一旦开始读取，临时中途局也必须走认领队列。
     if (this.hydrated) return false;
-    if (entry.report.continuity) return true;
+    if (entry.report.continuity || (this.store.loadPending && entry.report.roundLedger && awaitingReportIdentity(entry.report))) return true;
     return (!this.store.savePending || !entry.report.roundLedger) && legacyMidJoin(entry.report)
       && (this.started || !this.cancelStart || this.store.loadTextBatch || entry.report.roundLedger);
   }
@@ -393,6 +393,14 @@ export class ReportPersistence {
     // 旧采集器不输出 v2 账本，也没有迟到认领能力；切换渲染模式仍须校验正式目录写入。
     if (this.store.savePending && entry.report.roundLedger && awaitingReportIdentity(entry.report)
         && (!entry.key.startsWith('saved:') || this.ownsPending(entry))) {
+      // 重开后的 306 可以只有回合壳，既不能认领旧段，也不能挤掉唯一的非空暂存。
+      const old = this.provisional?.report;
+      const ledger = entry.report.roundLedger;
+      if (old && (old.rounds.length || old.roundLedger?.rounds.length || old.preview.length)
+          && entry.report.current !== 1 && !ledger.rounds.length
+          && (!ledger.segment || ledger.segment !== old.roundLedger?.segment)) {
+        return { ok: true, config: undefined };
+      }
       const result = await this.store.savePending(record);
       if (result.ok) this.provisional = record;
       return { ...result, config: undefined };

@@ -2044,6 +2044,65 @@ test('HudStripApp shows compact shop overlay toggle pill when gameOverlay bridge
   assert.doesNotMatch(calHtml, /st-shortcut-box|Alt\+S|局内一键开关/);
 });
 
+test('常驻预选仅显式保存，跨窗同步，按当局禁选和牌池合入一次，不反写模板或攻略', async () => {
+  const { readPinnedWishlistPreset, writePinnedWishlistPreset, clearPinnedWishlistPreset,
+    subscribePinnedWishlistPreset, sameWishlist, wishlistInPool } = await import('./deckWishlistStorage');
+  withMockBrowser((_, store) => {
+    const report = makeLiveReport({ bannedBonds: ['yanShip'] });
+    report.bannedOperators = ['幽灵鲨'];
+    report.bannedCharIds = ['char_4088_hodrer'];
+    const key = buildDeckMatchKey(report);
+    const preset = { chars: ['char_4110_delphn', 'char_4080_lin', 'char_143_ghost', 'char_4088_hodrer', 'absent'],
+      traps: ['trap_1041_acarm041', 'missing'], autoApply: false };
+    let refreshed = 0;
+    const unsubscribe = subscribePinnedWishlistPreset(() => refreshed++);
+    assert.equal(readPinnedWishlistPreset(), null);
+    assert.equal(writePinnedWishlistPreset({ ...preset, chars: [...preset.chars, 'char_4110_delphn'] }), true);
+    assert.deepEqual(readPinnedWishlistPreset(), preset);
+    assert.equal(refreshed, 1);
+    assert.equal(seedWishlistFromShopTargets(key, undefined, report), null);
+    const standby = renderToStaticMarkup(createElement(BattleReportDeckPool));
+    assert.match(standby, /常驻心仪预选/);
+    assert.match(standby, /取消常驻林/);
+    assert.match(standby, /每局自动挂上/);
+    preset.autoApply = true;
+    assert.equal(writePinnedWishlistPreset(preset), true);
+    assert.equal(seedWishlistFromShopTargets(key, undefined, { ...report, deckPool: null }), null);
+    assert.equal(hasPersistedWishlist(key), false);
+    const available = { chars: ['char_4110_delphn'], traps: ['trap_1041_acarm041'] };
+    assert.deepEqual(wishlistInPool(preset, report), available);
+    const seeded = seedWishlistFromShopTargets(key, { customEntries: [
+      { kind: 'operator', id: 'char_237_gravel' }, { kind: 'equip', id: 'trap_1041_acarm041' },
+    ] }, report)!;
+    assert.deepEqual(seeded, { ...available, chars: ['char_237_gravel', ...available.chars] });
+    assert.equal(sameWishlist(seeded, { ...seeded, chars: [...seeded.chars].reverse() }), true);
+    const locked = renderToStaticMarkup(createElement(BattleReportDeckPool, {
+      report, activeCompId: 'comp-a', resolvedTargetIds: ['char_237_gravel'],
+    }));
+    assert.match(locked, /心仪目标实时追踪（1 干员 · 0 装备）/);
+    assert.match(locked, /挂入常驻预选/);
+    writePersistedWishlist(key, { chars: [], traps: [] });
+    assert.equal(seedWishlistFromShopTargets(key, undefined, report), null);
+    assert.deepEqual(readPinnedWishlistPreset(), preset);
+    assert.deepEqual(seedWishlistFromShopTargets('second', undefined, report), available);
+    const early = { ...report, match: 9002 };
+    seedWishlistFromShopTargets(buildDeckMatchKey(early), readShopTargetUserState());
+    const live = renderToStaticMarkup(createElement(BattleReportDeckPool, { report: early }));
+    assert.match(live, /心仪目标实时追踪（1 干员 · 1 装备）/);
+    assert.doesNotMatch(live, /清空心仪 \(7\)/);
+    assert.equal(store.has('prts:shop-targets:v1'), false);
+    assert.equal(clearPinnedWishlistPreset(), true);
+    assert.equal(readPinnedWishlistPreset(), null);
+    assert.deepEqual(readPersistedWishlist('second', true), available);
+    store.set('prts:deck-wishlist-preset:v1', '{');
+    window.dispatchEvent(Object.assign(new Event('storage'), { key: 'prts:deck-wishlist-preset:v1' }));
+    assert.equal(refreshed, 4);
+    unsubscribe();
+    assert.equal(readPinnedWishlistPreset(), null);
+    assert.equal(seedWishlistFromShopTargets('third', undefined, report), null);
+  });
+});
+
 test('P1-6 bidirectional wishlist sync: DeckPool toggle/clear syncs shopTargetStore and standby customEntries seed match start cleanly', () => {
   withMockBrowser(() => {
     const report = makeLiveReport({ livePhase: 'prep' });

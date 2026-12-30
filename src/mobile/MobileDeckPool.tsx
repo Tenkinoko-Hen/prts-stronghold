@@ -1,15 +1,18 @@
-import { memo, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronLeft, ChevronRight, Layers, RotateCcw, Search, Star } from 'lucide-react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, ChevronLeft, ChevronRight, Layers, Pin, RotateCcw, Search, Star, Trash2 } from 'lucide-react';
 import { OperatorAvatar } from '../components/OperatorAvatar';
 import { buildOperatorSearchIndex, matchesOperatorQuery } from '../data/operatorSearchAlias';
-import { readBattleReport, REPORT_SEATS } from '../desktop/battleReportData';
+import { REPORT_SEATS } from '../desktop/battleReportData';
 import type { DeckPoolEquip, DeckPoolOperator, DeckPoolSnapshot } from '../desktop/combatTelemetry';
 import { computeEquipOdds, computeOperatorOdds, computeWishlistSummary } from '../desktop/deckPoolMath';
-import type { PersistedWishlist } from '../desktop/deckWishlistStorage';
+import {
+  clearPinnedWishlistPreset, MAX_PINNED_WISHES, readPinnedWishlistPreset, sameWishlist, subscribePinnedWishlistPreset,
+  writePinnedWishlistPreset, type PersistedWishlist,
+} from '../desktop/deckWishlistStorage';
 import { EquipIcon } from '../desktop/EquipIcon';
 import { onDeckPoolToggleWish, syncWishlistWithShopTargets, type ShopTargetUserState } from '../desktop/shopTargetStore';
 import type { MobileCaptureState } from './MobileCapturePanel';
-import { mobileDeckMatchKey, resolveMobileTargets, type BuildAndroidShopTargetsInput } from './MobileShopTargetSheet';
+import { mobileDeckMatchKey, readMobileDeckReport, resolveMobileTargets, type BuildAndroidShopTargetsInput } from './MobileShopTargetSheet';
 import './mobileDeckPool.css';
 
 type Card = DeckPoolOperator | DeckPoolEquip;
@@ -21,22 +24,8 @@ type DeckProps = Pick<BuildAndroidShopTargetsInput, 'comp' | 'round' | 'liveShop
   userState: ShopTargetUserState;
 };
 
-// Android 的实时桥与副屏使用同一份 lineups，交给战报解析器处理金卡、外援和淘汰回流。
 export function readMobileDeckPool(cap: MobileCaptureState | null) {
-  if (!cap || !mobileDeckMatchKey(cap)) return null;
-  const seats = cap.seats ?? [];
-  const report = readBattleReport({
-    capture: { match: cap.matchSerial, round: cap.round, self: cap.selfSeat, phase: cap.phase },
-    players: Object.fromEntries(seats.filter(s => s.isSelf || s.hp >= 0 || s.shopLevel > 0 || s.eliminated)
-      .map(s => [s.seat, s.name])),
-    eliminated: Object.fromEntries(seats.filter(s => s.eliminated || s.elimRound)
-      .map(s => [s.seat, s.elimRound || cap.round])),
-    rounds: {},
-    battle_config: { mode_id: cap.mode_id, stage_id: cap.stage_id, banned_bonds: cap.banned_bonds,
-      banned_operators: cap.bannedOperators },
-    lineups: cap.lineups, shop_levels: cap.shopLevels, deck_pool: cap.deck_pool,
-  }, { assumeCurrentSeason: true });
-  return report.deckPool;
+  return readMobileDeckReport(cap)?.deckPool ?? null;
 }
 
 function cardId(card: Card) {
@@ -61,6 +50,9 @@ export function toggleMobileDeckWish(card: Card, added: boolean, matchKey: strin
 
 function DeckContents({ pool, matchKey, ...props }: DeckProps & { pool: DeckPoolSnapshot; matchKey: string; capture: MobileCaptureState }) {
   const [tab, setTab] = useState<Tab>('心仪');
+  const [preset, setPreset] = useState(readPinnedWishlistPreset);
+  const [saveError, setSaveError] = useState(false);
+  useEffect(() => subscribePinnedWishlistPreset(setPreset), []);
   const [tier, setTier] = useState(0);
   const [query, setQuery] = useState('');
   const [detail, setDetail] = useState('');
@@ -102,6 +94,11 @@ function DeckContents({ pool, matchKey, ...props }: DeckProps & { pool: DeckPool
   const opChance = hasOps ? probability(summary.anyWishOperatorPerRoll) : '—';
   const equipChance = hasEquips ? probability(summary.anyWishEquipPerRoll) : '—';
   const count = summary.operatorOdds.length + summary.equipOdds.length;
+  const current = {
+    chars: [...new Set(summary.operatorOdds.map(item => item.operator.charId))],
+    traps: [...new Set(summary.equipOdds.map(item => item.equip.trapId))],
+  };
+  const saved = preset && sameWishlist(current, preset);
   return (
     <section className="m-deck" aria-label="当局牌库">
       <div className="m-deck-summary">
@@ -134,6 +131,18 @@ function DeckContents({ pool, matchKey, ...props }: DeckProps & { pool: DeckPool
           <label><Search size={13} /><input type="search" aria-label="搜索牌库" placeholder={tab === '干员' ? '干员 / 拼音 / 盟约' : '装备名'}
             value={query} onChange={e => { setQuery(e.target.value); resetList(); }} /></label>}
       </div>
+      {tab === '心仪' && (count > 0 || preset) && <div className="m-deck-pins">
+        {count > 0 && <button type="button" disabled={!!saved || count > MAX_PINNED_WISHES}
+          onClick={() => setSaveError(!writePinnedWishlistPreset({ ...current, autoApply: preset?.autoApply ?? true }))}>
+          <Pin size={13} />{saved ? '已存常驻' : preset ? '更新常驻' : '存为常驻'}
+        </button>}
+        {preset && <>
+          <label><input type="checkbox" checked={preset.autoApply}
+            onChange={e => setSaveError(!writePinnedWishlistPreset({ ...preset, autoApply: e.target.checked }))} />每局自动挂上</label>
+          <button type="button" onClick={() => setSaveError(!clearPinnedWishlistPreset())}><Trash2 size={13} />清除常驻</button>
+        </>}
+      </div>}
+      {saveError && <span role="alert">常驻预选保存失败</span>}
       {tab !== '心仪' && <div className="m-deck-seg m-deck-tiers" role="group" aria-label="筛选阶级">
         {[0, 1, 2, 3, 4, 5, 6].map(t => <button type="button" key={t} aria-pressed={tier === t}
           onClick={() => { setTier(t); resetList(); }}>{t || '全部'}</button>)}

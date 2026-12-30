@@ -12,6 +12,86 @@ export interface PersistedWishlist {
 
 export const WISHLIST_STORAGE_PREFIX = 'prts:deck-wishlist:v1:';
 export const MAX_PERSISTED_WISHLIST_KEYS = 30;
+const PRESET_KEY = 'prts:deck-wishlist-preset:v1';
+const PRESET_EVENT = 'prts-deck-wishlist-preset-change';
+export const MAX_PINNED_WISHES = 30;
+export interface PinnedWishlistPreset {
+  chars: string[];
+  traps: string[];
+  autoApply: boolean;
+}
+
+function normalizePreset(data: PinnedWishlistPreset): PinnedWishlistPreset | null {
+  if (!data || typeof data.autoApply !== 'boolean' || !Array.isArray(data.chars) || !Array.isArray(data.traps)) return null;
+  const ids = (items: string[]) => [...new Set(items.filter(id => typeof id === 'string').map(id => id.trim()).filter(Boolean))];
+  const chars = ids(data.chars);
+  const traps = ids(data.traps);
+  const count = chars.length + traps.length;
+  return count && count <= MAX_PINNED_WISHES ? { chars, traps, autoApply: data.autoApply } : null;
+}
+
+export function readPinnedWishlistPreset(): PinnedWishlistPreset | null {
+  try {
+    const raw = localStorage.getItem(PRESET_KEY);
+    return raw ? normalizePreset(JSON.parse(raw)) : null;
+  } catch {
+    return null;
+  }
+}
+
+function storePreset(preset: PinnedWishlistPreset | null): boolean {
+  try {
+    if (preset) localStorage.setItem(PRESET_KEY, JSON.stringify(preset));
+    else localStorage.removeItem(PRESET_KEY);
+  } catch {
+    return false;
+  }
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(PRESET_EVENT));
+  return true;
+}
+
+export function writePinnedWishlistPreset(data: PinnedWishlistPreset): boolean {
+  const preset = normalizePreset(data);
+  return !!preset && storePreset(preset);
+}
+
+export function clearPinnedWishlistPreset(): boolean {
+  return storePreset(null);
+}
+
+export function subscribePinnedWishlistPreset(listener: (preset: PinnedWishlistPreset | null) => void) {
+  const refresh = () => listener(readPinnedWishlistPreset());
+  const onStorage = (event: StorageEvent) => {
+    if (!event.key || event.key === PRESET_KEY) refresh();
+  };
+  window.addEventListener(PRESET_EVENT, refresh);
+  window.addEventListener('storage', onStorage);
+  return () => {
+    window.removeEventListener(PRESET_EVENT, refresh);
+    window.removeEventListener('storage', onStorage);
+  };
+}
+
+export function sameWishlist(a: PersistedWishlist, b: PersistedWishlist): boolean {
+  return a.chars.length === b.chars.length && a.traps.length === b.traps.length
+    && a.chars.every(id => b.chars.includes(id)) && a.traps.every(id => b.traps.includes(id));
+}
+
+type WishlistReport = Pick<BattleReport, 'deckPool' | 'self' | 'bannedCharIds' | 'bannedOperators' | 'bannedCovenants' | 'bannedBonds'>;
+
+export function wishlistInPool(wishes: PersistedWishlist, report: WishlistReport): PersistedWishlist {
+  const pool = report.deckPool;
+  if (!pool) return { chars: [], traps: [] };
+  const seat = report.self ?? (pool.isSingle ? 1 : null);
+  const banned = new Set([...report.bannedCharIds, ...report.bannedOperators]);
+  const chars = wishes.chars.filter(id => !banned.has(id) && pool.operators.some(op =>
+    op.charId === id && !banned.has(op.name) && (op.personalSeat == null || op.personalSeat === seat)
+    && (!op.covenants.length || !op.covenants.every(c => report.bannedCovenants.includes(c)))));
+  const traps = wishes.traps.filter(id => pool.equips.some(eq => eq.trapId === id
+    && (!eq.giveBondId || !report.bannedBonds?.includes(eq.giveBondId))));
+  return { chars, traps };
+}
+
 const SHOP_TARGETS_KEY = 'prts:shop-targets:v1';
 const SHOP_TARGETS_EVENT = 'prts-shop-targets-change';
 
@@ -166,6 +246,7 @@ export function writePersistedWishlist(matchKey: string, data: PersistedWishlist
 export function seedWishlistFromShopTargets(
   matchKey: string | undefined | null,
   userState?: { customEntries?: ReadonlyArray<{ id?: string; kind?: string }> },
+  report?: WishlistReport,
 ): PersistedWishlist | null {
   if (!matchKey || matchKey === 'none') return null;
   if (hasPersistedWishlist(matchKey)) return null;
@@ -186,18 +267,23 @@ export function seedWishlistFromShopTargets(
       // ignore storage errors
     }
   }
-  if (!entries || !entries.length) return null;
+  const preset = readPinnedWishlistPreset();
+  if (preset?.autoApply && report && !report.deckPool) return null;
+  const pinned = preset?.autoApply ? (report ? wishlistInPool(preset, report) : preset) : null;
+  if (!entries?.length && !pinned) return null;
 
-  const chars = [...new Set(
-    entries
+  const chars = [...new Set([
+    ...(entries ?? [])
       .filter(e => e && e.kind === 'operator' && typeof e.id === 'string' && e.id.trim().length > 0)
       .map(e => e.id!.trim()),
-  )];
-  const traps = [...new Set(
-    entries
+    ...(pinned?.chars ?? []),
+  ])];
+  const traps = [...new Set([
+    ...(entries ?? [])
       .filter(e => e && e.kind === 'equip' && typeof e.id === 'string' && e.id.trim().length > 0)
       .map(e => e.id!.trim()),
-  )];
+    ...(pinned?.traps ?? []),
+  ])];
   if (!chars.length && !traps.length) return null;
 
   const seeded: PersistedWishlist = { chars, traps };

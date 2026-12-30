@@ -1137,6 +1137,9 @@ export function updateLiveReport(records: ReportRecords, report: BattleReport | 
     if (entry.key !== base && !entry.key.startsWith(`${base}:`)) return false;
     if (draft && old.rounds.length) return false;
     if (old.continuity && report.continuity && old.continuity !== report.continuity) return false;
+    // 同一 Worker 先报等待段、后认回检查点时，局号不变，但两段不能按局号合并。
+    if (!old.continuity && !report.continuity && old.roundLedger?.segment && report.roundLedger?.segment
+        && old.roundLedger.segment !== report.roundLedger.segment) return false;
     if (report.current === 1 && (old.current ?? old.rounds.at(-1)?.number ?? 0) > 1) return false;
     if (isTerminal(old)) {
       // 旧采集器可在 R14 首领单轮结束时标 end。只有仍在同一实时流中才接收 R15 的更正。

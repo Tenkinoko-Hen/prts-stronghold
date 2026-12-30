@@ -344,7 +344,8 @@ class Analyzer:
             if conn.serial is None:
                 self.match_serial += 1
                 conn.serial = self.match_serial
-            self.matches[conn.match_key] = (conn.model, conn.serial, conn.generation)
+            if conn.match_key is not None:
+                self.matches[conn.match_key] = (conn.model, conn.serial, conn.generation)
             self.current = (key, conn)
         self.message_count += 1
         if message_id in (300, 302, 303, 311, 313):

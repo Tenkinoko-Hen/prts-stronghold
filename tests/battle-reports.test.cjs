@@ -1068,6 +1068,35 @@ test('混合 DPI 双屏落位只回读一次，越界按实际屏工作区校正
   assert.deepEqual(fitWindowBounds(overflow, right.workArea, minimum), { x: 3827, y: 0, width: 1293, height: 1440 });
 });
 
+test('S-02: 125% 到 200% 抽屉贴边，实测 12px 外扩和 4px 可见越界只纠偏一次', () => {
+  const display = { scaleFactor: 2, workArea: { x: 2048, y: 0, width: 1280, height: 672 } };
+  const screen = { getDisplayMatching: () => display, getAllDisplays: () => [{ scaleFactor: 1.25 }, display] };
+  const target = { x: 2932, y: 0, width: 396, height: 672 };
+  for (const [extra, border] of [[6, 4], [0, 2], [0, 0]]) {
+    const actual = [];
+    const win = {
+      setMinimumSize() {},
+      setBounds(b) { actual.push({ ...b, width: b.width + extra, height: b.height + extra }); },
+      getBounds() { return actual.at(-1); },
+      getContentBounds() {
+        const b = this.getBounds();
+        return { ...b, x: b.x + border, width: b.width - 2 * border, height: b.height - border };
+      },
+    };
+    placeWindow(win, screen, target, { minWidth: 380, minHeight: 560 }, true, display.workArea, true);
+    const over = (b, shadow) => [b.x + b.width - 3328, b.y + b.height - 672]
+      .map(n => Math.max(0, n * display.scaleFactor - shadow));
+    if (extra) {
+      assert.deepEqual(over(actual[0], 0), [12, 12]);
+      assert.deepEqual(over(actual[0], 8), [4, 4]);
+    }
+    assert.equal(actual.length, extra || border ? 2 : 1);
+    assert.deepEqual(over(actual.at(-1), 0), [0, 0]);
+    assert.deepEqual(over(actual.at(-1), 8), [0, 0]);
+    if (!extra && border) assert.equal(actual.at(-1).height, 672 - border);
+  }
+});
+
 test('负坐标、小屏、拔插和缩放变化保留可达窗口，最小化后恢复重算，关闭移除监听', () => {
   const screen = new EventEmitter();
   const win = new EventEmitter();

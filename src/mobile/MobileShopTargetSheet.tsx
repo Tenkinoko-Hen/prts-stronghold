@@ -25,7 +25,10 @@ import { toggledLeftMode } from '../shared/leftMarkerMode';
 import type { useAndroidHudPrefs } from './useAndroidHudPrefs';
 import { normalizeOperatorName } from '../desktop/covenantBonds';
 import { EquipIcon } from '../desktop/EquipIcon';
-import { readPersistedWishlist, type PersistedWishlist } from '../desktop/deckWishlistStorage';
+import { readBattleReport } from '../desktop/battleReportData';
+import {
+  hasPersistedWishlist, readPersistedWishlist, readPinnedWishlistPreset, seedWishlistFromShopTargets, type PersistedWishlist,
+} from '../desktop/deckWishlistStorage';
 import type { MobileCaptureState } from './MobileCapturePanel';
 import { mobileMatchState } from './mobileCaptureMatch';
 import {
@@ -147,10 +150,41 @@ export function mobileDeckMatchKey(capture: MobileCaptureState | null) {
   return capture && mobileMatchState(capture) === 'active' ? capture.matchKey : undefined;
 }
 
+// 选牌和牌库共用同一份活跃快照，旧壳由战报解析器按 lineups 回填。
+export function readMobileDeckReport(cap: MobileCaptureState | null) {
+  if (!cap || !mobileDeckMatchKey(cap)) return null;
+  const seats = cap.seats ?? [];
+  return readBattleReport({
+    capture: { match: cap.matchSerial, round: cap.round, self: cap.selfSeat, phase: cap.phase },
+    players: Object.fromEntries(seats.filter(s => s.isSelf || s.hp >= 0 || s.shopLevel > 0 || s.eliminated)
+      .map(s => [s.seat, s.name])),
+    eliminated: Object.fromEntries(seats.filter(s => s.eliminated || s.elimRound)
+      .map(s => [s.seat, s.elimRound || cap.round])),
+    rounds: {},
+    battle_config: { mode_id: cap.mode_id, stage_id: cap.stage_id, banned_bonds: cap.banned_bonds,
+      banned_operators: cap.bannedOperators },
+    lineups: cap.lineups, shop_levels: cap.shopLevels, deck_pool: cap.deck_pool,
+  }, { assumeCurrentSeason: true });
+}
+
+export function seedMobileWishlist(capture: MobileCaptureState) {
+  const matchKey = mobileDeckMatchKey(capture);
+  if (!matchKey || hasPersistedWishlist(matchKey) || !readPinnedWishlistPreset()?.autoApply) return;
+  const report = readMobileDeckReport(capture);
+  if (!report?.deckPool) return;
+  return seedWishlistFromShopTargets(matchKey, readShopTargetUserState(), {
+    ...report, bannedCovenants: [...report.bannedCovenants, ...capture.bannedCovenants],
+  });
+}
+
 export function useMobileShopTargets(capture: MobileCaptureState | null) {
   const matchKey = mobileDeckMatchKey(capture);
   const [revision, setRevision] = useState(0);
   useEffect(() => subscribeShopTargets(() => setRevision(n => n + 1)), []);
+  const hasDeckData = Boolean(capture?.deck_pool || Object.keys(capture?.lineups ?? {}).length);
+  useEffect(() => {
+    if (capture && hasDeckData) seedMobileWishlist(capture);
+  }, [matchKey, hasDeckData]);
   return useMemo(() => ({
     matchKey,
     shopTargetState: readShopTargetUserState(),

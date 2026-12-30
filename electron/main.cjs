@@ -502,7 +502,8 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
     });
     mumuPlacement = result.placement;
     if (mainWindow.isMaximized()) mainWindow.unmaximize();
-    placeWindow(mainWindow, screen, result.bounds, { minWidth: minW, minHeight: minH }, animate, workArea);
+    placeWindow(mainWindow, screen, result.bounds, { minWidth: minW, minHeight: minH }, animate, workArea,
+      process.platform === 'win32');
     mainWindow.setAlwaysOnTop(getModeAlwaysOnTop(isLite ? 'rail' : 'mumu-drawer'), 'screen-saver');
   };
 

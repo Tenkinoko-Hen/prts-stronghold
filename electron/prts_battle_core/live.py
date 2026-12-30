@@ -81,29 +81,35 @@ class BattleCheckpoint:
         try:
             data = json.loads(self.path.read_bytes())
             local, remote = data['flow']
-            if any(not isinstance(endpoint, list) or len(endpoint) != 2 or not isinstance(endpoint[0], str)
+            if any(not isinstance(endpoint, list) or len(endpoint) != 2 or not isinstance(endpoint[0], str) or not endpoint[0]
                    or type(endpoint[1]) is not int or not 0 < endpoint[1] <= 65535 for endpoint in (local, remote)):
                 raise ValueError('invalid checkpoint flow')
             self.key = (tuple(local), tuple(remote))
-            stage, seed, players, seat = data['match_key']
+            match = data['match_key']
+            model = MatchStats()
+            if match is None:
+                seat = data['seat']
+            else:
+                stage, seed, players, seat = match
+                if (not isinstance(stage, str) or type(seed) is not int or not seed
+                        or not isinstance(players, list) or not players
+                        or any(not isinstance(pair, list) or len(pair) != 2 or type(pair[0]) is not int
+                               or pair[0] not in range(1, 5) or not isinstance(pair[1], str) for pair in players)
+                        or len(dict(players)) != len(players)):
+                    raise ValueError('invalid checkpoint identity')
+                match = (stage, seed, tuple(map(tuple, players)), seat)
+                model.stage_id = stage
+                model.set_players(dict(players))
             number = data['round']
             if (data['v'] != 1 or not 0 <= time() - data['saved'] <= self.TTL
-                    or not isinstance(stage, str) or type(seed) is not int or not seed
                     or type(seat) is not int or seat not in range(1, 5)
                     or type(number) is not int or number not in range(1, 16)
                     or not isinstance(data['phase'], str) or data['phase'] in ('end', 'ended', 'loading')
-                    or not isinstance(players, list) or not players
-                    or any(not isinstance(pair, list) or len(pair) != 2 or type(pair[0]) is not int
-                           or pair[0] not in range(1, 5) or not isinstance(pair[1], str) for pair in players)
-                    or len(dict(players)) != len(players)
                     or not isinstance(data['config'], dict) or not isinstance(data['config']['mode_id'], str)
-                    or not isinstance(data['squads'], dict)
+                    or not isinstance(data['squads'], dict) or not isinstance(data['plan'], list)
                     or data['up_seq'] is not None and (type(data['up_seq']) is not int or not 0 <= data['up_seq'] < 2**32)):
                 raise ValueError('inactive checkpoint')
-            model = MatchStats()
-            model.stage_id = stage
             model.battle_config = data['config']
-            model.set_players(dict(players))
             for s, slots in data['squads'].items():
                 if (s not in ('1', '2', '3', '4') or not isinstance(slots, list)
                         or any(not isinstance(slot, dict) or not isinstance(slot['bonds'], list)
@@ -115,9 +121,10 @@ class BattleCheckpoint:
                     raise ValueError('invalid squad')
                 model.squads[int(s)] = slots
             for r, action, enemy, row in data['plan']:
-                if (r not in range(1, 16) or not isinstance(action, int) or not isinstance(enemy, str)
-                        or not isinstance(row['count'], int) or not isinstance(row['seen_round'], int)
-                        or not isinstance(row['sources'], list)):
+                if (type(r) is not int or r not in range(1, 16) or type(action) is not int or not isinstance(enemy, str)
+                        or type(row['count']) is not int or type(row['seen_round']) is not int
+                        or type(row['enemy_type']) is not int or not isinstance(row['sources'], list)
+                        or any(not isinstance(source, str) for source in row['sources'])):
                     raise ValueError('invalid forecast')
                 model.spawn_plan[r, action, enemy] = row
             model.set_phase(number, data['phase'])
@@ -129,7 +136,7 @@ class BattleCheckpoint:
                 raise ValueError('inconsistent checkpoint')
             model.ledger.snapshot(model.battle_config['mode_id'])
             self.up_seq = data['up_seq']
-            self.pending = (data['saved'], (stage, seed, tuple(map(tuple, players)), seat), model)
+            self.pending = (data['saved'], match, model)
         except FileNotFoundError:
             pass
         except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError, OverflowError):
@@ -158,7 +165,7 @@ class BattleCheckpoint:
         if not self.pending:
             return False
         saved, match, model = self.pending
-        seat = match[3]
+        seat = model.ledger.seat
         if (key != self.key or not conn.npcap or not 0 <= time() - saved <= self.TTL
                 or mid == 300 or event.get('phase') in ('end', 'loading')
                 or event.get('player_status', {}).get(seat, {}).get('connection') == 3):
@@ -214,8 +221,8 @@ class BattleCheckpoint:
             return
         key, conn = current
         model = conn.model
-        if (not conn.in_progress() or not conn.match_key or not conn.match_key[1]
-                or conn.player not in range(1, 5) or model.ledger.closed or not model.current_round):
+        if (not conn.in_progress() or conn.match_key is not None and not conn.match_key[1]
+                or conn.player not in range(1, 5) or model.ledger.closed or model.current_round not in range(1, 16)):
             if self.key:
                 self.clear()
             return
@@ -227,9 +234,11 @@ class BattleCheckpoint:
         stream = conn.streams['up']
         aligned = up.aligned and not up.pending and not stream.pending
         phase = conn.last_phase or conn.provisional_phase
-        data = dict(v=1, saved=time(), flow=key, match_key=(*conn.match_key[:3], conn.player),
+        # 错过开场 300 时只存已确认的本席，不伪造种子或跨连接身份。
+        match = (*conn.match_key[:3], conn.player) if conn.match_key is not None else None
+        data = dict(v=1, saved=time(), flow=key, match_key=match, seat=conn.player,
                     round=model.current_round, phase=phase[1] if phase and phase[0] == model.current_round else '',
-                    config=model.battle_config, squads=model.squads, ledger=model.ledger.checkpoint(),
+                    config={'mode_id': '', **model.battle_config}, squads=model.squads, ledger=model.ledger.checkpoint(),
                     plan=[[*k, row] for k, row in model.spawn_plan.items()],
                     up_seq=stream.next_seq % (1 << 32) if aligned else self.up_seq)
         if data['phase'] == 'boss':

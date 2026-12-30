@@ -2208,7 +2208,33 @@ def checkpoint_replay(path, stage):
         spec = packets[name]
         send(spec['direction'], frame(spec['id'], base64.b64decode(spec['body'])))
 
-    if stage == 'before':
+    if stage.startswith('mid-'):
+        if stage == 'mid-before':
+            for n in range(6):
+                send('up', preview_frame(f'wave_{n}', 5 + n))
+            for name in ('r4Open', 'r4Buy', 'r4Bought'):
+                play(name)
+            opening = bytearray(base64.b64decode(packets['r4Open']['body']))
+            opening[2] = opening[22] = 5
+            opening[24] = 8
+            send('down', frame(302, opening))
+            rolls = (1, 2)
+        else:
+            if Path(path).exists():
+                seq['up'] = json.loads(Path(path).read_bytes())['up_seq']
+            rolls = (3,)
+        for spent in rolls:
+            play('refresh')
+            shop = bytearray(base64.b64decode(packets['r4Refresh']['body']))
+            shop[3], shop[5], shop[18], shop[36] = 5, 8 - spent, 4 + spent, spent
+            shop[14:17] = struct.pack('!BH', 1, 340)  # 装备
+            send('down', frame(306, shop))
+        if stage == 'mid-after':
+            play('r4Buy2')
+            bought = bytearray(base64.b64decode(packets['r4Bought2']['body']))
+            bought[10], bought[12], bought[20], bought[38] = 5, 4, 7, 4
+            send('down', frame(354, bought))
+    elif stage == 'before':
         play('special')
         counts = [2, 2, 2, 4, 6, 6, 8, 8, 9, 8, 11, 14, 13, 5, 5]
         waves = [bytes(1) + wire_text(f'wave_{r}_{i}') + struct.pack('!bBB', i, 1, r)
@@ -2240,6 +2266,43 @@ def checkpoint_replay(path, stage):
 
 
 class LiveCaptureTests(unittest.TestCase):
+    def test_mid_join_checkpoint_same_socket_and_invalid_identity(self):
+        from electron.prts_battle_core.live import BattleCheckpoint
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'active-battle.json'
+            before = checkpoint_replay(path, 'mid-before')[-1]
+            saved = json.loads(path.read_bytes())
+            self.assertIsNone(saved['match_key'])
+            self.assertEqual((1, 5, 6), (saved['seat'], saved['round'], saved['ledger']['shop']['coin']))
+            self.assertEqual(6, len(before['spawn_plan']))
+            after = checkpoint_replay(path, 'mid-after')
+            self.assertEqual(5, after[0]['round_ledger']['rounds'][-1][5])
+            ledger = after[-1]['round_ledger']
+            self.assertEqual([4, 5], [r[0] for r in ledger['rounds']])
+            row = ledger['rounds'][-1]
+            self.assertEqual([8, 7, 6, 5, 4], [row[4], *(tx[2] for tx in row[10])])
+            self.assertEqual(2, row[10][-1][0])
+            for report in after:
+                self.assertEqual(1, report['capture']['self'])
+                self.assertNotIn('continuity', report['capture'])
+                self.assertEqual(saved['ledger']['segment'], report['round_ledger']['segment'])
+                self.assertEqual(before['spawn_plan'], report['spawn_plan'])
+            for change in (lambda d: d.update(seat=True), lambda d: d.update(seat=2),
+                           lambda d: d['flow'][0].__setitem__(1, 0), lambda d: d['ledger'].update(segment=''),
+                           lambda d: d['ledger']['shop'].update(coin=False),
+                           lambda d: d['plan'][0][3].update(sources=[1])):
+                data = json.loads(json.dumps(saved))
+                change(data)
+                path.write_text(json.dumps(data), encoding='utf8')
+                self.assertIsNone(BattleCheckpoint(path).pending)
+                self.assertFalse(path.exists())
+            path.write_text(json.dumps(saved), encoding='utf8')
+            a = Analyzer(checkpoint=BattleCheckpoint(path))
+            a.accept(Segment(0, *NEW[::-1], boss_scene_frame(5, 3), 1, False, True, False, False, npcap=True), 'down')
+            self.assertFalse(path.exists())
+            self.assertNotEqual(saved['ledger']['segment'], a.current[1].model.ledger.segment)
+            self.assertFalse(a.current[1].model.spawn_plan)
+
     def replay(self, path, *steps):
         from electron.prts_battle_core.live import BattleCheckpoint
 

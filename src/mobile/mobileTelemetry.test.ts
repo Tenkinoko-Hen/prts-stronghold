@@ -505,6 +505,55 @@ test('Full 自由选牌与 Lite 的当局星标不进入旧壳常驻名单，保
   }
 });
 
+test('手机常驻预选：新局按有效牌库挂入，取消只影响本局，旧壳描框名单保持为空', async () => {
+  const { default: MobileDeckPool, toggleMobileDeckWish, readMobileDeckPool } = await import('./MobileDeckPool');
+  const { buildAndroidShopTargetsPayload, seedMobileWishlist } = await import('./MobileShopTargetSheet');
+  const { readPersistedWishlist, readPinnedWishlistPreset, writePinnedWishlistPreset } = await import('../desktop/deckWishlistStorage');
+  const { readShopTargetUserState } = await import('../desktop/shopTargetStore');
+  const old = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const store = new Map<string, string>();
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => store.set(key, value),
+  } });
+  try {
+    const cap = { ...buildTestCaptureState(), matchKey: 'mobile:pinned', mode_id: 'mode_multi_hard',
+      bannedOperators: ['林'], deck_pool: { operators: [
+        { char_id: 'char_274_astesi', name: '星极', tier: 2, total_copies: 19, remaining: 7 },
+        { char_id: 'char_4080_lin', name: '林', tier: 5, total_copies: 8, remaining: 4 },
+      ] } };
+    const preset = { chars: ['char_274_astesi', 'char_4080_lin'], traps: [], autoApply: true };
+    assert.equal(writePinnedWishlistPreset(preset), true);
+    assert.equal(seedMobileWishlist({ ...cap, sessionFresh: false }), undefined);
+    assert.equal(seedMobileWishlist({ ...cap, deck_pool: undefined }), undefined);
+    const wishlist = seedMobileWishlist(cap);
+    assert.deepEqual(wishlist, { chars: ['char_274_astesi'], traps: [] });
+    const userState = readShopTargetUserState();
+    const html = renderToStaticMarkup(createElement(MobileDeckPool, {
+      active: true, capture: cap, round: cap.round, userState, wishlist,
+    }));
+    assert.match(html, /更新常驻.*清除常驻/);
+    assert.match(html, /心仪星极/);
+    assert.doesNotMatch(html, /心仪林/);
+    for (const productMode of ['full', 'telemetry'] as const) {
+      const payload = buildAndroidShopTargetsPayload({ matchSerial: cap.matchSerial, productMode,
+        enabled: true, round: cap.round, userState });
+      assert.deepEqual([...payload.coreNames, ...payload.holdNames, ...payload.transitionNames, ...payload.equipNames], []);
+    }
+    toggleMobileDeckWish(readMobileDeckPool(cap)!.operators[0], false, cap.matchKey);
+    seedMobileWishlist(cap);
+    assert.deepEqual(readPersistedWishlist(cap.matchKey, true).chars, []);
+    assert.deepEqual(readPinnedWishlistPreset(), preset);
+    assert.deepEqual(seedMobileWishlist({ ...cap, matchKey: 'mobile:pinned2', bannedOperators: [] }), {
+      chars: preset.chars, traps: [],
+    });
+    assert.equal(store.has('prts:shop-targets:v1'), false);
+  } finally {
+    if (old === undefined) Reflect.deleteProperty(globalThis, 'localStorage');
+    else Object.defineProperty(globalThis, 'localStorage', old);
+  }
+});
+
 test('MobileApp report tab renders Full-brand leak icons, all wave icons, Boss icon and 999-stack +N covenants', () => {
   const cap = buildTestCaptureState();
   const reportSession = JSON.stringify({

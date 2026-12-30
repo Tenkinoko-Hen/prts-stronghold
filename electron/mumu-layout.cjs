@@ -50,17 +50,36 @@ function fitWindowBounds(bounds, workArea, { minWidth, minHeight }) {
   };
 }
 
-function placeWindow(win, screen, target, minimum, animate = false, area = screen.getDisplayMatching(target).workArea) {
+function placeWindow(win, screen, target, minimum, animate = false, area = screen.getDisplayMatching(target).workArea,
+  hiddenTitleBar = false) {
   const apply = (workArea, animated) => {
     win.setMinimumSize(Math.min(minimum.minWidth, workArea.width), Math.min(minimum.minHeight, workArea.height));
     win.setBounds(fitWindowBounds(target, workArea, minimum), animated);
   };
   apply(area, animate);
-  // 跨 DPI 首次落位可能仍按旧屏缩放。全程使用 DIP，只在实际越界时重放一次目标尺寸。
   const actual = win.getBounds();
-  const wa = screen.getDisplayMatching(actual).workArea;
-  if (actual.x < wa.x || actual.y < wa.y || actual.x + actual.width > wa.x + wa.width
-    || actual.y + actual.height > wa.y + wa.height) apply(wa, false);
+  const { workArea: wa, scaleFactor } = screen.getDisplayMatching(actual);
+  const right = actual.x + actual.width;
+  const bottom = actual.y + actual.height;
+  const leftOver = Math.max(0, wa.x - actual.x);
+  const topOver = Math.max(0, wa.y - actual.y);
+  let rightOver = right - (wa.x + wa.width);
+  let bottomOver = bottom - (wa.y + wa.height);
+  // 混合 DPI 的隐藏标题栏可能只在内容区回读中体现边框。已越界时不重复扣边。
+  if (hiddenTitleBar && screen.getAllDisplays().some(d => d.scaleFactor !== scaleFactor)) {
+    const content = win.getContentBounds();
+    if (rightOver === 0) rightOver = right - (content.x + content.width);
+    if (bottomOver === 0) bottomOver = bottom - (content.y + content.height);
+  }
+  rightOver = Math.max(0, rightOver);
+  bottomOver = Math.max(0, bottomOver);
+  const overflow = Math.max(leftOver, topOver, rightOver, bottomOver);
+  if (!overflow) return;
+  // 大幅偏离是首帧仍用旧屏尺寸，按实际屏重放；小幅外扩仅收窄对应边一次。
+  apply(overflow > 16 ? wa : {
+    x: wa.x + leftOver, y: wa.y + topOver,
+    width: wa.width - leftOver - rightOver, height: wa.height - topOver - bottomOver,
+  }, false);
 }
 
 function watchWindowDisplays(win, screen, reposition) {

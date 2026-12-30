@@ -620,6 +620,20 @@ html[data-theme="closure"] :is(.d-report-shell, .d-pool-shell) {
 .d-shelf-chip.is-wished { border-color:var(--report-active); background:color-mix(in srgb, var(--report-active) 14%, var(--rp-card-inner)); }
 .d-shelf-chip small { color:var(--d-muted); font:600 10.5px var(--font-mono); }
 .d-pool-wishlist { display:grid; gap:7px; padding:9px 11px; border:1px solid var(--border-hairline); background:var(--bg-panel); border-radius:2px; }
+.d-pool-wishlist .d-tele-subhead { flex-wrap:wrap; color:var(--rp-text); }
+.d-wish-pins, .d-wish-pinned-list { display:flex; flex-wrap:wrap; align-items:center; gap:6px 9px; font-size:12px; }
+.d-wish-pins label, .d-wish-pins button, .d-wish-pinned-list button {
+  display:inline-flex; align-items:center; gap:5px; min-height:28px; color:var(--rp-text); font:inherit; cursor:pointer;
+}
+.d-wish-pins input { margin:0; accent-color:var(--report-active); }
+.d-wish-pins button, .d-wish-pinned-list button {
+  padding:3px 8px; border:1px solid var(--rp-card-border); border-radius:2px; background:var(--rp-card-inner);
+}
+.d-wish-pins button:hover, .d-wish-pinned-list button:hover { background:var(--rp-card-hover); border-color:var(--report-round); }
+.d-wish-pins button:disabled { color:var(--d-muted); cursor:default; }
+.d-wish-pins button:first-child:not(:disabled) { color:var(--report-active); }
+.d-wish-pins [role="alert"] { color:var(--breached); }
+.d-wish-pinned-list button { max-width:100%; overflow-wrap:anywhere; border-left:3px solid var(--report-round); }
 .d-wish-cards { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:7px; }
 .d-wish-card { display:grid; gap:5px; padding:7px 9px; border:1px solid var(--rp-card-border); background:var(--rp-card-inner); border-radius:2px; }
 .d-wish-card[data-status="empty"] { border-color:color-mix(in srgb, var(--breached) 58%, transparent); background:color-mix(in srgb, var(--breached) 8%, var(--rp-card-inner)); }
@@ -5665,8 +5679,24 @@ html[data-font-scale="xl"] .rl-fold { font-size: 15px; }
 .rl-head strong, .rl-funds strong:last-child { color: var(--rl-accent); }
 .rl-funds strong:last-child { margin-left: auto; white-space: nowrap; }
 .rl-columns { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 6px; }
+.d-hud-v2-body .round-ledger .rl-columns {
+  box-sizing: border-box;
+  height: clamp(152px, 13.2em, 164px);
+  padding-block: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.d-hud-v2-body .round-ledger .rl-label {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: rgb(from var(--rl-bg) r g b / 1);
+}
+@container ledger (min-width: 480px) {
+  .d-hud-v2-body .rl-columns { grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); }
+}
 @container ledger (min-width: 534px) {
-  .d-hud-v2-body .rl-columns, .rl-fold[data-mobile="false"] .rl-columns {
+  .rl-fold[data-mobile="false"] .rl-columns {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
   }
 }

@@ -3634,6 +3634,63 @@ test('S-01: unsigned R4 and R1 snapshots use one durable slot until a successful
   assert.equal((await disk.loadRecordsAsync()).records[0].report.livePhase, 'end');
 });
 
+test('S-01C: mid-join survives restart and an unrelated waiting frame cannot evict the pending slot or history', async t => {
+  const { createReportStore } = createRequire(import.meta.url)('../../electron/report-store.cjs');
+  const dir = mkdtempSync(join(tmpdir(), 'prts-mid-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const options = { userDataDir: dir, defaultDir: join(dir, 'reports') };
+  const seed = createReportStore(options);
+  for (let i = 1; i <= 100; i++) {
+    const entry = updateLiveReport({ history: [] }, report(i, 1, { 1: { phase: 'end' } }), 1, 1000 + i).live!;
+    assert.equal(seed.saveRecord({ ...entry, label: `本地对局 ${i}` }).ok, true);
+  }
+  const files = readdirSync(options.defaultDir).sort();
+  const run = (stage: string, path = 'active-battle.json') => {
+    const script = 'import json,sys; from tests.test_windows_battle_report import checkpoint_replay; '
+      + 'print(json.dumps(checkpoint_replay(sys.argv[1],sys.argv[2])))';
+    const raw = execFileSync('python', ['-B', '-c', script, join(dir, path), stage], { encoding: 'utf8' });
+    return (JSON.parse(raw) as unknown[]).map(frame => readBattleReport(frame, { assumeCurrentSeason: true }));
+  };
+  const disk = createReportStore({ ...options, asyncIo: true });
+  const open = () => historyStore([], { load: disk.loadRecordsAsync, loadPending: disk.loadPending,
+    savePending: disk.savePending, save: disk.saveRecord });
+  const first = open();
+  first.state.records = updateLiveReport(first.state.records, run('mid-before').at(-1)!, 1, 2000);
+  assert.equal(await first.persistence.flushForRestart(() => first.state.records), true);
+  const saved: ReportRecord = await disk.loadPending();
+  const verify = (entry: ReportRecord, balances: number[]) => {
+    assert.equal(entry.storageId, saved.storageId);
+    assert.equal(entry.report.roundLedger!.segment, saved.report.roundLedger!.segment);
+    assert.equal(entry.report.self, 1);
+    assert.deepEqual(entry.report.rounds.map(r => r.number), [4, 5]);
+    assert.equal(entry.report.preview.length, 6);
+    const row = entry.report.roundLedger!.rounds[1];
+    assert.deepEqual([row[4], ...row[10].map(tx => tx[2])], balances);
+  };
+  const reopened = open();
+  assert.equal(await reopened.persistence.restore('load'), true);
+  verify(reopened.state.records.history[0], [8, 7, 6]);
+  const waiting = run('mid-wait', 'absent.json')[0];
+  assert.equal(waiting.roundLedger!.seat, null);
+  assert.deepEqual(waiting.roundLedger!.rounds, []);
+  for (const instance of [reopened, open()]) {
+    instance.state.records = updateLiveReport(instance.state.records, waiting, 2, 3000);
+    assert.equal(await instance.persistence.persist([instance.state.records.live!]), true);
+    verify(await disk.loadPending(), [8, 7, 6]);
+  }
+  const resumed = open();
+  const frames = run('mid-after');
+  const afterWait = updateLiveReport(reopened.state.records, frames[0], 2, 3500);
+  verify(afterWait.live!, [8, 7, 6, 5]);
+  for (const frame of [frames[0], frames.at(-1)!]) {
+    resumed.state.records = updateLiveReport(resumed.state.records, frame, 3, 4000);
+    assert.equal(await resumed.persistence.persist([resumed.state.records.live!]), true);
+    verify(await disk.loadPending(), frame === frames[0] ? [8, 7, 6, 5] : [8, 7, 6, 5, 4]);
+  }
+  assert.equal(files.filter(name => name.startsWith('report-')).length, 100);
+  assert.deepEqual(readdirSync(options.defaultDir).sort(), files);
+});
+
 test('D-01: retain earlier round telemetry but replace a corrected same-round peak', () => {
   const capture = (n: number, peak: number) => {
     const round = { source: 'protocol_wire', coverage: 'protocol', scope: 'coop_boss',

@@ -2,6 +2,7 @@
 import { OverlayDiagnosticButton } from '../shared/OverlayDiagnosticButton';
 import { OverlayHelp } from '../shared/OverlayHelp';
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../shared/escapeStack';
+import { dispatchFeed } from './hudCommandBridge';
 import { toggledLeftMode, useRememberLeftMode } from '../shared/leftMarkerMode';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { RoundLedgerPanel } from './RoundLedgerPanel';
@@ -154,6 +155,11 @@ import './desktop.css';
 import './battleReports.css';
 import './closureTheme.css';
 import './terminalThemes.css';
+
+declare const __PRODUCT_MODE__: 'full' | 'telemetry';
+if (typeof __PRODUCT_MODE__ !== 'undefined' && __PRODUCT_MODE__ === 'full') void import('./dispatchAdvisor.css');
+const HudDispatchPanel = typeof __PRODUCT_MODE__ !== 'undefined' && __PRODUCT_MODE__ === 'telemetry'
+  ? null : React.lazy(() => import('./HudDispatchPanel'));
 
 export type HudNormalPage = 'intel' | 'peers' | 'leak' | 'dps';
 export type HudRibbonTab = 'round' | 'global' | 'equip' | 'waves' | 'telem' | 'ledger' | 'targets' | 'intel';
@@ -1850,6 +1856,7 @@ export default function HudStripApp({
   const [ribbonTab, setRibbonTab] = useState<HudRibbonTab>(() =>
     initialRibbonTab ?? (initialIsLiveBoss ? 'telem' : (savedHudV2?.ribbonTab ?? (isLiteBrand ? 'intel' : 'round'))),
   );
+  const [showDispatch, setShowDispatch] = useState(false);
   const [localDock, setLocalDock] = useState<HudDockPosition>(() => state.dock ?? 'center');
   const [globalPhaseOverride, setGlobalPhaseOverride] = useState<number | null>(() => savedHudV2?.globalPhaseOverride ?? null);
   const selectedCompId = state.guide.selectedCompId;
@@ -3343,7 +3350,7 @@ export default function HudStripApp({
     const showCompTitleInRibbon = !isLiteBrand && !hasPoolAlertConcurrency;
     const isGuideLockedBody = !isLiteBrand
       && Boolean(activeRibbonComp)
-      && (effectiveTabV2 === 'global' || effectiveTabV2 === 'round' || effectiveTabV2 === 'equip');
+      && (effectiveTabV2 === 'global' || effectiveTabV2 === 'round' || (effectiveTabV2 === 'equip' && !showDispatch));
     const stepGuideFontPxOnce = (delta: number) => {
       if (isUiLocked) return;
       setGuideFontPx((prev) => {
@@ -4216,8 +4223,18 @@ export default function HudStripApp({
                   );
                 })()}
 
-                {effectiveTabV2 === 'equip' && !isLiteBrand && (
-                  activeRibbonComp ? (
+                {effectiveTabV2 === 'equip' && !isLiteBrand && HudDispatchPanel && (
+                  <>
+                  <div className="d-hud-equip-modes">
+                    <button type="button" aria-pressed={!showDispatch} onClick={() => setShowDispatch(false)}>阵容出装</button>
+                    <button type="button" aria-pressed={showDispatch} onClick={() => setShowDispatch(true)}>调度道具</button>
+                  </div>
+                  {showDispatch ? (
+                    <React.Suspense fallback={<div className="d-hud-v2-empty">正在读取图鉴…</div>}>
+                      <HudDispatchPanel context={{ catalog: seasonCatalog, ...dispatchFeed(state, incomingReport),
+                        targets: resolvedShopTargets }} hud={hudApi} />
+                    </React.Suspense>
+                  ) : activeRibbonComp ? (
                     <>
                       <div className="d-hud-v2-sec-head">
                         <span>// 核心出装与转职合成公式（实机图鉴 · 含等阶标）</span>
@@ -4328,7 +4345,8 @@ export default function HudStripApp({
                     </>
                   ) : (
                     <div className="d-hud-v2-empty">请先在主窗口锁定阵容以查看核心装备与转职合成推荐</div>
-                  )
+                  )}
+                  </>
                 )}
 
                 {effectiveTabV2 === 'waves' && !isLiteBrand && renderWaveForecast()}

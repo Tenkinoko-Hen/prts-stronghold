@@ -3,9 +3,9 @@ import React, { lazy, startTransition, Suspense, useCallback, useEffect, useMemo
 import { AppWindow, ChevronDown, Crosshair, Download, Gift, Megaphone, MessageSquareWarning, PanelRight, Pin, Settings2, Smartphone, Unlock, User } from 'lucide-react';
 import { useActivityCenter } from './shared/activityApi';
 import { useAnnouncementCenter } from './shared/announcementApi';
-import { HUD_CMD_STORAGE_KEY, isHudNewMatchAction } from './desktop/hudCommandBridge';
+import { dispatchFeed, HUD_CMD_STORAGE_KEY, HUD_DISPATCH_PREFIX, isHudNewMatchAction, parseHudDispatch, type DispatchRequest } from './desktop/hudCommandBridge';
 import type { SharedReportTab, SharedReportViewState } from './desktop/BattleReportsView';
-import type { PreviewRoundFilter, ReportSeat } from './desktop/battleReportData';
+import type { BattleReport, PreviewRoundFilter, ReportSeat } from './desktop/battleReportData';
 import { PRODUCT_BRAND } from './brand/productBrand';
 import { ExitApplicationMenuItem, WindowTitleBarControls } from './desktop/WindowTitleBarControls';
 import {
@@ -58,6 +58,7 @@ import { readBattleReport } from './desktop/battleReportData';
 import {
   emulatorShortLabel,
   isEmulatorClientSource,
+  isTerminal,
   readHudAutoPassthrough,
   reportWithPlayerNames,
   subscribeHudAutoPassthrough,
@@ -118,6 +119,7 @@ const EMPTY_STRING_LIST: string[] = [];
 const BattleReportsView = lazy(() => import('./desktop/BattleReportsView'));
 const LineupWorkshopView = lazy(() => import('./desktop/LineupWorkshopView'));
 const PactEncyclopediaHub = lazy(() => import('./components/PactEncyclopediaHub').then(m => ({ default: m.PactEncyclopediaHub })));
+const DispatchAdvisorView = lazy(() => import('./desktop/DispatchAdvisorView'));
 const FunToolsView = lazy(() => import('./desktop/FunToolsView').then(m => ({ default: m.FunToolsView })));
 const MumuDrawerApp = lazy(() => import('./desktop/MumuDrawerApp'));
 const ImageLightboxModal = lazy(() => import('./components/ImageLightboxModal').then(m => ({ default: m.ImageLightboxModal })));
@@ -211,6 +213,10 @@ export default function App() {
   const [hasOpenedReports, setHasOpenedReports] = useState(false);
   const [hasOpenedFun, setHasOpenedFun] = useState(false);
   const [referenceTab, setReferenceTab] = useState<PactReferenceTab>('operators');
+  const [dispatchRequest, setDispatchRequest] = useState<{ serial: number; selection?: DispatchRequest }>({ serial: 0 });
+  const consumeDispatchRequest = useCallback((selection: DispatchRequest) => {
+    setDispatchRequest(prev => prev.selection === selection ? { serial: prev.serial } : prev);
+  }, []);
   const [seasonCatalog, setSeasonCatalog] = useState(() => getActiveSeasonCatalog());
   useEffect(() => subscribeSeasonCatalog(() => setSeasonCatalog(getActiveSeasonCatalog())), []);
   const [savedWorkshopLineups, setSavedWorkshopLineups] = useState<WorkshopLineup[]>(() => loadSavedWorkshopLineups());
@@ -690,6 +696,8 @@ export default function App() {
       return { history: [] };
     }
   });
+  // 保留本帧解析结果；归档合并后的 records.live 可能包含断档前的阵容。
+  const [dispatchReport, setDispatchReport] = useState<BattleReport | null>(() => records.live?.report ?? null);
   const reportStorage = useReportPersistence({
     records, setRecords, disabled: isMumuDemo,
     deferInitialLoad: activeDomain !== 'reports' && windowMode !== 'mumu-drawer',
@@ -705,6 +713,7 @@ export default function App() {
     let latestReport: unknown;
     let latestRun: number | undefined;
     let latestEnded: boolean | undefined;
+    let latestSession: string | undefined;
     let prevStatus: ReportStatus | undefined;
     let prevClientSource: ClientSource | undefined;
     let prevNpcapInstalled: boolean | undefined;
@@ -718,6 +727,7 @@ export default function App() {
         ? `${feed.mumuWindow.x},${feed.mumuWindow.y},${feed.mumuWindow.width},${feed.mumuWindow.height}`
         : '';
       const metaChanged = latestEnded !== feed.reportEnded || prevStatus !== feed.status
+        || latestSession !== feed.overlaySession
         || prevClientSource !== feed.clientSource
         || prevNpcapInstalled !== feed.npcapInstalled
         || prevTransport !== feed.captureTransport
@@ -730,6 +740,7 @@ export default function App() {
       const continuing = prevStatus === 'listening' && !latestEnded && feed.status === 'listening' && !feed.reportEnded;
       prevStatus = feed.status;
       latestEnded = feed.reportEnded;
+      latestSession = feed.overlaySession;
       prevClientSource = feed.clientSource;
       prevNpcapInstalled = feed.npcapInstalled;
       prevTransport = feed.captureTransport;
@@ -747,6 +758,7 @@ export default function App() {
       latestRun = feed.reportRun;
       try {
         const parsed = feed.report === null ? null : readBattleReport(feed.report, { assumeCurrentSeason: true });
+        setDispatchReport(parsed && !isTerminal(parsed) && !['idle', 'lobby', 'result'].includes(parsed.livePhase ?? '') ? parsed : null);
         setRecords(previous => updateLiveReport(previous, parsed, feed.reportRun, Date.now(), continuing));
       } catch {
         setReportStatus('incompatible');
@@ -1109,6 +1121,19 @@ export default function App() {
         void clearBans();
         return;
       }
+      const legacyDispatch = action.type === 'select-comp' && typeof action.compId === 'string'
+        && action.compId.startsWith(HUD_DISPATCH_PREFIX);
+      if (action.type === 'open-dispatch' || legacyDispatch) {
+        const selection = parseHudDispatch(action);
+        if (!selection || PRODUCT_BRAND.mode !== 'full') return;
+        if (legacyDispatch) {
+          void hud.expandDrawer?.();
+          void desktopAPI?.windowLayout?.setMode('wide');
+        }
+        setDispatchRequest(prev => ({ serial: prev.serial + 1, selection }));
+        openReference('dispatch');
+        return;
+      }
       if (action.type === 'select-comp') {
         const compId = typeof action.compId === 'string' ? action.compId.trim() : '';
         if (compId) {
@@ -1128,7 +1153,7 @@ export default function App() {
         void scanWindow();
       }
     });
-  }, [clearBans, handleManualRound, handleSelectCompId, scanWindow]);
+  }, [clearBans, handleManualRound, handleSelectCompId, openReference, scanWindow]);
 
   useEffect(() => {
     if (isMumuDemo || windowMode === 'mumu-drawer') return;
@@ -1959,6 +1984,12 @@ export default function App() {
               visible={windowMode !== 'mumu-drawer' && activeDomain === 'reference'}
               activeTab={referenceTab}
               onChangeTab={setReferenceTab}
+              dispatchContext={PRODUCT_BRAND.mode === 'full' ? {
+                label: '调度推演',
+                content: <DispatchAdvisorView key={dispatchRequest.serial} request={dispatchRequest.selection}
+                  onConsumed={consumeDispatchRequest} context={{ catalog: seasonCatalog, targets: shopOverlay.resolvedTargets,
+                    ...dispatchFeed(latestFeed, isLiveMatch ? dispatchReport : null) }} />,
+              } : undefined}
               selectedCompId={selectedCompId}
               onSelectCompId={setSelectedCompId}
               bannedCovenants={banState.bannedCovenants}

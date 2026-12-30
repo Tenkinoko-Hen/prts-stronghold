@@ -17,6 +17,7 @@ import type {
   HudLeftCompanionStyle,
 } from './hudTelemetryViewModel';
 import type { GameOverlayBridge } from './shopTargetStore';
+import type { DispatchSelection } from './dispatchAdvisor';
 import { mergeProtocolTelemetry } from './combatTelemetry';
 import { mergeRoundLedger, readRoundLedger } from './roundLedger';
 
@@ -165,8 +166,9 @@ export interface CovenantOcrBridge {
 export type HudScale = 'sm' | 'md' | 'lg';
 export type HudPeekKey = 'both' | 'tilde' | 'alt' | 'off';
 
-export interface HudOverlayAction {
-  type: 'select-comp' | 'set-round' | 'scan-covenant' | 'toggle-shop-frame' | 'new-match';
+export interface HudOverlayAction extends Partial<DispatchSelection> {
+  type: 'select-comp' | 'set-round' | 'scan-covenant' | 'toggle-shop-frame' | 'new-match' | 'open-dispatch';
+  matchId?: number;
   compId?: string;
   round?: number;
   enabled?: boolean;

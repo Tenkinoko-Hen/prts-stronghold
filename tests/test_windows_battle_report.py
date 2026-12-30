@@ -1857,6 +1857,7 @@ class RealtimeFrameTests(unittest.TestCase):
             match.set_player_status(4, {1: {'hp': 10, 'shop_lv': level}})
         lineup = match.snapshot()['lineups'][1]
         self.assertEqual((lineup['deployed_count'], lineup['shop_level'], match.loadout_revision - before), (2, 4, 2))
+        self.assertEqual(0, lineup['pieces_round'])
 
     def test_scene_prefers_current_group_seats_and_keeps_them_on_partial_replay(self):
         scene = boss_scene_frame(14, 6, hp=1000)[8:]
@@ -2469,6 +2470,63 @@ class LiveCaptureTests(unittest.TestCase):
             a.accept(Segment(0, *key, payload, seq[direction], False, True, False, False, npcap=True), direction)
             seq[direction] += len(payload)
         return a
+
+    def test_checkpoint_piece_list_keeps_its_own_round_until_next_shop(self):
+        from electron.prts_battle_core.live import BattleCheckpoint
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'active.json'
+            a = self.replay(path, 'special', 'r4Open')
+            model = a.current[1].model
+            model.set_shops([dict(seat=1, round=4, shop_level=4, pieces={101: 286, 102: 62}, positions={101: 2})])
+            a.checkpoint.sync(a.current)
+            saved = json.loads(path.read_bytes())
+            self.assertEqual(4, saved['boards']['1']['pieces_round'])
+            resumed = BattleCheckpoint(path).pending[2]
+            resumed.set_phase(5, 'prep')
+            resumed.update_board_status(5, 1, {101: 3, 102: -1}, {}, [])
+            lineup = resumed.snapshot()['lineups'][1]
+            self.assertEqual((5, 4), (lineup['round'], lineup['pieces_round']))
+            self.assertEqual(['镜匠', '初雪'], [p['name'] for p in lineup['deployed'] + lineup['bench']])
+            resumed.set_scene_bonds(5, {1: ['01000300000d02']})
+            self.assertEqual(4, resumed.snapshot()['lineups'][1]['pieces_round'])
+            resumed.set_shops([dict(seat=1, round=5, shop_level=4, pieces={102: 62})])
+            lineup = resumed.snapshot()['lineups'][1]
+            self.assertEqual((5, 1), (lineup['pieces_round'], lineup['piece_count']))
+            resumed.set_shops([dict(seat=1, round=5, shop_level=4, pieces={})])
+            self.assertEqual(5, resumed.snapshot()['lineups'][1]['pieces_round'])
+
+            del saved['boards']['1']['pieces_round']
+            path.write_text(json.dumps(saved), encoding='utf8')
+            legacy = BattleCheckpoint(path).pending[2].snapshot()['lineups'][1]
+            self.assertEqual((4, 0, 2), (legacy['round'], legacy['pieces_round'], legacy['piece_count']))
+
+    def test_checkpoint_coalesces_two_seconds_but_flushes_round_phase_and_exit(self):
+        frames = json.loads((Path(__file__).parent / 'fixtures/round-ledger-vectors.json').read_bytes())['frames']
+        with tempfile.TemporaryDirectory() as temp, patch('electron.prts_battle_core.live.monotonic') as clock:
+            path = Path(temp) / 'active.json'
+            a = self.replay(path, 'special', 'prep')
+            cp = a.checkpoint
+
+            def sync(now, name=None, force=False):
+                clock.return_value = now
+                if name:
+                    spec = frames[name]
+                    packet = frame(spec['id'], base64.b64decode(spec['body']))
+                    seq = a.current[1].streams['down'].next_seq
+                    a.accept(Segment(0, *OLD[::-1], packet, seq, False, True, False, False, npcap=True), 'down')
+                cp.sync(a.current, force=force)
+                return json.loads(path.read_bytes())
+
+            first = sync(10)
+            self.assertEqual(2, first['ledger']['shop']['refresh_seq'])
+            self.assertEqual(first, sync(10.6, 'rollFirst'))
+            self.assertEqual(first, sync(11.99, 'rollSecond'))
+            self.assertEqual(4, sync(12)['ledger']['shop']['refresh_seq'])
+            self.assertEqual(4, sync(12.1, 'r4Open')['round'])
+            self.assertEqual(4, sync(12.3, 'r4Refresh')['ledger']['shop']['refresh_seq'])
+            self.assertEqual(5, sync(12.4, force=True)['ledger']['shop']['refresh_seq'])
+            self.assertEqual('self', sync(12.5, 'r4Fight')['phase'])
 
     def test_checkpoint_same_socket_r1_rollback_and_orphan_receipt(self):
         with tempfile.TemporaryDirectory() as temp:

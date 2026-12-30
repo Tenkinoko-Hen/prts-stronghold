@@ -18,7 +18,7 @@ import {
   type EquipUnit,
   type OperatorTelemetry,
   type PieceUnit,
-  type SeatLineup,
+  type SeatLineup as TelemetrySeatLineup,
   type ShopGood,
 } from './combatTelemetry';
 import { mapBannedBondsToCovenants, mapBondIdToCovenant, normalizeOperatorName } from './covenantBonds';
@@ -366,6 +366,8 @@ export interface PrepTraceFrame {
   eq: Array<[number, number]>;
   bd?: Array<[number, number, number]>;
 }
+
+type SeatLineup = TelemetrySeatLineup & { piecesRound?: number };
 
 export interface BattleReport {
   match: number | null;
@@ -961,7 +963,15 @@ export function readBattleReport(input: unknown, options?: ReadBattleReportOptio
       return r === null ? [] : [r];
     }))].sort((a, b) => a - b);
   const rawCurrentRound = round(capture?.round);
-  const lineups = readSeatLineups(root.lineups, rawCurrentRound);
+  const rawLineups = object(root.lineups);
+  const lineups: Record<number, SeatLineup> = readSeatLineups(rawLineups, rawCurrentRound);
+  for (const s of REPORT_SEATS) {
+    const entry = object(rawLineups?.[s]);
+    // 旧底壳不带该字段；显式 0 或无效值都不能借用棋盘回合。
+    if (entry && ('pieces_round' in entry || 'piecesRound' in entry)) {
+      lineups[s].piecesRound = round(entry.pieces_round ?? entry.piecesRound) ?? 0;
+    }
+  }
   const streaksTable = numberTable(root.streaks);
   const streaks = Object.keys(streaksTable).length
     ? Object.fromEntries(Object.entries(streaksTable).map(([k, v]) => [Number(k), Math.trunc(v)])) as Record<number, number>

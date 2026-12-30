@@ -1317,6 +1317,16 @@ function installHudOverlay({ app, mainWindow, ipcMain, globalShortcut, product, 
         type: 'select-comp',
         compId: typeof rawAction.compId === 'string' ? rawAction.compId.trim().slice(0, 120) : '',
       };
+    } else if (rawAction.type === 'open-dispatch' && product.mode === 'full') {
+      const { item, matchId } = rawAction;
+      if (!['pager', 'phone', 'record', 'beacon'].includes(item)) return { ok: false };
+      const name = value => typeof value === 'string' ? value.trim().slice(0, 32) : '';
+      clean = {
+        type: 'open-dispatch', item, pick: name(rawAction.pick), source: name(rawAction.source),
+        forward: rawAction.forward === true, elite: item === 'phone' && rawAction.elite === true,
+        allTiers: item === 'phone' && rawAction.allTiers === true, special: item === 'phone' && rawAction.special === true,
+        ...(Number.isSafeInteger(matchId) ? { matchId } : {}),
+      };
     } else if (rawAction.type === 'set-round') {
       const r = Math.trunc(Number(rawAction.round));
       if (!Number.isFinite(r) || r < 1 || r > 15) return { ok: false };

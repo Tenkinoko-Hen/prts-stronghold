@@ -822,6 +822,13 @@ if (gotSingleInstanceLock) app.whenReady().then(() => {
         },
         getGameBounds: () => gameOverlay?.getTargetWindowInfo?.()?.clientBounds || latestMumuWindow || null,
         onAction: (action) => {
+          if (action.type === 'open-dispatch' && product.mode === 'full' && !mainWindow.isDestroyed()) {
+            if (mainWindow.isMinimized()) mainWindow.restore();
+            switchLayoutMode('wide', { isManual: true });
+            if (!mainWindow.isVisible()) mainWindow.show();
+            mainWindow.focus();
+            return;
+          }
           if (action?.type === 'toggle-shop-frame' && gameOverlay) {
             const current = gameOverlay.getState();
             const nextEnabled = typeof action.enabled === 'boolean' ? action.enabled : !current.enabled;

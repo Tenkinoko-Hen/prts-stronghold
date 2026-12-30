@@ -1389,6 +1389,9 @@ class MatchStats:
                 "raw_bonds": raw_bonds,
                 "chess_ids": sorted({int(cid) for cid in pieces.values() if isinstance(cid, int) and cid > 0}),
             }
+            # 位置帧和盟约帧也能推进 round，只有实收的棋子表（含卖空）能证明持有。
+            if type(round_no) is int and 1 <= round_no <= 15 and "pieces" in shop:
+                summary["pieces_round"] = round_no
             for entries, equip in ((pieces, False), (equips, True), (traps, True)):
                 for inst, ident in entries.items():
                     self.instance_owners[inst] = (seat, ident, equip)
@@ -3069,6 +3072,7 @@ class MatchStats:
             active_bonds = _loadout_bonds(loadout)
             lineups[seat] = {
                 "round": loadout.get("round") or None,
+                "pieces_round": int(loadout.get("pieces_round") or 0),
                 "shop_level": loadout.get("shop_level") or None,
                 "refresh_seq": int(loadout.get("refresh_seq") or 0),
                 "goods_type": int(loadout.get("goods_type") or 0),

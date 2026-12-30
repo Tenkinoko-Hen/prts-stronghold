@@ -22,6 +22,7 @@ import {
   List,
   PanelLeftClose,
   PanelLeftOpen,
+  Radio,
   Search,
   Skull,
   Sparkles,
@@ -95,10 +96,12 @@ export type PactReferenceTab =
   | 'strategies'
   | 'bosses'
   | 'enemies'
+  | 'dispatch'
   | 'tactical';
 
 interface PactEncyclopediaHubProps {
   visible?: boolean;
+  dispatchContext?: { label: string; content: React.ReactNode };
   activeTab: PactReferenceTab;
   onChangeTab: (tab: PactReferenceTab) => void;
   selectedCompId?: string;
@@ -1050,6 +1053,7 @@ const TOOL_TABS: {
 
 export const PactEncyclopediaHub: React.FC<PactEncyclopediaHubProps> = React.memo(({
   visible = true,
+  dispatchContext,
   activeTab,
   onChangeTab,
   selectedCompId: _selectedCompId,
@@ -1765,11 +1769,15 @@ export const PactEncyclopediaHub: React.FC<PactEncyclopediaHubProps> = React.mem
                 <span>{label}</span>
               </button>
             ))}
+            {dispatchContext && <button type="button" role="tab" className="pe-tab is-tool pe-dispatch-tab"
+              aria-selected={activeTab === 'dispatch'} onClick={() => switchSubTab('dispatch')}>
+              <Radio size={13} /><span>{dispatchContext.label}</span>
+            </button>}
           </div>
         </div>
 
         <div className="pe-header-right">
-          {activeTab !== 'tactical' && (
+          {activeTab !== 'tactical' && activeTab !== 'dispatch' && (
             <div className="pe-search-wrap">
               <Search size={13} className="pe-search-icon" />
               <input
@@ -1811,6 +1819,10 @@ export const PactEncyclopediaHub: React.FC<PactEncyclopediaHubProps> = React.mem
           )}
         </div>
       </div>
+
+      {dispatchContext && visitedTabs.has('dispatch') && (
+        <KeepAlivePanel active={activeTab === 'dispatch'}>{dispatchContext.content}</KeepAlivePanel>
+      )}
 
       {/* 1. 干员查询（首页，首次访问挂载后保活） */}
       {visitedTabs.has('operators') && (

@@ -65,10 +65,11 @@ class BattleCheckpoint:
         # 历史归属用于追溯伤害，不能把已经售出的棋子重新放回场上或牌库。
         for seat, board in cls._seat_map(data['boards']).items():
             if (not isinstance(board, dict) or type(board['round']) is not int or not 0 <= board['round'] <= 15
+                    or type(board.get('pieces_round', 0)) is not int or not 0 <= board.get('pieces_round', 0) <= board['round']
                     or type(board['shop_level']) is not int or not 0 <= board['shop_level'] <= 255):
                 raise ValueError('invalid checkpoint board')
             restored = {k: cls._instance_map(board[k], k) for k in cls.BOARD_MAPS}
-            restored.update(round=board['round'], shop_level=board['shop_level'])
+            restored.update(round=board['round'], pieces_round=board.get('pieces_round', 0), shop_level=board['shop_level'])
             model.seat_loadouts[seat] = restored
             if board['round'] == model.current_round:
                 model.rounds[model.current_round].seat_loadouts[seat] = dict(restored)
@@ -190,6 +191,7 @@ class BattleCheckpoint:
     def __init__(self, path):
         self.path = Path(path)
         self.key = self.pending = self.up_seq = None
+        self.write_stage = None
         self.next_write = 0
         self.dirty = False
         try:
@@ -259,6 +261,7 @@ class BattleCheckpoint:
 
     def clear(self):
         self.key = self.pending = self.up_seq = None
+        self.write_stage = None
         self.dirty = False
         try:
             self.path.unlink(missing_ok=True)
@@ -344,25 +347,33 @@ class BattleCheckpoint:
             if self.key:
                 self.clear()
             return
-        if not force and (not self.dirty or monotonic() < self.next_write):
+        if not force and not self.dirty:
             return
-        self.next_write = monotonic() + 0.5
+        phase = conn.last_phase
+        if not phase or phase[0] != model.current_round:
+            phase = conn.provisional_phase
+        stage = (model.current_round, phase[1] if phase and phase[0] == model.current_round else '')
+        now = monotonic()
+        if not force and stage == self.write_stage and now < self.next_write:
+            return
+        self.write_stage = stage
+        self.next_write = now + 2.0
         self.dirty = False
         up = conn.decoder._streams['up']
         stream = conn.streams['up']
         aligned = up.aligned and not up.pending and not stream.pending
-        phase = conn.last_phase or conn.provisional_phase
         # 错过开场 300 时只存已确认的本席，不伪造种子或跨连接身份。
         match = (*conn.match_key[:3], conn.player) if conn.match_key is not None else None
         equip_owners = {}
         for inst, (seat, ident, equip) in model.instance_owners.items():
             if equip:
                 equip_owners.setdefault(seat, {})[inst] = ident
-        boards = {seat: dict(round=board.get('round', 0), shop_level=board.get('shop_level', 0),
+        boards = {seat: dict(round=board.get('round', 0), pieces_round=board.get('pieces_round', 0),
+                             shop_level=board.get('shop_level', 0),
                              **{k: board.get(k, {}) for k in self.BOARD_MAPS})
                   for seat, board in model.seat_loadouts.items()}
         data = dict(v=1, saved=time(), flow=key, match_key=match, seat=conn.player,
-                    round=model.current_round, phase=phase[1] if phase and phase[0] == model.current_round else '',
+                    round=stage[0], phase=stage[1],
                     config={'mode_id': '', **model.battle_config}, squads=model.squads, ledger=model.ledger.checkpoint(),
                     piece_history=model.seat_piece_history, equip_owners=equip_owners, boards=boards,
                     plan=[[*k, row] for k, row in model.spawn_plan.items()],

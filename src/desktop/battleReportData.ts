@@ -1599,6 +1599,25 @@ export function repairReportDiyOperators(report: BattleReport, options?: ReadBat
     return hit ? { charId: hit.charId, name: hit.name } : null;
   };
 
+  const pieceBySeatInst = new Map<string, PieceUnit>();
+  // 旧 Worker 把模板和实例都叫 slot_N。分轮只查该轮同席证据，不能借另一轮的官方榜认领实例。
+  const repairInstance = (op: OperatorTelemetry, roundNo?: number): OperatorTelemetry | null => {
+    const match = /^(inst|slot)_(\d+)$/.exec(op.charId);
+    if (!match) return null;
+    const id = Number(match[2]);
+    if (match[1] === 'slot') {
+      const same = (hit: BossHit) => hit.seat === op.seat && hit.identifier === id;
+      const rows = roundNo === undefined ? report.rounds : report.rounds.filter(r => r.number === roundNo);
+      if (!rows.some(r => r.bossUplinkRows.some(same)) || rows.some(r => r.bossOfficial.some(same))) return null;
+    }
+    const unit = pieceBySeatInst.get(`${op.seat}:${id}`);
+    const charId = unit?.charId || `inst_${id}`;
+    const name = unit?.name || `干员 #${id}`;
+    if (op.charId === charId && op.name === name) return op;
+    changed = true;
+    return { ...op, charId, name };
+  };
+
   const repairRoundLineups = (
     raw: Record<number, Record<number, CompactRoundSeatLineup>> | undefined,
   ): Record<number, Record<number, CompactRoundSeatLineup>> | undefined => {
@@ -1665,7 +1684,7 @@ export function repairReportDiyOperators(report: BattleReport, options?: ReadBat
   };
 
   if (season !== 'V3_1_1') {
-    if (!shared.size) return changed ? { ...report, lineups } : report;
+    if (!shared.size && !report.telemetry) return changed ? { ...report, lineups } : report;
 
     const repairLegacyHit = (hit: BossHit): BossHit => {
       if (hit.identifier < 0) {
@@ -1692,7 +1711,8 @@ export function repairReportDiyOperators(report: BattleReport, options?: ReadBat
         return next;
       });
       const bossUplinkRows = r.bossUplinkRows.map(h => {
-        const next = repairLegacyHit(h);
+        // 上行的编号不能参与旧目录的自选外援模板查询。
+        const next = h.identifier < 0 ? repairLegacyHit(h) : h;
         if (next !== h) rowChanged = true;
         return next;
       });
@@ -1715,6 +1735,9 @@ export function repairReportDiyOperators(report: BattleReport, options?: ReadBat
       };
       const deployed = lu.deployed.map(repairPiece);
       const bench = lu.bench.map(repairPiece);
+      for (const unit of [...deployed, ...bench]) {
+        if (unit.instId > 0) pieceBySeatInst.set(`${s}:${unit.instId}`, unit);
+      }
       const shopGoods = lu.shopGoods.map((g): ShopGood => {
         if (g.kind !== 'operator') return g;
         if (g.charId && !isPlaceholderOperatorName(g.name)) return g;
@@ -1729,9 +1752,14 @@ export function repairReportDiyOperators(report: BattleReport, options?: ReadBat
       if (luChanged) lineups[s] = { ...lu, deployed, bench, shopGoods };
     }
 
-    const repairLegacyTelemetrySnap = (snap: CombatTelemetrySnapshot): CombatTelemetrySnapshot => {
+    const repairLegacyTelemetrySnap = (snap: CombatTelemetrySnapshot, roundNo?: number): CombatTelemetrySnapshot => {
       let snapChanged = false;
       const repairedOps = snap.operators.map(op => {
+        const instance = repairInstance(op, roundNo);
+        if (instance) {
+          if (instance !== op) snapChanged = true;
+          return instance;
+        }
         if (!isPlaceholderOperatorName(op.name) && !/^slot_\d+$/.test(op.charId)) return op;
         const base = extractUnresolvedDiyBase(op.charId, op.name);
         if (!base) return op;
@@ -1744,7 +1772,7 @@ export function repairReportDiyOperators(report: BattleReport, options?: ReadBat
       const nextRounds: Record<number, CombatTelemetrySnapshot> = {};
       let roundsChanged = false;
       for (const [k, sub] of Object.entries(snap.rounds)) {
-        const nextSub = repairLegacyTelemetrySnap(sub);
+        const nextSub = repairLegacyTelemetrySnap(sub, Number(k));
         if (nextSub !== sub) roundsChanged = true;
         nextRounds[Number(k)] = nextSub;
       }
@@ -1762,8 +1790,6 @@ export function repairReportDiyOperators(report: BattleReport, options?: ReadBat
   if (needsOldWorkerRemap || (workerOrigin === 'v311_worker' && report.catalogVersion !== 'V3_1_1')) {
     changed = true;
   }
-
-  const pieceBySeatInst = new Map<string, PieceUnit>();
 
   const calibratePieceV311 = (unit: PieceUnit, seatNo: number): PieceUnit => {
     let rawIdent = unit.identifier;
@@ -2010,13 +2036,13 @@ export function repairReportDiyOperators(report: BattleReport, options?: ReadBat
   const globalRemapBySeatKey = new Map<string, { charId: string; name: string }>();
   const roundRemapBySeatKey = new Map<number, Map<string, { charId: string; name: string }>>();
 
-  const recordHitRemap = (roundNo: number, seatNo: number, prevHit: BossHit, nextHit: BossHit, fallbackIdent: number) => {
+  const recordHitRemap = (roundNo: number, seatNo: number, prevHit: BossHit, nextHit: BossHit, fallbackKey: string) => {
     const newCharId = nextHit.charId ?? '';
     const newName = nextHit.operatorName ?? '';
     if (!newName && !newCharId) return;
     const prevKeys = [
       prevHit.charId || '',
-      `slot_${fallbackIdent}`,
+      fallbackKey,
       prevHit.operatorName ? `name:${prevHit.operatorName}` : '',
     ].filter(Boolean);
     let rMap = roundRemapBySeatKey.get(roundNo);
@@ -2024,7 +2050,7 @@ export function repairReportDiyOperators(report: BattleReport, options?: ReadBat
       rMap = new Map();
       roundRemapBySeatKey.set(roundNo, rMap);
     }
-    const val = { charId: newCharId || `slot_${fallbackIdent}`, name: newName };
+    const val = { charId: newCharId || fallbackKey, name: newName };
     for (const k of prevKeys) {
       rMap.set(`${seatNo}:${k}`, val);
       globalRemapBySeatKey.set(`${seatNo}:${k}`, val);
@@ -2081,7 +2107,7 @@ export function repairReportDiyOperators(report: BattleReport, options?: ReadBat
       const next = calibrateOfficialHitV311(h);
       if (next !== h) {
         rowChanged = true;
-        recordHitRemap(r.number, h.seat, h, next, h.identifier);
+        recordHitRemap(r.number, h.seat, h, next, `slot_${h.identifier}`);
       }
       return next;
     });
@@ -2106,7 +2132,7 @@ export function repairReportDiyOperators(report: BattleReport, options?: ReadBat
       if (next.charId !== h.charId || next.operatorName !== h.operatorName) {
         rowChanged = true;
         changed = true;
-        recordHitRemap(r.number, h.seat, h, next, h.identifier);
+        recordHitRemap(r.number, h.seat, h, next, `inst_${h.identifier}`);
         return next;
       }
       return h;
@@ -2114,7 +2140,9 @@ export function repairReportDiyOperators(report: BattleReport, options?: ReadBat
     return rowChanged ? { ...r, bossOfficial, bossUplinkRows } : r;
   });
 
-  const remapOperator = (op: OperatorTelemetry, map: Map<string, { charId: string; name: string }>): OperatorTelemetry => {
+  const remapOperator = (op: OperatorTelemetry, map: Map<string, { charId: string; name: string }>, roundNo?: number): OperatorTelemetry => {
+    const instance = repairInstance(op, roundNo);
+    if (instance) return instance;
     const seatNo = op.seat ?? 0;
     const target = (seatNo ? map.get(`${seatNo}:${op.charId}`) ?? map.get(`${seatNo}:name:${op.name}`) : undefined);
     if (target && (op.charId !== target.charId || op.name !== target.name)) {
@@ -2143,12 +2171,13 @@ export function repairReportDiyOperators(report: BattleReport, options?: ReadBat
     return op;
   };
 
-  const calibrateTelemetrySnapV311 = (snap: CombatTelemetrySnapshot, roundMap?: Map<string, { charId: string; name: string }>): CombatTelemetrySnapshot => {
+  const calibrateTelemetrySnapV311 = (snap: CombatTelemetrySnapshot, roundNo?: number): CombatTelemetrySnapshot => {
+    const roundMap = roundNo === undefined ? undefined : roundRemapBySeatKey.get(roundNo);
     if (snap.source !== 'protocol_wire' && !roundMap?.size && !globalRemapBySeatKey.size) return snap;
     let snapChanged = false;
     const activeMap = roundMap ?? globalRemapBySeatKey;
     const operators = snap.operators.map(op => {
-      const next = remapOperator(op, activeMap);
+      const next = remapOperator(op, activeMap, roundNo);
       if (next !== op) snapChanged = true;
       return next;
     });
@@ -2156,7 +2185,7 @@ export function repairReportDiyOperators(report: BattleReport, options?: ReadBat
     let roundsChanged = false;
     for (const [k, sub] of Object.entries(snap.rounds)) {
       const rNo = Number(k);
-      const nextSub = calibrateTelemetrySnapV311(sub, roundRemapBySeatKey.get(rNo) ?? globalRemapBySeatKey);
+      const nextSub = calibrateTelemetrySnapV311(sub, rNo);
       if (nextSub !== sub) roundsChanged = true;
       nextRounds[rNo] = nextSub;
     }

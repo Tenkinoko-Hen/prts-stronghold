@@ -449,6 +449,49 @@ export function readCombatTelemetry(raw: unknown, allowNested = true, protocolPa
   };
 }
 
+// 同轮只取新快照。补回旧轮时，按 Worker 的协议口径重算累计值，曲线和血池仍只属于最新轮。
+export function mergeProtocolTelemetry(previous: CombatTelemetrySnapshot, incoming: CombatTelemetrySnapshot) {
+  if (!Object.keys(previous.rounds).some(n => !incoming.rounds[Number(n)])) return incoming;
+  const rounds = { ...previous.rounds, ...incoming.rounds };
+  if (previous.coverage !== 'protocol' || incoming.coverage !== 'protocol') return { ...incoming, rounds };
+
+  const snapshots = Object.values(rounds);
+  const latest = snapshots.at(-1)!;
+  const byOperator = new Map<string, OperatorTelemetry>();
+  let teamTotalDamage = 0, seconds = 0, missingDuration = false;
+  for (const snap of snapshots) {
+    teamTotalDamage += snap.teamTotalDamage;
+    const duration = snap.logicSeconds;
+    seconds += duration ?? 0;
+    if (!duration && (snap.teamTotalDamage > 0 || snap.operators.some(op => op.totalDamage > 0))) missingDuration = true;
+    for (const op of snap.operators) {
+      const key = `${op.seat}:${op.charId}`;
+      const total = byOperator.get(key);
+      if (!total) {
+        byOperator.set(key, { ...op, activeSeconds: duration, presenceSeconds: duration });
+        continue;
+      }
+      for (const field of ['totalDamage', 'summonDamage', 'physical', 'arts', 'trueDamage', 'elemental', 'healing'] as const) {
+        total[field] += op[field];
+      }
+      if (op.hits !== null) total.hits = (total.hits ?? 0) + op.hits;
+      total.activeSeconds = total.presenceSeconds = total.activeSeconds && duration
+        ? Number((total.activeSeconds + duration).toFixed(2)) : null;
+    }
+  }
+  const operators = [...byOperator.values()].sort((a, b) => b.totalDamage - a.totalDamage
+    || (a.charId < b.charId ? -1 : a.charId > b.charId ? 1 : 0) || (a.seat ?? 0) - (b.seat ?? 0));
+  // 未归属的血量变化计入队伍总伤，但不计入单卡占比的分母。
+  const attributed = operators.reduce((sum, op) => sum + op.totalDamage, 0);
+  for (const op of operators) {
+    op.shareRatio = attributed > 0 ? Number((op.totalDamage / attributed).toFixed(4)) : 0;
+    op.activeDps = op.spanDps = op.activeSeconds ? Number((op.totalDamage / op.activeSeconds).toFixed(1)) : null;
+  }
+  return { ...incoming, rounds, teamTotalDamage, operators,
+    logicSeconds: seconds > 0 && !missingDuration ? Number(seconds.toFixed(2)) : null,
+    timeline: latest.timeline, peakDps: latest.peakDps, peakDpsSec: latest.peakDpsSec, enemyPool: latest.enemyPool };
+}
+
 // Android 局域网快照直接把采样对放在回合中，不经过 PC 的 protocol telemetry 包装。
 export function readBossRoundCurves(rows: Obj, mode: string): CombatTelemetrySnapshot | null {
   const rounds: Record<number, CombatTelemetrySnapshot> = {};

@@ -1227,7 +1227,10 @@ final class BattleCaptureState {
             if (preparing() || atStart) {
                 item.open = base;
                 if ("visiShip".equals(id)) {
-                    econ.put("vision_start", item.start == null ? JSONObject.NULL : item.start);
+                    // 休整中跨档即时到账，仅 PREP_FIN 的新增档位留给下轮。
+                    if (preparing()) econ.put("vision_start", base);
+                    else if (econ.get("vision_start") == JSONObject.NULL && item.start != null)
+                        econ.put("vision_start", item.start);
                     econ.put("vision_open", base);
                     econ.put("vision_active", active || base > 0);
                 }
@@ -1267,6 +1270,7 @@ final class BattleCaptureState {
                 case "free_upgrade": code = 9; break;
                 case "lock": return new JSONArray().put(10).put(t.get("locked"));
                 case "choice": return new JSONArray().put(11).put(t.get("option"));
+                case "prep_delta": code = 12; break;
                 default: throw new AssertionError(t.get("a"));
             }
             JSONArray item = new JSONArray().put(code).put(t.get("d")).put(t.get("b"));
@@ -1519,7 +1523,8 @@ final class BattleCaptureState {
                     if (id == null || id < 0) return false;
                     boolean equip = !StrongholdEnemyCatalog.trapIdForIdent(id).isEmpty() || inventory.containsValue(id);
                     piece(tx, id, equip);
-                    tx.put("a", req.free == 1 || delta == 0 ? "free_pick" : equip ? "buy_equip" : "buy_op");
+                    boolean free = req.free == 1 || (delta == 0 && after.spentTotal == before.spentTotal);
+                    tx.put("a", free ? "free_pick" : equip ? "buy_equip" : "buy_op");
                     break;
                 }
                 case 325: {
@@ -1699,14 +1704,25 @@ final class BattleCaptureState {
             if (!scene && !row.preparing()) return;
             boolean combat = "self".equals(stage) || "assist".equals(stage) || "boss".equals(stage);
             boolean atStart = scene && ("self".equals(stage) || "boss".equals(stage)) && !row.fighting;
+            String prevStage = row.stage;
             if (scene) {
-                if (!stage.equals(row.stage)) pending.clear();
+                if (!stage.equals(prevStage)) pending.clear();
                 row.stage = stage;
                 row.fighting = combat;
             }
             if (!Boolean.TRUE.equals(row.alive)) return;
             if (economy != null && (row.preparing() || row.fighting)) {
                 if (row.preparing() || atStart) {
+                    if (scene && "special_prep".equals(prevStage) && "prep".equals(stage) && shop != null) {
+                        StrongholdWireDecoder.Economy before = shop.economy.get(seat);
+                        if (economy.spentTotal == before.spentTotal && economy.coin != before.coin) {
+                            Map<String, Object> tx = new LinkedHashMap<>();
+                            tx.put("a", "prep_delta");
+                            tx.put("d", economy.coin - before.coin);
+                            tx.put("b", economy.coin);
+                            row.tx.add(tx);
+                        }
+                    }
                     if (refreshBase != null) refresh(ev);
                     if (shop != null) checkDolls(ev, ev.messageId == 306 ? ack(ev) : null);
                     balance(ev, economy);

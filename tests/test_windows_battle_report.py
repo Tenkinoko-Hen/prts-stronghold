@@ -109,6 +109,40 @@ def uplink_boss_hit_frame(damage, seat=4, attacker=42, source=1, seq=1):
     return frame(341, struct.pack('!iBHB', seq, seat, 1, 3) + wire_ints((damage, attacker, source, seat)))
 
 
+RESTART_PIECES = {363: 128, 361: 138, 73: 144, 166: 244, 213: 152, 290: 280, 333: 2}
+EARLY_HITS = (100000, 90000, 80000, 70000, 60000, 50000, 37751)
+LATE_HITS = (230000, 200000, 129976, 140000, 125000, 120000, 115520)
+
+
+def boss_board_frame():
+    body = struct.pack('!BhB7BHBH', 1, 20, 15, 6, 0, 0, 1, 0, 0, 0, 0, 1, len(RESTART_PIECES))
+    body += b''.join(struct.pack('!iHHBBB', inst, 0, ident, 0, 0, 0) for inst, ident in RESTART_PIECES.items())
+    body += struct.pack('!HiHHiHH', 1, 801, 313, 1, 802, 317, len(RESTART_PIECES))
+    body += b''.join(struct.pack('!iiBB', inst, pos, 0, 0) for pos, inst in enumerate(RESTART_PIECES, 1))
+    return frame(306, body + bytes(29))
+
+
+def boss_hits(seq, hits):
+    actions = b''.join(b'\x03' + wire_ints((dmg, inst, 1, 1)) for inst, dmg in zip(RESTART_PIECES, hits))
+    return 'up', frame(341, struct.pack('!iBH', seq, 1, len(hits)) + actions)
+
+
+def boss_top_three(seq, hits):
+    rank = [n for ident, damage in zip(RESTART_PIECES.values(), hits[:3]) for n in (1, ident, damage)]
+    return frame(348, struct.pack('!iiHB', seq, 0, 2, 8) + wire_ints((2_000_000 - sum(hits), 1, seq))
+                 + b'\x14' + wire_ints(rank))
+
+
+def resume_boss_replay(path):
+    from electron.prts_battle_core.combat_meter import build_protocol_telemetry
+
+    totals = [a + b for a, b in zip(EARLY_HITS, LATE_HITS)]
+    a = LiveCaptureTests().replay(path, boss_hits(370, LATE_HITS), boss_top_three(370, totals),
+                                  boss_hits(65, EARLY_HITS), boss_hits(370, LATE_HITS))
+    report = a.snapshot(False)
+    return build_protocol_telemetry(report)['rounds']['15']
+
+
 def escaped(owner, instance, token=False, enemy_id='synthetic_enemy'):
     return struct.pack('!B', owner) + wire_text(enemy_id) + struct.pack('!iBB', instance, token, 0)
 
@@ -681,7 +715,48 @@ class MatchStatsTests(unittest.TestCase):
         self.assertEqual(r15_rows[(2, 501, 1)]['char_id'], 'char_4047_pianst')
         self.assertEqual(r15_rows[(2, 501, 1)]['operator_name'], '车尔尼')
 
+def replay_prep_ledger(number):
+    root = Path(__file__).resolve().parents[1]
+    fixture = json.loads((root / 'android/tests/round-ledger-prep.json').read_bytes())
+    frames = json.loads((root / 'tests/fixtures/round-ledger-vectors.json').read_bytes())['frames']
+    frames.update(fixture['frames'])
+    analyzer, seq = Analyzer(), {'up': 1, 'down': 1}
+
+    def send(name, earlier=None):
+        packet = frames[name]
+        body = bytearray(base64.b64decode(packet['body']))
+        if earlier:
+            body[2] = body[22] = earlier  # 302 场景与商店轮次同步，补齐此前每轮开场。
+        payload = frame(packet['id'], body)
+        direction = packet['direction']
+        analyzer.accept(segment(OLD if direction == 'up' else OLD[::-1], seq[direction], payload), direction)
+        seq[direction] += len(payload)
+
+    send('special')
+    for r in range(2, number):
+        send('r4Open', r)
+    for name in fixture['rounds'][str(number)].split():
+        send(name)
+    return analyzer.snapshot(False)['round_ledger']
+
+
 class CaptureProtocolVectorTests(unittest.TestCase):
+    def test_prep_receipt_and_vision_freeze(self):
+        for r, opening, bounty in [(9, 5, 4), (11, 17, 3)]:
+            with self.subTest(r=r):
+                row = replay_prep_ledger(r)['rounds'][-1]
+                tx, bonds, econ = row[10:]
+                self.assertEqual([[11, 3], [12, 2, 13], [1, -3, 10], [1, 0, 10], [8, -10, 0]],
+                                 [entry[:3] for entry in tx])
+                self.assertEqual(-11, sum(entry[1] for entry in tx if len(entry) >= 3))
+                self.assertEqual(-11, row[5] - row[4])
+                self.assertEqual(['visiShip', opening, opening + 6], bonds[0][:3])
+                self.assertEqual((opening + 6, opening + 6), (econ['vision_start'], econ['vision_open']))
+                self.assertEqual((bounty, 'confirmed'), (econ['bounties'][0]['coin'], econ['bounties'][0]['status']))
+        self.assertEqual([[11, 3]], replay_prep_ledger(3)['rounds'][-1][10])
+        econ = replay_prep_ledger(14)['rounds'][-1][12]
+        self.assertEqual((45, 50), (econ['vision_start'], econ['vision_open']))
+
     def test_ledger_reconnect_purchases_gaps_and_combat(self):
         data = json.loads((Path(__file__).parent / 'fixtures/round-ledger-vectors.json').read_text(encoding='utf8'))
         sequences = data['sequences']
@@ -767,8 +842,11 @@ class CaptureProtocolVectorTests(unittest.TestCase):
             direction = 'up' if mid % 2 else 'down'
             self.assertEqual([], WireDecoder().feed(direction, frame(mid, bytes(size + 1))))
 
+        prep = json.loads((path.parents[2] / 'android/tests/round-ledger-prep.json').read_bytes())
         for vector in fixture['vectors']:
             with self.subTest(vector=vector['name']):
+                if vector['name'] in prep['visionStartByVector']:
+                    vector['expect']['rounds'][0][12]['vision_start'] = prep['visionStartByVector'][vector['name']]
                 analyzer, sequences = Analyzer(), {}
                 for name in vector['steps']:
                     packet = fixture['frames'][name]
@@ -2310,7 +2388,9 @@ class LiveCaptureTests(unittest.TestCase):
         a = Analyzer(checkpoint=BattleCheckpoint(path))
         seq = {'up': 1, 'down': 1}
         for step in steps:
-            if isinstance(step, bytes):
+            if isinstance(step, tuple):
+                direction, payload = step
+            elif isinstance(step, bytes):
                 direction, payload = 'down', step
             else:
                 spec = frames[step]
@@ -2369,6 +2449,72 @@ class LiveCaptureTests(unittest.TestCase):
                 self.assertFalse(path.exists())
                 self.assertFalse(after.current[1].match_key)
 
+    def test_boss_restart_preserves_instance_history_and_retransmit_boundary(self):
+        from electron.prts_battle_core.live import BattleCheckpoint
+        from electron.prts_battle_core.combat_meter import build_protocol_telemetry
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'active.json'
+            a = self.replay(path, 'special', boss_scene_frame(15, 3), boss_board_frame())
+            a.checkpoint.sync(a.current, force=True)
+            after = self.replay(path, boss_scene_frame(15, 6, hp=2_000_000), boss_hits(65, EARLY_HITS),
+                                boss_top_three(65, EARLY_HITS), boss_ratio_frame())
+            model = after.current[1].model
+            early = build_protocol_telemetry(after.snapshot(False))['rounds']['15']
+            self.assertEqual((6.5, 487751, 7), (early['logic_seconds'], early['team_total_damage'], len(early['operators'])))
+            model.set_boss_totals(15, {1: 487751}, at_settlement=True)
+            after.checkpoint.sync(after.current, force=True)
+            saved = path.read_bytes()
+            resumed = BattleCheckpoint(path).pending[2]
+            row = resumed.rounds[15]
+            self.assertEqual(({65}, {1: {65}}, {65}), (row.boss_uplink_seqs, row.boss_acked_seqs_by_group,
+                                                       row.boss_observed_step_seqs))
+            self.assertEqual(({1: 487751}, {1: 0.2}), (row.boss_settlement, row.boss_ratios))
+            self.assertEqual(RESTART_PIECES, resumed.seat_piece_history[1])
+            self.assertEqual({801: 313}, resumed.seat_loadouts[1]['equips'])
+            self.assertEqual({802: 317}, resumed.seat_loadouts[1]['traps'])
+            self.assertEqual(7, len(resumed.snapshot()['lineups'][1]['deployed']))
+            resumed.set_shops([{'seat': 1, 'round': 15, 'pieces': {}}])
+            self.assertEqual('灰喉', resumed.resolve_boss_attacker(1, 73, 1)[1])
+            self.assertEqual('维式重锤', resumed.resolve_boss_attacker(1, 801, 2)[1])
+            self.assertEqual(('', ''), resumed.resolve_boss_attacker(2, 73, 1))
+            self.assertEqual(('', ''), resumed.resolve_boss_attacker(2, 801, 2))
+            foreign = self.replay(path, ('up', uplink_boss_hit_frame(100, seat=2)))
+            self.assertIsNotNone(foreign.checkpoint.pending)
+            result = subprocess.run([sys.executable, '-B', '-c',
+                'import json,sys; from tests.test_windows_battle_report import resume_boss_replay; '
+                'print(json.dumps(resume_boss_replay(sys.argv[1])))', str(path)], capture_output=True, check=True)
+            snap = json.loads(result.stdout)
+            self.assertEqual((37, 1548247, 1548247, 7), (snap['logic_seconds'], snap['team_total_damage'],
+                                                        snap['timeline'][-1]['total'], len(snap['operators'])))
+            expected = dict(zip(['维娜·维多利亚', '空弦', '灰喉', '异客', '霍尔海雅', '帕拉斯', '车尔尼'],
+                                [a + b for a, b in zip(EARLY_HITS, LATE_HITS)]))
+            self.assertEqual(expected, {op['name']: op['total_damage'] for op in snap['operators']})
+            for corrupt in (lambda d: d['piece_history']['1'].update({'73': False}),
+                            lambda d: d['equip_owners'].update({'5': {}}),
+                            lambda d: d['boss']['uplink'][0].__setitem__(3, '1'),
+                            lambda d: d['boss'].update(uplink_seqs=[True]),
+                            lambda d: d['boss'].update(uplink_seen=[[65, 1, [[3, []]]]]),
+                            lambda d: d['boss'].update(acked_seqs={'1': {}}),
+                            lambda d: d['boss'].update(observed_seqs=[-1]),
+                            lambda d: d['boss'].update(settlement={'1': False}),
+                            lambda d: d['boss'].update(ratios={'1': float('nan')})):
+                data = json.loads(saved)
+                corrupt(data)
+                path.write_text(json.dumps(data), encoding='utf8')
+                self.assertIsNone(BattleCheckpoint(path).pending)
+                self.assertFalse(path.exists())
+
+    def test_unknown_boss_instances_are_not_official_slots(self):
+        from electron.prts_battle_core.combat_meter import build_protocol_telemetry
+        match = MatchStats()
+        match.set_phase(15, 'boss')
+        match.add_step(15, 1, [(3, (100, i, 1, 1)) for i in (73, 166, 213, 290)], uplink=True, uid=1)
+        match.add_step(15, 2, [(20, (1, 9999, 200))])
+        ops = build_protocol_telemetry(match.snapshot())['operators']
+        self.assertEqual({'inst_73', 'inst_166', 'inst_213', 'inst_290', 'slot_9999'}, {op['char_id'] for op in ops})
+        self.assertIn(('inst_73', '干员 #73'), [(op['char_id'], op['name']) for op in ops])
+
     def test_checkpoint_restores_active_boss_for_first_downlink_step(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'active.json'
@@ -2385,7 +2531,9 @@ class LiveCaptureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / 'active-battle.json'
             before = checkpoint_replay(path, 'before')[-1]
-            self.assertEqual(12, sum(len(row[10]) for row in before['round_ledger']['rounds']))
+            transactions = [tx for row in before['round_ledger']['rounds'] for tx in row[10]]
+            self.assertEqual([[12, -1, 7]], [tx for tx in transactions if tx[0] == 12])
+            self.assertEqual(12, sum(tx[0] != 12 for tx in transactions))
             self.assertEqual(103, len(before['spawn_plan']))
             self.assertEqual(5, before['round_ledger']['rounds'][-1][5])
             run = subprocess.run([sys.executable, '-B', '-c',

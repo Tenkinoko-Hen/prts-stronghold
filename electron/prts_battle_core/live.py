@@ -3,6 +3,7 @@
 
 import ctypes as ct
 import hashlib
+from heapq import nlargest
 import json
 from math import isfinite
 import os
@@ -14,7 +15,7 @@ from time import monotonic, time
 from .analyzer import Analyzer
 from .combat_meter import ArenaTelemetryCoordinator
 from .pc_inspector import PcBattleInspector
-from .stats import MatchStats
+from .stats import MAX_UPLINK_HIT_DAMAGE, MatchStats
 from .wave_power import enemy_template
 from .windows_capture import DeferredStats, RetiredConnections, segments
 
@@ -25,19 +26,106 @@ class BattleCheckpoint:
     BOSS_SEQS = ('boss_max_step_seq', 'boss_zero_damage_seq', 'boss_pre_combat_max_seq',
                  'boss_combat_start_seq', 'boss_kill_seq')
     BOSS_TIMES = ('boss_started_at', 'boss_last_at', 'boss_combat_started_at', 'boss_combat_ended_at')
+    SEEN_LIMIT = 256
+    BOARD_MAPS = ('pieces', 'equips', 'traps', 'positions', 'piece_equips', 'pos_meta')
+
+    @staticmethod
+    def _seat_map(raw):
+        if not isinstance(raw, dict) or any(k not in ('1', '2', '3', '4') for k in raw):
+            raise ValueError('invalid checkpoint seats')
+        return {int(k): v for k, v in raw.items()}
+
+    @staticmethod
+    def _instance_map(raw, field):
+        if not isinstance(raw, dict):
+            raise ValueError('invalid checkpoint instance map')
+        for key, value in raw.items():
+            if not key.isdecimal() or not 0 < int(key) < 2**31 or str(int(key)) != key:
+                raise ValueError('invalid checkpoint instance')
+            if field == 'positions':
+                valid = type(value) is int and -(2**31) <= value < 2**31
+            elif field in ('piece_equips', 'pos_meta'):
+                valid = (isinstance(value, list) and (field != 'pos_meta' or len(value) == 2)
+                         and all(type(n) is int and 0 <= n < (256 if field == 'pos_meta' else 2**31) for n in value))
+            else:
+                valid = type(value) is int and 0 <= value <= 65535
+            if not valid:
+                raise ValueError('invalid checkpoint instance value')
+        return {int(k): v for k, v in raw.items()}
+
+    @classmethod
+    def _restore_instances(cls, model, data):
+        for field, equip in (('piece_history', False), ('equip_owners', True)):
+            for seat, raw in cls._seat_map(data[field]).items():
+                instances = cls._instance_map(raw, field)
+                if not equip:
+                    model.seat_piece_history[seat] = instances
+                for inst, ident in instances.items():
+                    model.instance_owners[inst] = (seat, ident, equip)
+        # 历史归属用于追溯伤害，不能把已经售出的棋子重新放回场上或牌库。
+        for seat, board in cls._seat_map(data['boards']).items():
+            if (not isinstance(board, dict) or type(board['round']) is not int or not 0 <= board['round'] <= 15
+                    or type(board['shop_level']) is not int or not 0 <= board['shop_level'] <= 255):
+                raise ValueError('invalid checkpoint board')
+            restored = {k: cls._instance_map(board[k], k) for k in cls.BOARD_MAPS}
+            restored.update(round=board['round'], shop_level=board['shop_level'])
+            model.seat_loadouts[seat] = restored
+            if board['round'] == model.current_round:
+                model.rounds[model.current_round].seat_loadouts[seat] = dict(restored)
 
     @classmethod
     def _boss_checkpoint(cls, row):
         return dict(raw=row.boss_timeline.raw, hp=row.boss_hp, live=row.boss_live_hp,
                     hp_seq=row.boss_live_hp_sequence, rank_seq=row.boss_rank_sequence,
                     totals=row.boss_totals, official=row.boss_official, ended=row.boss_ended,
+                    uplink=[[*key, damage] for key, damage in row.boss_uplink.items()],
+                    uplink_seqs=list(row.boss_uplink_seqs),
+                    uplink_seen=nlargest(cls.SEEN_LIMIT, row.boss_uplink_seen, key=lambda entry: entry[0]),
+                    acked_seqs={k: list(v) for k, v in row.boss_acked_seqs_by_group.items()},
+                    observed_seqs=list(row.boss_observed_step_seqs),
+                    settlement=row.boss_settlement, ratios=row.boss_ratios,
                     **{k: getattr(row, k) for k in cls.BOSS_SEQS + cls.BOSS_TIMES})
+
+    @classmethod
+    def _restore_uplink(cls, row, data):
+        def sequences(values, low=0, high=2**31 - 1):
+            if not isinstance(values, list) or any(type(n) is not int or not low <= n <= high for n in values):
+                raise ValueError('invalid boss sequence set')
+            return set(values)
+
+        acked = data['acked_seqs']
+        if (not isinstance(acked, dict) or any(k not in ('1', '2') for k in acked)
+                or not isinstance(data['uplink'], list) or not isinstance(data['uplink_seen'], list)
+                or len(data['uplink_seen']) > cls.SEEN_LIMIT):
+            raise ValueError('invalid boss uplink checkpoint')
+        row.boss_uplink_seqs = sequences(data['uplink_seqs'])
+        row.boss_observed_step_seqs = sequences(data['observed_seqs'], 1, 36000)
+        row.boss_acked_seqs_by_group = {int(k): sequences(v) for k, v in acked.items()}
+        for entry in data['uplink']:
+            if not isinstance(entry, list) or len(entry) != 4 or any(type(n) is not int for n in entry):
+                raise ValueError('invalid boss uplink row')
+            seat, attacker, source, damage = entry
+            key = seat, attacker, source
+            if (seat not in range(1, 5) or not -1 <= attacker < 2**31 or source not in range(4)
+                    or not 0 < damage < 2**53 or key in row.boss_uplink):
+                raise ValueError('invalid boss uplink total')
+            row.boss_uplink[key] = damage
+        for seq, uid, hits in data['uplink_seen']:
+            if (type(seq) is not int or seq not in row.boss_uplink_seqs
+                    or uid is not None and (type(uid) is not int or uid not in range(1, 5))
+                    or not isinstance(hits, list) or not hits):
+                raise ValueError('invalid boss uplink fingerprint')
+            for op, params in hits:
+                if (type(op) is not int or op != 3 or not isinstance(params, list) or len(params) != 4
+                        or any(type(n) is not int or not -(2**31) <= n < 2**31 for n in params)):
+                    raise ValueError('invalid boss uplink action')
+            row.boss_uplink_seen.add((seq, uid, tuple((op, tuple(params)) for op, params in hits)))
 
     @classmethod
     def _restore_boss(cls, model, data):
         row = model.rounds[model.current_round]
         if (row.phase != 'boss' or not isinstance(data, dict) or not isinstance(data['raw'], list)
-                or type(data['ended']) is not bool or not isinstance(data['totals'], dict)
+                or type(data['ended']) is not bool
                 or not isinstance(data['official'], list)):
             raise ValueError('invalid boss checkpoint')
         for k in cls.BOSS_SEQS:
@@ -55,12 +143,18 @@ class BattleCheckpoint:
         if (any(data[k] is not None and (type(data[k]) is not int or data[k] < 0) for k in ('hp', 'live'))
                 or any(not isinstance(data[k], list) or len(data[k]) != 2 or any(type(n) is not int for n in data[k])
                        for k in ('hp_seq', 'rank_seq'))
-                or any(int(k) not in range(1, 5) or type(v) is not int for k, v in data['totals'].items())
                 or any(type(hit[k]) is not int for hit in data['official'] for k in ('player', 'identifier', 'damage'))):
             raise ValueError('invalid boss observations')
         row.boss_hp, row.boss_live_hp = data['hp'], data['live']
         row.boss_live_hp_sequence, row.boss_rank_sequence = tuple(data['hp_seq']), tuple(data['rank_seq'])
-        row.boss_totals = {int(k): v for k, v in data['totals'].items()}
+        row.boss_totals = cls._seat_map(data['totals'])
+        row.boss_settlement = cls._seat_map(data['settlement'])
+        row.boss_ratios = cls._seat_map(data['ratios'])
+        if (any(type(v) is not int or not 0 <= v < 2**31
+                for values in (row.boss_totals, row.boss_settlement) for v in values.values())
+                or any(type(v) not in (int, float) or not 0 <= v <= 1 for v in row.boss_ratios.values())):
+            raise ValueError('invalid boss settlement')
+        cls._restore_uplink(row, data)
         row.boss_official, row.boss_ended = data['official'], data['ended']
         if row.boss_live_hp == 0 or row.boss_kill_seq:
             model.defeated_boss_rounds.add(model.current_round)
@@ -128,6 +222,7 @@ class BattleCheckpoint:
                     raise ValueError('invalid forecast')
                 model.spawn_plan[r, action, enemy] = row
             model.set_phase(number, data['phase'])
+            self._restore_instances(model, data)
             if 'boss' in data:
                 self._restore_boss(model, data['boss'])
             model.ledger.restore(data['ledger'], seat, None)
@@ -174,6 +269,9 @@ class BattleCheckpoint:
         phase = model.rounds[model.current_round].phase
         boss_step = mid in (344, 348) and phase == 'boss' and any(
             op in (8, 9, 20) for _, actions in event['steps'] for op, _ in actions)
+        if mid == 341 and phase == 'boss' and event['uid'] == seat:
+            boss_step = any(op == 3 and len(params) == 4 and 0 < params[0] < MAX_UPLINK_HIT_DAMAGE
+                            and params[3] == seat for _, actions in event['steps'] for op, params in actions)
         if not boss_step and mid not in (302, 306, 354, 311, 313):
             return False
         number = (model.current_round if boss_step else
@@ -236,9 +334,17 @@ class BattleCheckpoint:
         phase = conn.last_phase or conn.provisional_phase
         # 错过开场 300 时只存已确认的本席，不伪造种子或跨连接身份。
         match = (*conn.match_key[:3], conn.player) if conn.match_key is not None else None
+        equip_owners = {}
+        for inst, (seat, ident, equip) in model.instance_owners.items():
+            if equip:
+                equip_owners.setdefault(seat, {})[inst] = ident
+        boards = {seat: dict(round=board.get('round', 0), shop_level=board.get('shop_level', 0),
+                             **{k: board.get(k, {}) for k in self.BOARD_MAPS})
+                  for seat, board in model.seat_loadouts.items()}
         data = dict(v=1, saved=time(), flow=key, match_key=match, seat=conn.player,
                     round=model.current_round, phase=phase[1] if phase and phase[0] == model.current_round else '',
                     config={'mode_id': '', **model.battle_config}, squads=model.squads, ledger=model.ledger.checkpoint(),
+                    piece_history=model.seat_piece_history, equip_owners=equip_owners, boards=boards,
                     plan=[[*k, row] for k, row in model.spawn_plan.items()],
                     up_seq=stream.next_seq % (1 << 32) if aligned else self.up_seq)
         if data['phase'] == 'boss':

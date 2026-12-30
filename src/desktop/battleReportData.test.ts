@@ -3691,6 +3691,74 @@ test('S-01C: mid-join survives restart and an unrelated waiting frame cannot evi
   assert.deepEqual(readdirSync(options.defaultDir).sort(), files);
 });
 
+test('D-02I: unresolved instance numbers never acquire the matching catalog slot name', () => {
+  const ids = [73, 166, 213, 290];
+  for (const prefix of ['slot', 'inst']) {
+    const operators = ids.map(id => ({ seat: 1, char_id: `${prefix}_${id}`, name: `干员 #${id}`, total_damage: 100 }));
+    const round = { source: 'protocol_wire', operators };
+    const raw = { capture: { match: 1, round: 15, self: 1 }, players: { 1: '' }, battle_config: { catalog_version: 'V3_1_1' },
+      rounds: { 15: { phase: 'boss', boss_uplink_rows: ids.map(attacker => ({ player: 1, attacker, source: 1, damage: 100 })) } },
+      telemetry: { ...round, rounds: { 15: round } } };
+    const report = readBattleReport(raw);
+    for (const snap of [report.telemetry!, report.telemetry!.rounds[15]]) {
+      assert.deepEqual(snap.operators.map(op => op.name), ids.map(id => `干员 #${id}`));
+    }
+    assert.equal(repairReportDiyOperators(report), report);
+    const known = readBattleReport({ ...raw, lineups: { 1: { round: 15, deployed: [
+      { inst_id: 73, identifier: 144, char_id: 'char_367_swllow', name: '灰喉', tier: 3 },
+    ] } } });
+    assert.equal(known.telemetry!.operators[0].name, '灰喉');
+    assert.equal(known.telemetry!.rounds[15].operators[0].charId, 'char_367_swllow');
+    assert.equal(known.rounds[0].bossUplinkRows[0].operatorName, '灰喉');
+  }
+  const official = { player: 1, identifier: 73, damage: 50 };
+  const collision = readBattleReport({ players: { 1: '' }, battle_config: { catalog_version: 'V3_1_1' },
+    rounds: { 14: { phase: 'boss', boss_official: [official] },
+      15: { phase: 'boss', boss_uplink_rows: [{ player: 1, attacker: 73, source: 1, damage: 5 }] } },
+    telemetry: { source: 'protocol_wire', rounds: {
+      14: { operators: [{ seat: 1, char_id: 'slot_73', name: '干员 #73', total_damage: 50 }] },
+      15: { operators: [{ seat: 1, char_id: 'slot_73', name: '干员 #73', total_damage: 5 }] },
+    } } });
+  assert.equal(collision.telemetry!.rounds[14].operators[0].name, '深巡');
+  assert.equal(collision.telemetry!.rounds[15].operators[0].name, '干员 #73');
+});
+
+test('D-02R: restart retains R14 and replaces the whole R15 window before recomputing totals', () => {
+  const capture = (n: number, total: number, seconds: number | null, peak: number) => {
+    const operators = [100000, total - 100000].map((damage, i) => ({
+      seat: 1, char_id: i ? `only_${n}` : 'both', name: i ? `R${n}` : '共同',
+      total_damage: damage, summon_damage: 2, physical: 10, arts: 20, true: 3, elemental: 4, healing: 5, hits: 2,
+      active_seconds: seconds, presence_seconds: seconds, active_dps: 1, span_dps: 1, share_ratio: 0.1,
+    }));
+    const round = { source: 'protocol_wire', coverage: 'protocol', scope: 'coop_boss',
+      peak_dps: peak, peak_dps_sec: 1, team_total_damage: total, logic_seconds: seconds,
+      timeline: [{ t: 1, total: peak, dps: peak }, { t: seconds ?? 2, total, dps: 1 }], operators };
+    return readBattleReport({ capture: { match: 1, round: n, phase: 'boss' }, players: { 1: '' },
+      rounds: { [n]: { phase: 'boss' } }, telemetry: { ...round, rounds: { [n]: round } } });
+  };
+  let records = updateLiveReport({ history: [] }, capture(14, 953632, 12.9, 5000), 1, 1000);
+  records = updateLiveReport(records, capture(15, 487751, 6.5, 9000), 1, 2000);
+  const early = records.live!.report.telemetry!;
+  assert.equal(early.teamTotalDamage, 953632 + 487751);
+  assert.equal(early.logicSeconds, 19.4);
+  records = updateLiveReport(records, capture(15, 1548247, 37, 4000), 1, 3000);
+  const snap = records.live!.report.telemetry!;
+  assert.equal(snap.teamTotalDamage, 2501879);
+  assert.equal(snap.logicSeconds, 49.9);
+  assert.deepEqual(snap.operators.map(o => o.charId), ['only_15', 'only_14', 'both']);
+  const op = snap.operators[2];
+  assert.deepEqual([op.totalDamage, op.summonDamage, op.physical, op.arts, op.trueDamage, op.elemental, op.healing, op.hits],
+    [200000, 4, 20, 40, 6, 8, 10, 4]);
+  assert.deepEqual([op.activeSeconds, op.presenceSeconds, op.activeDps, op.spanDps, op.shareRatio], [49.9, 49.9, 4008, 4008, 0.0799]);
+  assert.deepEqual([snap.rounds[14].teamTotalDamage, snap.rounds[15].teamTotalDamage, snap.peakDps], [953632, 1548247, 4000]);
+  assert.deepEqual(snap.timeline, snap.rounds[15].timeline);
+  assert.equal(early.rounds[15].teamTotalDamage, 487751);
+  assert.equal(snap.rounds[14].operators[0].totalDamage, 100000);
+  const missing = updateLiveReport(records, capture(15, 1548247, null, 4000), 1, 4000).live!.report.telemetry!;
+  assert.equal(missing.logicSeconds, null);
+  assert.equal(missing.teamTotalDamage, snap.teamTotalDamage);
+});
+
 test('D-01: retain earlier round telemetry but replace a corrected same-round peak', () => {
   const capture = (n: number, peak: number) => {
     const round = { source: 'protocol_wire', coverage: 'protocol', scope: 'coop_boss',

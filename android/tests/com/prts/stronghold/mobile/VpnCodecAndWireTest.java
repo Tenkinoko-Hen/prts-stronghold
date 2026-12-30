@@ -1032,6 +1032,41 @@ public final class VpnCodecAndWireTest {
         }
     }
 
+    private static void testPrepVision(JSONObject frames, JSONObject prep) throws Exception {
+        for (String key : prep.getJSONObject("frames").keySet()) frames.put(key, prep.getJSONObject("frames").get(key));
+        for (int r : new int[]{3, 9, 11, 14}) {
+            StringBuilder steps = new StringBuilder("special");
+            for (int n = 2; n < r; n++) {
+                byte[] body = Base64.getDecoder().decode(frames.getJSONObject("r4Open").getString("body"));
+                body[2] = body[22] = (byte) n;
+                frames.put("open" + n, new JSONObject().put("id", 302).put("direction", "down")
+                        .put("body", Base64.getEncoder().encodeToString(body)));
+                steps.append(" open").append(n);
+            }
+            JSONArray row = replayLedger(frames, steps + " " + prep.getJSONObject("rounds").getString("" + r));
+            JSONArray tx = row.getJSONArray(10);
+            JSONObject econ = row.getJSONObject(12);
+            if (r == 3) check(tx.similar(new JSONArray("[[11,3]]")), "no prep balance change");
+            else if (r == 14) check(econ.getInt("vision_start") == 45 && econ.getInt("vision_open") == 50, "PREP_FIN");
+            else {
+                check(tx.length() == 5 && tx.getJSONArray(0).similar(new JSONArray("[11,3]"))
+                        && tx.getJSONArray(1).similar(new JSONArray("[12,2,13]")), "prep receipt: " + tx);
+                check(tx.getJSONArray(2).getInt(1) == -3 && tx.getJSONArray(3).getInt(0) == 1
+                        && tx.getJSONArray(3).getInt(1) == 0, "paid purchase with immediate bonus");
+                int sum = 0;
+                for (int i = 1; i < tx.length(); i++) sum += tx.getJSONArray(i).getInt(1);
+                check(sum == -11 && sum == row.getInt(5) - row.getInt(4), "prep ledger balance");
+                JSONArray bond = row.getJSONArray(11).getJSONArray(0);
+                int base = r == 9 ? 11 : 23;
+                check(bond.getInt(2) - bond.getInt(1) == 6 && econ.getInt("vision_start") == base
+                        && econ.getInt("vision_open") == base, "vision paid during prep");
+                JSONObject bounty = econ.getJSONArray("bounties").getJSONObject(0);
+                check("confirmed".equals(bounty.getString("status")) && bounty.getInt("coin") == (r == 9 ? 4 : 3),
+                        "next round bounty");
+            }
+        }
+    }
+
     private static void testSharedRoundLedger() throws Exception {
         StrongholdEnemyCatalog.loadStrongholdCatalogJson(new String(Files.readAllBytes(
                 Paths.get("electron/prts_battle_core/stronghold_catalog.json")), StandardCharsets.UTF_8));
@@ -1053,6 +1088,9 @@ public final class VpnCodecAndWireTest {
             check(new StrongholdWireDecoder().feed(1 - spec[0] % 2, bad, 0, bad.length).isEmpty(), "length: " + spec[0]);
         }
         testLedgerContinuity(frames, fixture.getJSONObject("sequences"));
+        JSONObject prep = new JSONObject(new String(Files.readAllBytes(
+                Paths.get("android/tests/round-ledger-prep.json")), StandardCharsets.UTF_8));
+        testPrepVision(frames, prep);
         JSONArray vectors = fixture.getJSONArray("vectors");
         for (int i = 0; i < vectors.length(); i++) {
             BattleCaptureState.resetMatch();
@@ -1088,6 +1126,9 @@ public final class VpnCodecAndWireTest {
                 }
             }
             JSONObject expected = vector.getJSONObject("expect");
+            JSONObject starts = prep.getJSONObject("visionStartByVector");
+            if (starts.has(vector.getString("name"))) expected.getJSONArray("rounds").getJSONArray(0)
+                    .getJSONObject(12).put("vision_start", starts.getInt(vector.getString("name")));
             JSONObject live = new JSONObject(BattleCaptureState.jsonForLivePoll());
             check(expected.similar(live.getJSONObject("round_ledger")) && !live.has("prep_trace"),
                 vector.getString("name") + ": live " + live.getJSONObject("round_ledger"));

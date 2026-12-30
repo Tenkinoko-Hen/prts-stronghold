@@ -1,5 +1,6 @@
 // 青逝痕 Tenkinoko 制作
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { createRequire, register } from 'node:module';
 import test from 'node:test';
@@ -106,6 +107,35 @@ test('native v2 vectors retain all eleven transaction codes, zero observations a
   assert.equal(zeros.transactions[2].level, 3);
   assert.equal(zeros.funds.total, 5);
   assert.equal(funds(sample(1, {}, 'band_mlynar')).total, null);
+});
+
+test('F-02P/F-02C/E-01D: 休整即时到账仅记一次，PREP_FIN 跨档计入下轮', () => {
+  const script = 'import json; from tests.test_windows_battle_report import replay_prep_ledger; '
+    + 'print(json.dumps([replay_prep_ledger(n) for n in (9,11,14)]))';
+  const captures = JSON.parse(execFileSync('python', ['-B', '-c', script], { encoding: 'utf8' }));
+  for (const [i, round] of [9, 11, 14].entries()) {
+    const ledger = readRoundLedger(captures[i])!;
+    const detail = ledgerDetail(ledger, round)!;
+    assert.equal(detail.funds.total ?? detail.funds.minTotal, [15, 14, 13][i]);
+    assert.equal(detail.funds.sources.includes('远见 +2'), round === 14);
+    if (round === 14) continue;
+    assert.equal(detail.bonds[0].delta, 6);
+    assert.equal(detail.transactions.reduce((sum, t) => sum + (t.delta ?? 0), 0), detail.net);
+    const report = readBattleReport({ capture: { match: 1, round, phase: 'self', self: 1 }, players: { 1: '' },
+      rounds: { [round]: { phase: 'self' } }, round_ledger: ledger });
+    const html = renderBattleReportHtml(summarizeBattleReport({ label: '测试', seenAt: 1000 }, report, true, new Date(2000)), '');
+    assert.match(html, /休整到账<\/span><b>\+2<\/b><b>13<\/b>/);
+    assert.doesNotMatch(html, /远见 \+2/);
+    assert.match(renderToStaticMarkup(createElement(RoundLedgerPanel, { detail, missingLedger: false })), /休整到账/);
+  }
+  const prior = { ...sample(), segment: 'before' };
+  const next = { ...sample(), segment: 'after', mid_join: true };
+  next.rounds[0][4] = null;
+  next.rounds[0][5] = 4;
+  next.rounds[0][10] = [[12, -2, 4]];
+  const joined = ledgerDetail(mergeRoundLedger(prior, readRoundLedger(next)), 4)!;
+  assert.deepEqual(joined.transactions.map(t => [t.label, t.delta]), [['刷新', -1], ['休整变动', -2]]);
+  assert.equal(readRoundLedger({ ...next, rounds: [[...next.rounds[0].slice(0, 10), [[12, 2]], [], {}]] }), undefined);
 });
 
 test('only verified modes project a next round; strategist overrides and live interest use this balance', () => {

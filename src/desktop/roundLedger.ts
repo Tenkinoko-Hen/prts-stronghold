@@ -26,7 +26,7 @@ export interface RoundEconomy {
 
 type ItemFields = [delta: number, balance: number, id: number, name: string, grade: -1 | 0 | 1];
 type Transaction = [1 | 2 | 4, ...ItemFields] | [3, ...ItemFields, gear: 0 | 1]
-  | [5, ...ItemFields, consumed: 0 | 1, target: string] | [6 | 7, number, number]
+  | [5, ...ItemFields, consumed: 0 | 1, target: string] | [6 | 7 | 12, number, number]
   | [8 | 9, number, number, level: number] | [10 | 11, number];
 type Bond = [id: string, start: Observation, open: Observation, peak?: number, permanent?: number, temporary?: number];
 // 归档保留原始紧凑元组，只对正在看的回合解码，避免历史预热时展开整库流水。
@@ -52,11 +52,11 @@ const count = (n: unknown): n is number => typeof n === 'number' && Number.isSaf
 const observed = (n: unknown) => n === null || count(n);
 const bit = (n: unknown) => n === 0 || n === 1;
 function validTx(t: unknown) {
-  if (!Array.isArray(t) || !count(t[0]) || t[0] < 1 || t[0] > 11) return false;
+  if (!Array.isArray(t) || !count(t[0]) || t[0] < 1 || t[0] > 12) return false;
   const code = t[0];
-  if (code >= 10) return t.length === 2 && count(t[1]);
+  if (code === 10 || code === 11) return t.length === 2 && count(t[1]);
   if (!Number.isSafeInteger(t[1]) || !count(t[2])) return false;
-  if (code >= 8) return t.length === 4 && count(t[3]);
+  if (code === 8 || code === 9) return t.length === 4 && count(t[3]);
   if (code >= 6) return t.length === 3;
   if (!count(t[3]) || typeof t[4] !== 'string' || !(bit(t[5]) || t[5] === -1)) return false;
   if (code === 5) return t.length === 8 && bit(t[6]) && typeof t[7] === 'string';
@@ -177,7 +177,7 @@ function joinSegment(previous: RoundLedger, incoming: RoundLedger, old: PackedRo
   if (next[4] != null || !incoming.mid_join) return;
   if (previous.segment === incoming.segment && previous.joined?.round === next[0]) return previous.joined;
   if (!incoming.segment || previous.segment === incoming.segment || old[5] == null || !old[10].length) return;
-  const first = next[10].find(tx => tx[0] < 10);
+  const first = next[10].find(tx => tx.length >= 3);
   const balance = first?.[2] == null ? next[5] : first[2] - first[1];
   if (old[6] != null && next[6] != null && next[6] < old[6]) return;
   if (balance !== old[5]) {
@@ -243,7 +243,8 @@ function decodeTransaction(tx: Transaction) {
   if (code === 8 || code === 9) label += ` ${tx[3]}本`;
   if (code === 10) label = tx[1] ? '锁店' : '解除锁店';
   if (code === 11) label += ` ${tx[1]}`;
-  return { code, label, kind, name, gold, delta: code >= 10 ? null : tx[1], balance: tx[2] ?? null,
+  if (code === 12) label = tx[1] > 0 ? '休整到账' : '休整变动';
+  return { code, label, kind, name, gold, delta: tx.length === 2 ? null : tx[1], balance: tx[2] ?? null,
     id: item ? tx[3] : undefined, level: code === 8 || code === 9 ? tx[3] : undefined,
     consumed, target: code === 5 ? tx[7] : undefined, locked: code === 10 ? tx[1] : undefined,
     option: code === 11 ? tx[1] : undefined };

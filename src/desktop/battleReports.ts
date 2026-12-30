@@ -16,6 +16,7 @@ import type {
   HudLeftCompanionStyle,
 } from './hudTelemetryViewModel';
 import type { GameOverlayBridge } from './shopTargetStore';
+import { mergeProtocolTelemetry } from './combatTelemetry';
 import { mergeRoundLedger, readRoundLedger } from './roundLedger';
 
 export type ReportStatus = 'starting' | 'waiting' | 'connecting' | 'listening' | 'permission' | 'paused' | 'unavailable' | 'incompatible' | 'failed';
@@ -997,11 +998,9 @@ function mergeSameMatch(previous: BattleReport, incoming: BattleReport): BattleR
   if (!telemetry && previous.telemetry) {
     telemetry = previous.telemetry;
     changed = true;
-  } else if (telemetry && previous.telemetry?.rounds
-      && Object.keys(previous.telemetry.rounds).some(n => !telemetry!.rounds?.[Number(n)])) {
-    // 同一轮服从最新裁剪结果，旧轮整份保留，不把不同时间窗的峰值拼在一起。
-    telemetry = { ...telemetry, rounds: { ...previous.telemetry.rounds, ...telemetry.rounds } };
-    changed = true;
+  } else if (telemetry && previous.telemetry?.rounds) {
+    telemetry = mergeProtocolTelemetry(previous.telemetry, telemetry);
+    if (telemetry !== incoming.telemetry) changed = true;
   }
   let playerGameStates = incoming.playerGameStates;
   if ((!playerGameStates || Object.keys(playerGameStates).length === 0) && previous.playerGameStates && Object.keys(previous.playerGameStates).length > 0) {

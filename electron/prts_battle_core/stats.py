@@ -384,7 +384,8 @@ class RoundLedger:
         self._clear_bonuses()
 
     TX_CODES = {'buy_op': 1, 'buy_equip': 2, 'free_pick': 3, 'sell': 4, 'equip': 5,
-                'refresh': 6, 'free_refresh': 7, 'upgrade': 8, 'free_upgrade': 9, 'lock': 10, 'choice': 11}
+                'refresh': 6, 'free_refresh': 7, 'upgrade': 8, 'free_upgrade': 9, 'lock': 10, 'choice': 11,
+                'prep_delta': 12}
 
     @classmethod
     def _pack_tx(cls, tx):
@@ -456,7 +457,7 @@ class RoundLedger:
         for tx in row['tx']:
             packed = cls._pack_tx(tx)
             code = packed[0]
-            size = (0, 6, 6, 7, 6, 8, 3, 3, 4, 4, 2, 2)[code]
+            size = (0, 6, 6, 7, 6, 8, 3, 3, 4, 4, 2, 2, 3)[code]
             if (len(packed) != size or any(not isinstance(v, str) if i in (4, 7) else
                     type(v) is not int or v < 0 and i not in (1, 5) for i, v in enumerate(packed))):
                 raise ValueError('invalid ledger transaction')
@@ -557,7 +558,13 @@ class RoundLedger:
         if row['stage'] in self.PREP or at_start:
             item['o'] = base
             if bond == 'visiShip':
-                row['econ'].update(vision_start=item['s'], vision_open=base, vision_active=active or base > 0)
+                # 休整内跨档已到账；仅最后一次休整观测到开战之间的跨档计入下轮。
+                econ = row['econ']
+                if row['stage'] in self.PREP:
+                    econ['vision_start'] = base
+                elif econ['vision_start'] is None:
+                    econ['vision_start'] = item['s']
+                econ.update(vision_open=base, vision_active=active or base > 0)
         elif row['fighting'] and bond == 'visiShip' and item['o'] is not None and base // 10 > item['o'] // 10:
             row['econ']['vision_combat_crossed'] = True
         self.live[ident] = (base, temp, active)
@@ -628,7 +635,8 @@ class RoundLedger:
                 ident = added[0]
             equip = ident in TRAP_BY_IDENTIFIER or ident in new['equips'].values()
             tx.update(self._piece(ident, equip))
-            tx['a'] = 'free_pick' if req['free'] == 1 or delta == 0 else 'buy_' + tx['k']
+            free = req['free'] == 1 or (delta == 0 and new['spent_total'] == old['spent_total'])
+            tx['a'] = 'free_pick' if free else 'buy_' + tx['k']
         elif mid == 325:
             inst = req['sell_inst']
             if inst not in old['pieces'] or inst in new['pieces']:
@@ -834,8 +842,9 @@ class RoundLedger:
             if not scene and row['stage'] not in self.PREP:
                 return
             at_start = scene and stage in ('self', 'boss') and not row['fighting']
+            prev_stage = row['stage']
             if scene:
-                if stage != row['stage']:
+                if stage != prev_stage:
                     self.pending.clear()
                 row.update(stage=stage, fighting=stage in self.FIGHT)
             if not row['alive']:
@@ -844,6 +853,10 @@ class RoundLedger:
             if shop and (row['stage'] in self.PREP or row['fighting']):
                 if row['stage'] in self.PREP or at_start:
                     if self.shop:
+                        if (scene and prev_stage == 'special_prep' and stage == 'prep'
+                                and shop['spent_total'] == self.shop['spent_total'] and shop['coin'] != self.shop['coin']):
+                            row['tx'].append(dict(a='prep_delta', d=shop['coin'] - self.shop['coin'], b=shop['coin']))
+                            self.revision += 1
                         if self.refresh_base is not None:
                             self._refresh(shop)
                         req = self._ack(mid, event, shop) if mid == 306 else None
@@ -1517,6 +1530,12 @@ class MatchStats:
                         break
                 if mapped_ident is not None:
                     break
+            if mapped_ident is None:
+                owner = self.instance_owners.get(attacker)
+                if owner and owner[0] == player and owner[2] == (source == 2):
+                    mapped_ident = owner[1]
+                elif source != 2:
+                    mapped_ident = self.seat_piece_history.get(player, {}).get(attacker)
         # 1. Exact chess/trap identifier lookup:
         #    - For official rank rows (op=20), `attacker` IS the chess identifier (0..311) or trap/equip (312..427).
         #    - For uplink hit rows (341 op=3), `attacker` is a board instance ID that maps via `pieces`/`traps`/`equips`

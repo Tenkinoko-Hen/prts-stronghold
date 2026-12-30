@@ -14,7 +14,7 @@ function ActionIcon({ tx }: { tx: LedgerDetail['transactions'][number] }) {
   if (tx.kind === 'equip') return <EquipIcon size={18} name={tx.name} />;
   const avatar = tx.kind === 'op' && tx.name && getPrimaryOperatorAvatar(tx.name);
   if (avatar) return <img src={avatar} alt="" loading="lazy" decoding="async" />;
-  const Icon = tx.kind === 'op' ? UserRound : tx.code === 11 ? Gift : tx.code === 10
+  const Icon = tx.kind === 'op' ? UserRound : tx.code === 12 ? Coins : tx.code === 11 ? Gift : tx.code === 10
     ? (tx.locked ? Lock : LockOpen) : tx.level != null ? ChevronsUp : RefreshCw;
   return <Icon size={15} aria-hidden />;
 }

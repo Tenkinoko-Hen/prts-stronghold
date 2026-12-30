@@ -661,7 +661,8 @@ def _normalize_protocol_hit(hit: Mapping, *, is_official: bool) -> tuple[int, st
     if raw_cid:
         char_id = raw_cid
     else:
-        char_id = f"slot_{ident if ident is not None else 0}"
+        prefix = "slot" if is_official else "inst"
+        char_id = f"{prefix}_{ident if ident is not None else 0}"
     default_label = f"干员 #{ident}"
     if not explicit_name and not raw_cid and is_official and isinstance(ident, int):
         chess_entry = CHESS_BY_IDENTIFIER.get(ident)
@@ -671,7 +672,7 @@ def _normalize_protocol_hit(hit: Mapping, *, is_official: bool) -> tuple[int, st
                 default_label = diy_label
     if explicit_name:
         name = explicit_name
-    elif raw_cid and not raw_cid.startswith("slot_"):
+    elif raw_cid and not raw_cid.startswith(("slot_", "inst_")):
         resolved = resolve_operator_name(raw_cid)
         name = resolved if resolved and resolved != raw_cid else default_label
     else:
@@ -683,7 +684,7 @@ def _is_matchable_operator_name(char_id: str, name: str) -> bool:
     return bool(
         name
         and char_id != "__env__"
-        and not char_id.startswith("slot_")
+        and not char_id.startswith(("slot_", "inst_"))
         and not name.startswith("干员 #")
         and not name.startswith("自选外援")
     )
@@ -789,7 +790,7 @@ def build_protocol_telemetry(match_snapshot: Mapping) -> dict | None:
             useat, ucid = ukey
             uname = ubucket["name"]
             match_key: tuple[int, str] | None = None
-            if not ucid.startswith("slot_") and ukey in merged_by_key and ukey not in matched_official_keys:
+            if not ucid.startswith(("slot_", "inst_")) and ukey in merged_by_key and ukey not in matched_official_keys:
                 match_key = ukey
             elif _is_matchable_operator_name(ucid, uname):
                 candidates = [

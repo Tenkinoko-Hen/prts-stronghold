@@ -16,6 +16,7 @@ import {
   type EnemyPoolTelemetry,
 } from './combatTelemetry';
 import { normalizeOperatorName } from './covenantBonds';
+import { resolveSeatChartColor, type ThemeChartPalette } from './prtsChartKit';
 
 const pctOneDecimalFmt = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
 
@@ -318,6 +319,38 @@ export interface BossHalfFieldSummary {
 
 export const BOSS_TOP_OPERATORS_LIMIT = 10;
 
+export function bossRemainderTitle(rows: { label: string }[]) {
+  return rows.every(row => row.label === '其余单卡') ? '其余未上榜干员' : '补充伤害明细';
+}
+
+export function bossRemainderDisplay(
+  row: Pick<BossAllocatedOpRow, 'seat' | 'kind' | 'sublabel'>,
+  solo: boolean, owner: string | undefined, chart: ThemeChartPalette, isSelf: boolean,
+) {
+  const truncated = row.kind === 'truncated';
+  return {
+    badge: solo ? (truncated ? '榜外' : '差额') : row.seat ? `${row.seat}席` : '全队',
+    detail: row.seat ? `${owner || `${row.seat}号`} · ${row.sublabel}` : row.sublabel,
+    color: row.seat ? resolveSeatChartColor(chart, row.seat, isSelf) : truncated ? chart.slate : chart.slateLight,
+  };
+}
+
+export function soloBossDonut(
+  operators: { name: string; damage: number }[], count: number,
+  remainders: Pick<BossAllocatedOpRow, 'label' | 'damage' | 'kind'>[], chart: ThemeChartPalette,
+) {
+  const slices = operators.slice(0, 4).map((op, i) => ({
+    key: `op-${i}`, label: op.name, value: op.damage, color: chart.series[i],
+  }));
+  let rest = operators.slice(4, BOSS_TOP_OPERATORS_LIMIT).reduce((sum, op) => sum + op.damage, 0);
+  const overflow = remainders.find(row => row.kind === 'truncated');
+  if (overflow) rest += overflow.damage;
+  if (rest > 0) slices.push({ key: 'rest', label: `其余 ${count - 4} 人`, value: rest, color: chart.slate });
+  const gap = remainders.find(row => row.kind !== 'truncated');
+  if (gap) slices.push({ key: 'unattributed', label: gap.label, value: gap.damage, color: chart.slateLight });
+  return slices;
+}
+
 export function bossSeatAbsence(row: BossSeatAttribution): string | null {
   if (row.ungrouped) return '未列入分组';
   return row.eliminated && row.elimRound !== undefined ? `R${row.elimRound}阵亡` : null;
@@ -331,8 +364,8 @@ export interface BossAllocatedOpRow {
   damage: number;
   /** Includes a split, a lower bound, or a total inferred from remaining HP. */
   isEstimated: boolean;
-  /** 'allocated' = proportional split; 'unranked' = seat total minus ranked operators */
-  kind: 'allocated' | 'unranked';
+  /** 榜外具名与席位余量分开，伤害统计已展示全部具名时只计后者。 */
+  kind: 'allocated' | 'unranked' | 'truncated';
   label: string;
   sublabel: string;
   bossHpPct: number | null;
@@ -521,6 +554,7 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
     officialSum: number;
     uplinkSum: number;
     envUplinkSum: number;
+    hasPositiveUplink: boolean;
     hasLocalUplink: boolean;
     participated: boolean;
     teleSelfDmg: number;
@@ -574,6 +608,7 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
       officialSum,
       uplinkSum,
       envUplinkSum,
+      hasPositiveUplink,
       hasLocalUplink,
       participated: (rawServerDmg ?? 0) > 0 || observedBest > 0 || (rawPct ?? 0) > 0 || hasLocalUplink,
       teleSelfDmg,
@@ -1184,31 +1219,46 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
       && row.allocatedDelta === 0;
   }
 
-  // Build per-seat remainder / allocated-damage rows (shown below ranked named operators)
-  const operatorShareDenom = Math.max(opRows.reduce((s, o) => s + o.damage, 0),
+  const opTotal = opRows.reduce((sum, op) => sum + op.damage, 0);
+  let operatorShareDenom = Math.max(opTotal,
     Math.max(teamTotalDamage, estimatedTeamTotalDamage) - (damage.protocol ? damage.devices : 0));
   for (const op of opRows) op.share = op.damage / operatorShareDenom;
   let allocatedOpRows: BossAllocatedOpRow[] = [];
-  if (!solo && opRows.length > 0) {
-    const displayedOps = opRows.slice(0, BOSS_TOP_OPERATORS_LIMIT);
-    const truncatedOps = opRows.slice(BOSS_TOP_OPERATORS_LIMIT);
-    const opSumBySeat = new Map<number, number>();
-    for (const op of displayedOps) {
-      opSumBySeat.set(op.seat, (opSumBySeat.get(op.seat) ?? 0) + op.damage);
-    }
-    const truncatedSumBySeat = new Map<number, number>();
-    for (const op of truncatedOps) {
-      truncatedSumBySeat.set(op.seat, (truncatedSumBySeat.get(op.seat) ?? 0) + op.damage);
-    }
+  const remainder = (
+    seat: number, amount: number, label: string, sublabel: string,
+    kind: BossAllocatedOpRow['kind'], isEstimated = false,
+  ): BossAllocatedOpRow => ({
+    key: `${kind}:${seat}`, seat, owner: seat ? input.resolveOwner?.(seat) : undefined,
+    isSelf: seat === selfSeat, damage: amount, isEstimated, kind, label, sublabel,
+    bossHpPct: bossMaxHp && bossMaxHp > 0 ? Math.min(100, (amount * 100) / bossMaxHp) : null,
+    share: amount / operatorShareDenom,
+  });
+  const truncatedOps = opRows.slice(BOSS_TOP_OPERATORS_LIMIT);
+  const gapDetail = '未归属到具体干员的伤害差额';
+  const overflow = (seat: number, amount: number, count: number) =>
+    remainder(seat, amount, '其余单卡', `未入Top${BOSS_TOP_OPERATORS_LIMIT}的 ${count} 名干员`, 'truncated');
+  if (solo && opRows.length > 0) {
+    const truncatedSum = truncatedOps.reduce((sum, op) => sum + op.damage, 0);
+    const unattributedGap = Math.round(operatorShareDenom - opTotal);
+    if (truncatedSum > 0) allocatedOpRows.push(overflow(0, truncatedSum, truncatedOps.length));
+    if (unattributedGap > 0) allocatedOpRows.push(remainder(0, unattributedGap, '未归属/断档', gapDetail, 'unranked'));
+  } else if (opRows.length > 0) {
     const minVisibleRem = Math.max(10_000, Math.round((bossMaxHp ?? 0) * 0.005));
-    const resolveOwner = input.resolveOwner ?? (() => undefined);
+    const knownOverflow: BossAllocatedOpRow[] = [];
 
     for (const row of activeSeats) {
-      const rankedSum = opSumBySeat.get(row.seat) ?? 0;
-      const hasTruncatedForSeat = (truncatedSumBySeat.get(row.seat) ?? 0) > 0;
-      const hasUnknownSource = isLinkedBoss && prelimBySeat.get(row.seat)!.envUplinkSum > 0;
-      // Local uplink seats with complete per-operator rows skip tiny env-only differences (<=8%),
-      // unless proportional split applied, uplink operator detail is incomplete (<92%), or Top 10 truncated operators.
+      const { hasPositiveUplink, envUplinkSum } = prelimBySeat.get(row.seat)!;
+      const hasUnknownSource = isLinkedBoss && envUplinkSum > 0;
+      const truncated = truncatedOps.filter(op => op.seat === row.seat);
+      const truncatedSum = truncated.reduce((sum, op) => sum + op.damage, 0);
+      const namedSum = mergedOpSumBySeat[row.seat] ?? 0;
+      const rankedSum = namedSum - truncatedSum;
+      // 只有席位总数的旧档仍是官方前三口径；有逐卡上行时，榜外具名不能吞掉未归属差额。
+      const splitLocal = row.hasLocalUplink && hasPositiveUplink && !row.isProportionalSplit;
+      const hasTruncatedForSeat = truncatedSum > 0;
+      if (splitLocal && hasTruncatedForSeat) {
+        knownOverflow.push(overflow(row.seat, truncatedSum, truncated.length));
+      }
       if (
         !row.isProportionalSplit
         && !hasUnknownSource
@@ -1218,10 +1268,14 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
       ) {
         continue;
       }
-      const rem = Math.round(row.estimatedTotalDamage - rankedSum);
+      const rem = Math.round(row.estimatedTotalDamage - (splitLocal ? namedSum : rankedSum));
       if (rem <= 0) continue;
       if (!row.isProportionalSplit && rem < minVisibleRem) continue;
       const isEstimated = row.isProportionalSplit || row.isLowerBound || row.residualKind === 'exact';
+      if (splitLocal) {
+        allocatedOpRows.push(remainder(row.seat, rem, '未归属/断档', gapDetail, 'unranked', isEstimated));
+        continue;
+      }
       const kind: 'allocated' | 'unranked' = row.isProportionalSplit ? 'allocated' : 'unranked';
       let label = '其余单卡';
       let sublabel = kind === 'allocated'
@@ -1239,23 +1293,19 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
       } else if (row.isLowerBound && !row.isProportionalSplit) {
         sublabel = '席位观测下限';
       }
-      allocatedOpRows.push({
-        key: `${kind}:${row.seat}`,
-        seat: row.seat,
-        owner: resolveOwner(row.seat),
-        isSelf: row.isSelf,
-        damage: rem,
-        isEstimated,
-        kind,
-        label,
-        sublabel,
-        bossHpPct: bossMaxHp && bossMaxHp > 0 ? Math.min(100, (rem * 100) / bossMaxHp) : null,
-        share: rem / operatorShareDenom,
-      });
+      allocatedOpRows.push(remainder(row.seat, rem, label, sublabel, kind, isEstimated));
     }
-    if (damage.protocol && damage.devices) {
-      const displayedDamage = displayedOps.reduce((sum, op) => sum + op.damage, 0);
-      allocatedOpRows = netTeamRemainder(allocatedOpRows, operatorShareDenom, displayedDamage);
+    const displayedDamage = opRows.slice(0, BOSS_TOP_OPERATORS_LIMIT).reduce((sum, op) => sum + op.damage, 0);
+    const knownDamage = knownOverflow.reduce((sum, row) => sum + row.damage, displayedDamage);
+    if (damage.protocol && damage.devices > 0) {
+      allocatedOpRows = netTeamRemainder(allocatedOpRows, operatorShareDenom, knownDamage);
+    }
+    allocatedOpRows.push(...knownOverflow);
+    const totalShown = displayedDamage + allocatedOpRows.reduce((sum, row) => sum + row.damage, 0);
+    if (totalShown > operatorShareDenom) {
+      operatorShareDenom = totalShown;
+      for (const op of opRows) op.share = op.damage / operatorShareDenom;
+      for (const row of allocatedOpRows) row.share = row.damage / operatorShareDenom;
     }
     allocatedOpRows.sort((a, b) => b.damage - a.damage || a.seat - b.seat);
   }
@@ -1497,6 +1547,7 @@ export function computeTelemetryAllocatedRows(params: {
   seatFilter: number | 'all';
   shareDenom: number;
   visibleDamage?: number;
+  visibleBySeat?: ReadonlyMap<number, number>;
   resolveOwner?: (seat: number) => string | undefined;
 }): BossAllocatedOpRow[] {
   const { report, selectedRound, seatFilter, shareDenom, resolveOwner } = params;
@@ -1510,6 +1561,9 @@ export function computeTelemetryAllocatedRows(params: {
 
   // 同一席位的未归属伤害不能在累计时并入已知的单卡余量。
   const bySource = new Map<string, BossAllocatedOpRow>();
+  const bossDisplayedBySeat = new Map<number, number>();
+  let bossDisplayedTotal = 0;
+  let hasDevices = selectedRound === 'live' && telemetryDamage(report.telemetry).devices > 0;
 
   for (const r of targetRounds) {
     const attr = computeBossAttribution({
@@ -1520,9 +1574,15 @@ export function computeTelemetryAllocatedRows(params: {
       selfSeat: report.self,
       resolveOwner,
     });
+    if (!hasDevices && telemetryDamage(bossTelemetryForRound(report, r.number)).devices > 0) hasDevices = true;
+    for (const op of attr.opRows.slice(0, BOSS_TOP_OPERATORS_LIMIT)) {
+      if (seatFilter !== 'all' && op.seat !== seatFilter) continue;
+      bossDisplayedBySeat.set(op.seat, (bossDisplayedBySeat.get(op.seat) ?? 0) + op.damage);
+      bossDisplayedTotal += op.damage;
+    }
     for (const row of attr.allocatedOpRows) {
       if (seatFilter !== 'all' && row.seat !== seatFilter) continue;
-      const key = `tele-${row.seat}:${row.label}`;
+      const key = row.kind === 'truncated' ? `tele-${row.seat}:truncated` : `tele-${row.seat}:${row.label}`;
       const prev = bySource.get(key);
       if (!prev) {
         bySource.set(key, { ...row, key, bossHpPct: null });
@@ -1535,14 +1595,52 @@ export function computeTelemetryAllocatedRows(params: {
     }
   }
 
-  const out = [...bySource.values()];
-  for (const row of out) row.share = shareDenom > 0 ? row.damage / shareDenom : 0;
+  let out = [...bySource.values()];
+  if (params.visibleDamage !== undefined) {
+    // 按伤害统计页实际多展示出的 #11+ 具名伤害核销榜外余量，断档缺帧时不误丢榜外伤害。
+    const deduct = (seat: number | null, amount: number) => {
+      let left = amount;
+      for (const pass of ['truncated', 'other'] as const) {
+        if (left <= 0) break;
+        if (pass === 'other' && seat === null) break;
+        for (const row of out) {
+          if (left <= 0 || row.damage <= 0) continue;
+          if (seat !== null && row.seat !== seat) continue;
+          if (pass === 'truncated' ? row.kind !== 'truncated' : (row.kind === 'truncated' || row.label !== '其余单卡')) continue;
+          const take = Math.min(row.damage, left);
+          row.damage -= take;
+          left -= take;
+        }
+      }
+    };
+    if (params.visibleBySeat) {
+      for (const [seat, shown] of params.visibleBySeat) {
+        const extra = shown - (bossDisplayedBySeat.get(seat) ?? 0);
+        if (extra > 0) deduct(seat, extra);
+      }
+    } else {
+      const extra = params.visibleDamage - bossDisplayedTotal;
+      if (extra > 0) deduct(null, extra);
+    }
+    out = out.filter(row => row.damage > 0);
+  }
   out.sort((a, b) => b.damage - a.damage || a.seat - b.seat);
-  if (params.visibleDamage === undefined) return out;
-  if (seatFilter === 'all') return netTeamRemainder(out, shareDenom, params.visibleDamage);
+  if (params.visibleDamage === undefined) {
+    for (const row of out) row.share = shareDenom > 0 ? row.damage / shareDenom : 0;
+    return out;
+  }
+  if (seatFilter === 'all') {
+    if (hasDevices) return netTeamRemainder(out, shareDenom, params.visibleDamage);
+    const denom = Math.max(shareDenom, params.visibleDamage + out.reduce((sum, row) => sum + row.damage, 0));
+    for (const row of out) row.share = denom > 0 ? row.damage / denom : 0;
+    return out;
+  }
   // 单席以该席结算为准。全队装置没有个人归属，不能扣到这名玩家。
   const remainder = shareDenom - params.visibleDamage;
-  if (out.reduce((sum, row) => sum + row.damage, 0) === remainder) return out;
+  if (out.reduce((sum, row) => sum + row.damage, 0) === remainder) {
+    for (const row of out) row.share = shareDenom > 0 ? row.damage / shareDenom : 0;
+    return out;
+  }
   return remainder > 0 ? [{
     key: `tele-seat-${seatFilter}`, seat: seatFilter, isSelf: report.self === seatFilter,
     damage: remainder, isEstimated: false, kind: 'unranked', label: '未归属伤害',

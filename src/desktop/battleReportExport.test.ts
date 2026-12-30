@@ -1258,7 +1258,236 @@ test('3.1.2: offline export summary and HTML include skill/module/equip loadout 
   assert.match(exportedHtml, /class="op-loadout-chip is-gold"/);
 });
 
-test('only boss_9 shows unattributed settlement remainder, distinct from unknown uplink hits', () => {
+function soloBossRanking(round: number, team: number, damages: number[]) {
+  const operators = damages.map((total_damage, i) => ({
+    seat: 1, char_id: `char_test_${i}`, name: `干员${i + 1}`, total_damage,
+  }));
+  const frame = { scope: 'solo_stronghold', coverage: 'protocol', source: 'protocol_wire',
+    team_total_damage: team, operators, logic_seconds: 30 };
+  const report = readBattleReport({
+    capture: { round, self: 1, phase: 'end' }, players: { 1: '一席' },
+    battle_config: { mode_id: 'mode_single_7' },
+    rounds: { [round]: {
+      phase: 'settle', boss_ended: true, boss_status: 'settlement', boss_damage: { 1: team },
+      boss_uplink_rows: operators.map((op, i) => ({
+        player: 1, attacker: 70 + i, source: 1, char_id: op.char_id, operator_name: op.name, damage: op.total_damage,
+      })),
+      boss_official: operators.slice(0, 3).map((op, i) => ({
+        player: 1, identifier: 4000 + i, char_id: op.char_id, operator_name: op.name, damage: op.total_damage,
+      })),
+    } },
+    telemetry: { ...frame, rounds: { [round]: frame } },
+  });
+  const result = summarizeBattleReport(entry, report, false, date);
+  const boss = result.bosses[0];
+  assert.equal(boss.total?.value, team);
+  assert.equal(boss.totalOperators, damages.length);
+  assert.deepEqual(boss.operators.map(row => row.damage), damages.slice(0, 10));
+  const rows = [...boss.operators, ...boss.allocatedOperators];
+  assert.equal(rows.reduce((sum, row) => sum + row.damage, 0), team);
+  assert.ok(Math.abs(rows.reduce((sum, row) => sum + row.share, 0) - 100) < 1e-9);
+  assert.equal(boss.operators[0].shareText, result.telemetryOperators[0].shareText);
+  const live = renderToStaticMarkup(createElement(BossDamage, { report, number: round, onRound() {}, onPreview() {}, reference: null }));
+  const offline = renderBattleReportHtml(result, css);
+  const rankings = [live.split('class="d-boss-op-chart-body">')[1].split('class="d-boss-axis-scale"')[0],
+    offline.split('class="boss-ops">')[1].split('</article>')[0]];
+  for (const view of rankings) {
+    assert.doesNotMatch(view, /[01]席|全队 · |按席位色块归集/);
+    for (const row of boss.allocatedOperators) {
+      assert.ok(view.includes(`>${row.label}<`) && view.includes(row.sublabel));
+      assert.ok(view.includes(`<b>${row.damageText}</b><small>${row.shareText}</small>`));
+    }
+  }
+  return { boss, rankings, live, offline };
+}
+
+test('第四轮单人全员上榜：R15 与 R14 差额只进未归属，排行与离线导出均不补其余单卡', () => {
+  // 回执给出首名和具名合计，余下六人按该合计构造，不使用原始战报。
+  for (const [round, team, damages, share, gap, text, gapShare] of [
+    [15, 1_549_169, [548331, 240000, 200000, 160000, 120000, 90000, 45139], '35.4%', 145699, '14.6万', '9.4%'],
+    [14, 962_639, [318659, 160000, 140000, 110000, 90000, 70000, 36028], '33.1%', 37952, '3.8万', '3.9%'],
+  ] as const) {
+    const { boss, rankings, live, offline } = soloBossRanking(round, team, [...damages]);
+    assert.equal(boss.operators[0].shareText, share);
+    assert.deepEqual(boss.allocatedOperators.map(a => [a.seat, a.label, a.sublabel, a.damage, a.damageText, a.shareText]),
+      [[0, '未归属/断档', '未归属到具体干员的伤害差额', gap, text, gapShare]]);
+    for (const ranking of rankings) assert.match(ranking, />差额</);
+    for (const doc of [live, offline]) assert.doesNotMatch(doc, /其余单卡/);
+  }
+});
+
+test('单人 12 名干员：只折叠第 11、12 名，另列差额，逐卡及两项占比共用全队分母', () => {
+  const damages = [150, 140, 130, 120, 110, 100, 90, 80, 70, 60, 40, 30].map(n => n * 1000);
+  const { boss, rankings, live, offline } = soloBossRanking(15, 1_250_000, damages);
+  assert.deepEqual(boss.allocatedOperators.map(a => [a.label, a.damage, a.damageText, a.shareText]), [
+    ['其余单卡', 70000, '7万', '5.6%'], ['未归属/断档', 130000, '13万', '10.4%'],
+  ]);
+  for (const view of rankings) {
+    assert.match(view, /#10/);
+    assert.doesNotMatch(view, /#11|>干员11<|>干员12</);
+    assert.match(view, />榜外<.*未入Top10的 2 名干员.*>差额</);
+  }
+  assert.match(live, /其余 8 人: 58万 \(46\.4%\)/);
+  const donut = offline.split('class="boss-donut"')[1].split('</svg>')[0];
+  assert.equal(donut.match(/stroke-dashoffset=/g)?.length, 6);
+});
+
+test('第四轮单人 R14 零差额：7 名合计 954806，无榜外与未归属尾行', () => {
+  const { boss, live, offline } = soloBossRanking(14, 954806, [309758, 170000, 140000, 120000, 95000, 80000, 40048]);
+  assert.deepEqual(boss.allocatedOperators, []);
+  for (const doc of [live, offline]) assert.doesNotMatch(doc, /其余单卡|未归属\/断档|boss-alloc-divider">/);
+});
+
+test('多人本端逐卡上行与远端官方前三分开归因，统计页不重复计入已展示的榜外干员', () => {
+  for (const count of [2, 10]) {
+    const raw = {
+      capture: { round: 14, self: 1 }, players: { 1: '本端', 2: '远端' }, battle_config: { mode_id: 'mode_multi_hard' },
+      rounds: { 14: {
+        phase: 'settle', boss_status: 'settlement', boss_damage: { 1: 400000, 2: 600000 },
+        boss_uplink: { 1: 300000 },
+        boss_uplink_rows: Array.from({ length: count }, (_, i) => ({
+          player: 1, attacker: 100 + i, source: 1, operator_name: `本端干员${i}`, damage: 300000 / count,
+        })),
+        boss_official: [200000, 180000, 120000].map((damage, i) => ({
+          player: 2, identifier: 200 + i, operator_name: `远端干员${i}`, damage,
+        })),
+      } },
+    };
+    const report = readBattleReport(raw);
+    const result = summarizeBattleReport(entry, report, false, date);
+    const rows = result.bosses[0].allocatedOperators;
+    const local = rows.filter(row => row.seat === 1).map(row => [row.label, row.damage]);
+    assert.deepEqual(local, count === 2 ? [['未归属/断档', 100000]] : [['未归属/断档', 100000], ['其余单卡', 90000]]);
+    assert.deepEqual(rows.filter(row => row.seat === 2).map(row => [row.label, row.sublabel, row.damage]),
+      [['其余单卡', '未入前3单卡 · 精确余量', 100000]]);
+    const live = renderToStaticMarkup(createElement(BossDamage, { report, number: 14, onRound() {}, onPreview() {}, reference: null }));
+    for (const doc of [live, renderBattleReportHtml(result, css)]) {
+      assert.match(doc, />未归属\/断档<.*本端 · 未归属到具体干员的伤害差额/);
+      assert.match(doc, />其余单卡<.*远端 · 未入前3单卡 · 精确余量/);
+    }
+    const stats = computeTelemetryAllocatedRows({ report, selectedRound: 14, seatFilter: 'all', shareDenom: 1000000, visibleDamage: 800000 });
+    assert.deepEqual(stats.map(row => [row.seat, row.label, row.damage]), [[1, '未归属/断档', 100000], [2, '其余单卡', 100000]]);
+    if (count === 10) {
+      const wave = raw.rounds[14];
+      const withDevice = summary({ ...raw, telemetry: {
+        scope: 'coop_boss', coverage: 'protocol', team_total_damage: 1000000, logic_seconds: 20,
+        operators: [...wave.boss_uplink_rows, ...wave.boss_official].map((op, i) => ({
+          seat: op.player, name: op.operator_name, char_id: `unit_${i}`, total_damage: op.damage,
+        })),
+        stage_devices: [{ unit_id: 'trap', name: '场地', total_damage: 80000 }],
+      } }).bosses[0];
+      assert.deepEqual(withDevice.allocatedOperators.map(row => [row.seat, row.label, row.damage]),
+        [[0, '未归属伤害', 120000], [1, '其余单卡', 90000]]);
+      const allRows = [...withDevice.operators, ...withDevice.allocatedOperators];
+      assert.equal(allRows.reduce((sum, row) => sum + row.damage, 0), 920000);
+    }
+  }
+});
+
+test('断档缺帧不漏榜外具名、无装置超1点不吞并他席、极小噪声与远端落榜15人均保持分席精确', () => {
+  // 1. P1-1: Boss 保留 12 人(Top10=85万, 榜外2人=10万, 未归属=15万)，统计仅可见 10 人(85万)时不漏榜外 10 万；双轮累计与完整恢复均对平
+  const twelveOps = [
+    ...Array.from({ length: 10 }, (_, i) => ({ player: 1, attacker: 100 + i, source: 1, operator_name: `主力${i}`, damage: 85000 })),
+    { player: 1, attacker: 110, source: 1, operator_name: '榜外甲', damage: 50000 },
+    { player: 1, attacker: 111, source: 1, operator_name: '榜外乙', damage: 50000 },
+  ];
+  const makeRound = () => ({
+    phase: 'settle', boss_status: 'settlement', boss_damage: { 1: 1100000, 2: 0 },
+    boss_uplink: { 1: 950000 }, boss_uplink_rows: twelveOps,
+  });
+  const tenTeleOps = twelveOps.slice(0, 10).map((o, i) => ({ seat: 1, char_id: `u${i}`, name: o.operator_name, total_damage: o.damage }));
+  const partialSingle = readBattleReport({
+    capture: { match: 97101, round: 14, self: 1 }, players: { 1: '本端', 2: '队友' },
+    battle_config: { mode_id: 'mode_multi_hard' }, rounds: { 14: makeRound() },
+    telemetry: { scope: 'coop_boss', coverage: 'protocol', team_total_damage: 1100000, logic_seconds: 20, operators: tenTeleOps },
+  });
+  const kept14 = computeTelemetryAllocatedRows({
+    report: partialSingle, selectedRound: 14, seatFilter: 'all', shareDenom: 1100000,
+    visibleDamage: 850000, visibleBySeat: new Map([[1, 850000]]),
+  });
+  assert.deepEqual(kept14.map(r => [r.seat, r.label, r.damage]), [[1, '未归属/断档', 150000], [1, '其余单卡', 100000]]);
+  // 完整恢复(统计已显示全部 12 人=95万)时自动核销榜外 10 万
+  const full14 = computeTelemetryAllocatedRows({
+    report: partialSingle, selectedRound: 14, seatFilter: 'all', shareDenom: 1100000,
+    visibleDamage: 950000, visibleBySeat: new Map([[1, 950000]]),
+  });
+  assert.deepEqual(full14.map(r => [r.seat, r.label, r.damage]), [[1, '未归属/断档', 150000]]);
+  // 双轮累计(R14+R15)缺帧保留双份榜外 20 万与未归属 30 万
+  const partialTwo = readBattleReport({
+    capture: { match: 97102, round: 15, self: 1 }, players: { 1: '本端', 2: '队友' },
+    battle_config: { mode_id: 'mode_multi_hard' }, rounds: { 14: makeRound(), 15: makeRound() },
+    telemetry: { scope: 'coop_boss', coverage: 'protocol', team_total_damage: 2200000, logic_seconds: 40,
+      operators: tenTeleOps.map(o => ({ ...o, total_damage: o.total_damage * 2 })) },
+  });
+  const keptTwo = computeTelemetryAllocatedRows({
+    report: partialTwo, selectedRound: 'live', seatFilter: 'all', shareDenom: 2200000,
+    visibleDamage: 1700000, visibleBySeat: new Map([[1, 1700000]]),
+  });
+  assert.deepEqual(keptTwo.map(r => [r.seat, r.label, r.damage]), [[1, '未归属/断档', 300000], [1, '其余单卡', 200000]]);
+
+  // 2. P1-2: 无装置时单席具名多出 1 点(250,001 vs 250,000)不得折叠其余三席各 10 万余量，且总占比 <= 100%
+  const plusOneRaw = {
+    capture: { match: 97103, round: 14, self: 1 },
+    players: { 1: '一席', 2: '二席', 3: '三席', 4: '四席' },
+    battle_config: { mode_id: 'mode_multi_hard' },
+    rounds: { 14: {
+      phase: 'settle', boss_status: 'settlement',
+      boss_damage: { 1: 250000, 2: 250000, 3: 250000, 4: 250000 },
+      boss_uplink: { 1: 250001 },
+      boss_uplink_rows: [{ player: 1, attacker: 101, source: 1, operator_name: '一席主C', damage: 250001 }],
+      boss_official: [2, 3, 4].map(seat => ({ player: seat, identifier: 200 + seat, operator_name: `席${seat}干员`, damage: 150000 })),
+    } },
+    telemetry: {
+      scope: 'coop_boss', coverage: 'protocol', team_total_damage: 1000000, logic_seconds: 20,
+      operators: [
+        { seat: 1, char_id: 'u1', name: '一席主C', total_damage: 250001 },
+        ...[2, 3, 4].map(seat => ({ seat, char_id: `u${seat}`, name: `席${seat}干员`, total_damage: 150000 })),
+      ],
+    },
+  };
+  const plusOneReport = readBattleReport(plusOneRaw);
+  const plusOneSum = summarizeBattleReport(entry, plusOneReport, false, date);
+  const plusOneBoss = plusOneSum.bosses[0];
+  assert.deepEqual(plusOneBoss.allocatedOperators.map(r => [r.seat, r.damage]), [[2, 100000], [3, 100000], [4, 100000]]);
+  assert.ok([...plusOneBoss.operators, ...plusOneBoss.allocatedOperators].reduce((s, r) => s + r.share, 0) <= 100.01);
+  const plusOneStats = computeTelemetryAllocatedRows({
+    report: plusOneReport, selectedRound: 14, seatFilter: 'all', shareDenom: 1000000,
+    visibleDamage: 700001, visibleBySeat: new Map([[1, 250001], [2, 150000], [3, 150000], [4, 150000]]),
+  });
+  assert.deepEqual(plusOneStats.map(r => [r.seat, r.damage]), [[2, 100000], [3, 100000], [4, 100000]]);
+  assert.ok(plusOneStats.every(r => r.seat !== 0));
+
+  // 3. P2-1 & P2-2: 12人截断下 10 点极小尾差不冒出 0.0% 行；远端官方落入 Top10 外时统计页按席核销且保留分席余量
+  const tinyNoise = summary({
+    capture: { match: 97104, round: 14, self: 1 }, players: { 1: '本端', 2: '远端' },
+    battle_config: { mode_id: 'mode_multi_hard' },
+    rounds: { 14: {
+      phase: 'settle', boss_status: 'settlement', boss_damage: { 1: 950010, 2: 200000 },
+      boss_uplink: { 1: 950010 }, boss_uplink_rows: twelveOps,
+      boss_official: [{ player: 2, identifier: 201, operator_name: '远端甲', damage: 80000 }],
+    } },
+  }).bosses[0];
+  assert.ok(!tinyNoise.allocatedOperators.some(r => r.seat === 1 && r.label === '未归属/断档'));
+  const remoteOutsideReport = readBattleReport({
+    capture: { match: 97105, round: 14, self: 1 }, players: { 1: '本端', 2: '二席', 3: '三席', 4: '四席' },
+    battle_config: { mode_id: 'mode_multi_hard' },
+    rounds: { 14: {
+      phase: 'settle', boss_status: 'settlement',
+      boss_damage: { 1: 1150000, 2: 200000, 3: 200000, 4: 200000 },
+      boss_uplink: { 1: 950000 }, boss_uplink_rows: twelveOps,
+      boss_official: [2, 3, 4].map(seat => ({ player: seat, identifier: 200 + seat, operator_name: `远端${seat}`, damage: 80000 })),
+    } },
+  });
+  const remoteOutsideStats = computeTelemetryAllocatedRows({
+    report: remoteOutsideReport, selectedRound: 14, seatFilter: 'all', shareDenom: 1750000,
+    visibleDamage: 1190000, visibleBySeat: new Map([[1, 950000], [2, 80000], [3, 80000], [4, 80000]]),
+  });
+  assert.deepEqual(remoteOutsideStats.map(r => [r.seat, r.label, r.damage]), [
+    [1, '未归属/断档', 200000], [2, '其余单卡', 120000], [3, '其余单卡', 120000], [4, '其余单卡', 120000],
+  ]);
+});
+
+test('boss_9 的远端推算与本端未归属差额分列，保留传导提示', () => {
   const wave = {
     phase: 'settle', boss_status: 'settlement', boss_ended: true, boss_live_hp: 0, boss_hp: 8_000_000,
     boss_damage: { 1: 4_223_059, 2: 2_000_000, 3: 1_776_941, 4: 0 },
@@ -1291,7 +1520,7 @@ test('only boss_9 shows unattributed settlement remainder, distinct from unknown
   assert.deepEqual(hidden.allocatedOperators.map(a => [a.seat, a.damage, a.label, a.sublabel]), [
     [3, 1_776_941, '未归属伤害', '席位总伤减去上榜单卡'],
     [2, 500_000, '未归属伤害', '席位总伤减去上榜单卡'],
-    [1, 223_059, '未归属伤害', '席位总伤减去上榜单卡'],
+    [1, 223_059, '未归属/断档', '未归属到具体干员的伤害差额'],
   ]);
   const telemetry = (selectedRound: number | 'live') => computeTelemetryAllocatedRows({
     report: parsed, selectedRound, seatFilter: 'all', shareDenom: 8_000_000,
@@ -1318,7 +1547,7 @@ test('only boss_9 shows unattributed settlement remainder, distinct from unknown
   assert.doesNotMatch(live(15), /碎铳之簧|未归属伤害/);
 });
 
-test('boss_9 distinguishes Top 10 overflow and opposite-field allocations without relabeling ordinary local gaps', () => {
+test('boss_9 将本端第 11 名与未知来源拆开，保留异侧推算', () => {
   const rows = Array.from({ length: 11 }, (_, i) => ({
     player: 1, attacker: 100 + i, source: 1, operator_name: `测试干员${i}`, damage: 100_000,
   }));
@@ -1336,7 +1565,8 @@ test('boss_9 distinguishes Top 10 overflow and opposite-field allocations withou
   assert.equal(boss.total?.value, 2_000_000);
   assert.equal(boss.operators.length, 10);
   const rem = boss.allocatedOperators;
-  assert.equal(rem.find(a => a.seat === 1)?.sublabel, '含未入Top10单卡');
+  assert.deepEqual(rem.filter(a => a.seat === 1).map(a => [a.label, a.damage]),
+    [['未归属/断档', 100_000], ['其余单卡', 100_000]]);
   assert.equal(rem.find(a => a.seat === 2)?.label, '其余单卡');
   assert.equal(rem.find(a => a.seat === 3)?.label, '未归属伤害');
   assert.equal(boss.seats[2].damage?.value, boss.seats[2].estimatedTotalDamage);

@@ -316,9 +316,8 @@ function describeBoss(row: BattleRound, report: BattleReport) {
   const total: LaneMetric = !attr.hasServerTotals && !attr.hasProportionalSplit && attr.teamTotalDamage > 0
     ? { value: attr.teamTotalDamage, quality: seatTotal?.quality ?? (attr.allSeatsExact ? undefined : 'partial') }
     : seatTotal;
-  const opShareDenom = attr.operatorShareDenom;
   const operators = opList.slice(0, BOSS_TOP_OPERATORS_LIMIT).map(op => {
-    const share = opShareDenom > 0 ? (op.damage / opShareDenom) * 100 : 0;
+    const share = op.share * 100;
     return {
       name: op.name,
       seat: op.seat,
@@ -329,7 +328,7 @@ function describeBoss(row: BattleRound, report: BattleReport) {
     };
   });
   const allocatedOperators = attr.allocatedOpRows.map(alloc => {
-    const share = opShareDenom > 0 ? (alloc.damage / opShareDenom) * 100 : 0;
+    const share = alloc.share * 100;
     return {
       seat: alloc.seat,
       label: alloc.label,

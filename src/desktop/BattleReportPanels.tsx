@@ -17,10 +17,13 @@ import {
 } from './battleReportData';
 import {
   BOSS_TOP_OPERATORS_LIMIT,
+  bossRemainderDisplay,
+  bossRemainderTitle,
   bossSeatAbsence,
   buildBossHpBarLayout,
   computeBossAttribution,
   formatHalfFieldReconciliationLabel,
+  soloBossDonut,
 } from './bossAttribution';
 import { EnemyAvatar } from './BattleReportSpawns';
 import { CompactOperatorBadge } from './BattleReportTelemetry';
@@ -452,20 +455,7 @@ export function BossDamage({ report, seat: perspective = report?.self, number, o
   // Donut data: in solo mode with operator data -> operator share donut; in coop -> seat contribution donut
   const useSoloOpDonut = solo && opBars.length > 0;
   const donutSlices: BossDonutSlice[] = useSoloOpDonut
-    ? (() => {
-        const top: BossDonutSlice[] = opBars.slice(0, 4).map((op, i) => ({
-          key: op.key,
-          label: op.name,
-          value: op.damage,
-          color: chart.series[i % chart.series.length],
-        }));
-        const rest = opBars.slice(4).reduce((s, o) => s + o.damage, 0);
-        if (rest > 0) top.push({ key: 'rest', label: `其余 ${opBars.length - 4} 人`, value: rest, color: chart.slate });
-        if (shareDenom > opTotal) top.push({
-          key: 'unattributed', label: '未归属/断档', value: shareDenom - opTotal, color: chart.slateLight,
-        });
-        return top;
-      })()
+    ? soloBossDonut(opBars, opBars.length, allocatedOpRows, chart)
     : seatDamages
         .filter(r => r.estimatedTotalDamage > 0)
         .sort((a, b) => b.estimatedTotalDamage - a.estimatedTotalDamage)
@@ -844,7 +834,7 @@ export function BossDamage({ report, seat: perspective = report?.self, number, o
                 {attr.linkedDamageNote && <small className="d-muted">{attr.linkedDamageNote}</small>}
                 <div className="d-boss-op-chart-body">
                   {opBars.slice(0, BOSS_TOP_OPERATORS_LIMIT).map((op, idx) => {
-                    const pct = shareDenom > 0 ? (op.damage / shareDenom) * 100 : 0;
+                    const pct = op.share * 100;
                     const barW = Math.max(2.5, (op.damage / opScale.top) * 100);
                     const barColor = solo
                       ? chart.series[idx % chart.series.length]
@@ -894,36 +884,35 @@ export function BossDamage({ report, seat: perspective = report?.self, number, o
                   {allocatedOpRows.length > 0 && (
                     <>
                       <div className="d-boss-alloc-divider">
-                        <span>{attr.linkedDamageNote ? '未归属伤害与其余单卡' : '其余未上榜干员'}</span>
-                        <small>按席位色块归集 · 不占干员排位</small>
+                        <span>{bossRemainderTitle(allocatedOpRows)}</span>
+                        <small>不占干员排位</small>
                       </div>
                       {allocatedOpRows.map(alloc => {
-                        const pct = shareDenom > 0 ? (alloc.damage / shareDenom) * 100 : 0;
+                        const pct = alloc.share * 100;
                         const barW = Math.max(2.5, (alloc.damage / opScale.top) * 100);
-                        const seatColor = seatColorBySeat.get(alloc.seat) ?? resolveSeatChartColor(chart, alloc.seat, alloc.isSelf);
+                        const { color: seatColor, badge, detail } = bossRemainderDisplay(alloc, solo, alloc.owner, chart, alloc.isSelf);
                         const ink = contrastInkForHex(seatColor);
-                        const ownerLabel = alloc.seat ? seatDisplayText(alloc.seat, report) : '全队';
                         const barBg = `linear-gradient(90deg, color-mix(in srgb, ${seatColor} 58%, transparent), color-mix(in srgb, ${seatColor} 88%, transparent))`;
                         return (
                           <div
                             key={alloc.key}
                             className="d-boss-op-row"
                             data-allocated="true"
-                            title={`${ownerLabel} · ${alloc.label}（${alloc.sublabel}）：${formatTelemetryTotal(alloc.damage)}`}
+                            title={`${alloc.label}（${detail}）：${formatTelemetryTotal(alloc.damage)}`}
                           >
                             <span className="d-tele-rank">+</span>
                             <span
                               className="d-seat-color-avatar"
                               style={{ width: 24, height: 24, background: seatColor, color: ink }}
-                              aria-label={`${ownerLabel}色块`}
+                              aria-label={badge}
                             >
-                              {alloc.seat ? `${alloc.seat}席` : '全队'}
+                              {badge}
                             </span>
                             <span className="d-boss-op-name">
                               <strong>{alloc.label}</strong>
-                              <small className={attr.linkedDamageNote ? 'is-linked' : undefined}>
+                              <small className="is-linked">
                                 <em className="d-seat-dot" style={{ background: seatColor }} />
-                                <span className="d-boss-op-owner">{ownerLabel} · {alloc.sublabel}</span>
+                                <span className="d-boss-op-owner">{detail}</span>
                               </small>
                             </span>
                             <span className="d-boss-grid-track" aria-hidden="true">

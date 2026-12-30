@@ -52,10 +52,9 @@ import {
   niceTicks,
   PRTS_FONT_NUM,
   PRTS_FONT_SANS,
-  resolveSeatChartColor,
   type ThemeChartPalette,
 } from './prtsChartKit';
-import { computeTelemetryAllocatedRows } from './bossAttribution';
+import { bossRemainderDisplay, bossRemainderTitle, computeTelemetryAllocatedRows } from './bossAttribution';
 import { useChartFontScale, useChartHostWidth } from './useChartViewport';
 
 const secFmt = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
@@ -1594,6 +1593,10 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
   const bossBarUnknownRemain = Boolean(isProtocolBossBar && !isBossDefeated && !hasServerBossTotals && !hasLiveBossHp);
   const missingOpeningRoster = !hasOpeningSquadRoster(report) && !report.mode;
   const earliestObservedRound = report.rounds.length ? Math.min(...report.rounds.map(r => r.number)) : null;
+  const visibleBySeat = new Map<number, number>();
+  for (const op of visibleOps) {
+    if (op.seat != null) visibleBySeat.set(op.seat, (visibleBySeat.get(op.seat) ?? 0) + op.totalDamage);
+  }
   const allocatedRows = metric === 'damage' && activeSnap?.coverage === 'protocol'
     ? computeTelemetryAllocatedRows({
         report,
@@ -1601,9 +1604,13 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
         seatFilter,
         shareDenom: operatorShareDenom,
         visibleDamage: totalMetricSum,
+        visibleBySeat,
         resolveOwner: seat => seatDisplayText(seat, report),
       })
     : [];
+  const displayShareDenom = teamDamage && !damage.devices
+    ? Math.max(operatorShareDenom, totalMetricSum + allocatedRows.reduce((sum, row) => sum + row.damage, 0))
+    : operatorShareDenom;
   const rowMaxPrimary = Math.max(maxPrimary, ...allocatedRows.map(a => a.damage));
 
   return (
@@ -1757,7 +1764,7 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
               </div>
             </section>
           ) : trend}
-          {!curveOnly && <CompositionDonut operators={visibleOps} totalDamage={totalMetricSum} shareDenom={operatorShareDenom} metric={metric} midstream={midstream} isProtocolPartial={metric === 'damage' && damage.protocol} chart={chart} />}
+          {!curveOnly && <CompositionDonut operators={visibleOps} totalDamage={totalMetricSum} shareDenom={displayShareDenom} metric={metric} midstream={midstream} isProtocolPartial={metric === 'damage' && damage.protocol} chart={chart} />}
         </div>
       )}
       {dps.teamReference && hasDpsChart(dps.model) && (
@@ -1825,7 +1832,7 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
               const rowKey = `${op.seat ?? 0}:${op.charId}`;
               const expanded = expandedKey === rowKey;
               const primaryVal = metric === 'healing' ? op.healing : op.totalDamage;
-              const share = operatorShareDenom > 0 ? (primaryVal / operatorShareDenom) * 100 : 0;
+              const share = displayShareDenom > 0 ? (primaryVal / displayShareDenom) * 100 : 0;
               const rate = operatorRateForCaliber(op, caliber, metric);
               const summonPct = op.totalDamage > 0 && op.summonDamage > 0
                 ? Math.round((op.summonDamage / op.totalDamage) * 100)
@@ -1919,14 +1926,13 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
             {allocatedRows.length > 0 && (
               <>
                 <div className="d-boss-alloc-divider is-tele">
-                  <span>{allocatedRows.some(row => row.label === '未归属伤害') ? '未归属伤害与其余单卡' : '其余未上榜干员'}</span>
-                  <small>按席位色块归集 · 不占干员排位</small>
+                  <span>{bossRemainderTitle(allocatedRows)}</span>
+                  <small>不占干员排位</small>
                 </div>
                 {allocatedRows.map(alloc => {
-                  const seatColor = resolveSeatChartColor(chart, alloc.seat, alloc.isSelf);
+                  const { color: seatColor, badge, detail } = bossRemainderDisplay(alloc, solo, alloc.owner, chart, alloc.isSelf);
                   const ink = contrastInkForHex(seatColor);
-                  const ownerLabel = alloc.seat ? seatDisplayText(alloc.seat, report) : '全队';
-                  const share = operatorShareDenom > 0 ? (alloc.damage / operatorShareDenom) * 100 : 0;
+                  const share = alloc.share * 100;
                   const barW = Math.max(2.5, (alloc.damage / Math.max(1, rowMaxPrimary)) * 100);
                   const estRate = durationSec && durationSec > 0 ? alloc.damage / durationSec : null;
                   const barBg = `linear-gradient(90deg, color-mix(in srgb, ${seatColor} 58%, transparent), color-mix(in srgb, ${seatColor} 88%, transparent))`;
@@ -1935,20 +1941,20 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
                       key={alloc.key}
                       className="d-tele-item"
                       data-allocated="true"
-                      title={`${ownerLabel} · ${alloc.label}（${alloc.sublabel}）：${formatTelemetryTotal(alloc.damage)}`}
+                      title={`${alloc.label}（${detail}）：${formatTelemetryTotal(alloc.damage)}`}
                     >
                       <div className="d-tele-row is-static">
                         <span className="d-tele-rank">+</span>
                         <span
                           className="d-seat-color-avatar"
                           style={{ width: 30, height: 30, background: seatColor, color: ink }}
-                          aria-label={`${ownerLabel}色块`}
+                          aria-label={badge}
                         >
-                          {alloc.seat ? `${alloc.seat}席` : '全队'}
+                          {badge}
                         </span>
                         <span className="d-tele-ident">
                           <strong><span className="d-op-name-clip">{alloc.label}</span></strong>
-                          <small>{ownerLabel} · {alloc.sublabel}</small>
+                          <small>{detail}</small>
                         </span>
                         <span className="d-tele-bar-track" aria-hidden="true">
                           <span className="d-tele-bar-fill" style={{ width: `${barW}%`, background: barBg }} />

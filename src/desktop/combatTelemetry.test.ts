@@ -19,6 +19,7 @@ import {
   SeatLineupsStrip,
 } from './BattleReportTelemetry';
 import { BossDamage } from './BattleReportPanels';
+import { computeTelemetryAllocatedRows } from './bossAttribution';
 import { NpcapSetupBanner } from './NpcapSetupBanner';
 import { updateLiveReport } from './battleReports';
 import { ReportPersistence } from './useReportPersistence';
@@ -1834,7 +1835,9 @@ test('单人双首领：全队总伤、时长、未归属和导出使用同一�
     assert.match(html, /4\.6万\/s/);
     assert.match(html, /已归属干员 246\.1万 · 未归属\/断档 8\.5万/);
   }
-  report.telemetry = report.telemetry!.rounds[14];
+  // 当前轮仍是 R15，旧档仅保留 R14 根帧时须携带对应轮号。
+  report.telemetry = readCombatTelemetry({ ...r14, retained_round: 14 });
+  assert.deepEqual(exported().bosses.map(boss => [boss.number, boss.totalOperators]), [[14, 1], [15, 0]]);
   for (const html of [render(), renderBattleReportHtml(exported(), '')]) assert.doesNotMatch(html, /未归属\/断档/);
 });
 
@@ -2120,10 +2123,7 @@ test('单席协议环图与明细均按 40 万计，未归属部分独立显示'
   assert.match(html, /<small>41\.0%<\/small>/);
 });
 
-test('Electron 单席空态与全队参考走势隔离，跨轮保留有效席位、缺席回全队 [electron]', {
-  skip: process.env.PRTS_ELECTRON_TESTS !== '1' && 'electron (run npm run test:electron)',
-}, t => {
-  const report = bossDpsFixture();
+function splitBossReports() {
   const splitWire = {
     capture: { match: 914, round: 14, self: 1, phase: 'settle' }, battle_config: { mode_id: 'mode_multi_hard' },
     players: { 1: '一席', 2: '二席', 3: '三席', 4: '四席' },
@@ -2137,11 +2137,38 @@ test('Electron 单席空态与全队参考走势隔离，跨轮保留有效席�
   const split = readBattleReport(splitWire);
   const devices = readBattleReport({ ...splitWire, telemetry: { ...splitWire.telemetry,
     stage_devices: [{ unit_id: 'trap', name: '场地', total_damage: 100000 }] } });
+  return { split, devices };
+}
+
+test('多人单席按 40 万分成 25% 与 75%，全队扣除装置后只留 30 万净余量', () => {
+  const { split, devices } = splitBossReports();
+  const seatTotal = split.rounds[0].bossDamage[1];
+  const seatNamed = split.telemetry!.operators.find(op => op.seat === 1)!.totalDamage;
+  const seatRows = computeTelemetryAllocatedRows({ report: split, selectedRound: 'live', seatFilter: 1,
+    shareDenom: seatTotal, visibleDamage: seatNamed });
+  assert.equal(seatTotal, 400000);
+  assert.deepEqual([seatNamed / seatTotal, ...seatRows.map(row => row.share)], [0.25, 0.75]);
+  const damage = telemetryDamage(devices.telemetry);
+  const teamRows = computeTelemetryAllocatedRows({ report: devices, selectedRound: 'live', seatFilter: 'all',
+    shareDenom: damage.shareDenom, visibleDamage: damage.attributed });
+  assert.deepEqual(teamRows.map(row => [row.seat, row.damage, row.share]), [[0, 300000, 1 / 3]]);
   const exported = summarizeBattleReport({ label: '', seenAt: 0 }, devices, false, new Date());
   const boss = exported.bosses[0];
   assert.deepEqual(boss.allocatedOperators.map(a => [a.seat, a.damage]), [[0, 300000]]);
   assert.ok([...boss.operators, ...boss.allocatedOperators].reduce((sum, op) => sum + op.share, 0) <= 100);
-  assert.doesNotMatch(renderBattleReportHtml(exported, ''), />0席</);
+  const live = renderToStaticMarkup(createElement(BossDamage, { report: devices, number: 14, onRound() {}, onPreview() {}, reference: null }));
+  const stats = renderToStaticMarkup(createElement(BattleReportTelemetry, { report: devices }));
+  for (const view of [live, stats, renderBattleReportHtml(exported, '')]) {
+    assert.match(view, />全队<.*全队净余量.*30万.*33\.3%/);
+    assert.doesNotMatch(view, />0席<|全队 · 全队净余量/);
+  }
+});
+
+test('Electron 单席空态与全队参考走势隔离，跨轮保留有效席位、缺席回全队 [electron]', {
+  skip: process.env.PRTS_ELECTRON_TESTS !== '1' && 'electron (run npm run test:electron)',
+}, t => {
+  const report = bossDpsFixture();
+  const { split, devices } = splitBossReports();
   const rounds = report.telemetry!.rounds;
   Object.assign(rounds[14], { logicSeconds: 20.9, teamTotalDamage: 2_559_984 });
   rounds[14].operators[0].totalDamage = 45_035;

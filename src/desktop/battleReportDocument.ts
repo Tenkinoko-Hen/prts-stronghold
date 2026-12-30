@@ -1,6 +1,6 @@
 // 青逝痕 Tenkinoko 制作
 import { exportCount, type ReportSummary } from './battleReportExport';
-import { BOSS_TOP_OPERATORS_LIMIT } from './bossAttribution';
+import { BOSS_TOP_OPERATORS_LIMIT, bossRemainderDisplay, bossRemainderTitle, soloBossDonut } from './bossAttribution';
 import { REPORT_BRAND, type ReportBrand } from '../brand/productBrand';
 import type { TerminalThemeId } from '../shared/terminalThemes';
 import {
@@ -259,8 +259,10 @@ function bossSection(
 
     // Donut slices (solo with operators -> operator donut; coop -> seat donut)
     const ops = w.operators ?? [];
+    const allocOps = w.allocatedOperators ?? [];
+    const totalOpCount = w.totalOperators ?? ops.length;
     const donutSlices = r.solo && ops.length > 0
-      ? ops.slice(0, 5).map((op, i) => ({ label: op.name, value: op.damage, color: chart.series[i % chart.series.length] }))
+      ? soloBossDonut(ops, totalOpCount, allocOps, chart)
       : w.seats
           .filter(s => (s.damage?.value ?? 0) > 0)
           .sort((a, b) => (b.damage?.value ?? 0) - (a.damage?.value ?? 0))
@@ -276,17 +278,14 @@ function bossSection(
       : hpDepletedPct !== null ? '削血进度' : '累计输出';
 
     // Operator breakdown bars with embedded avatars + dedicated allocated/remainder section below
-    const allocOps = w.allocatedOperators ?? [];
     const opMax = Math.max(1, ...ops.map(o => o.damage), ...allocOps.map(a => a.damage));
     const opScale = niceTicks(opMax, 3);
-    const totalOpCount = w.totalOperators ?? ops.length;
     const allocOpsHtml = allocOps.length > 0
-      ? `<div class="boss-alloc-divider"><span>${w.linkedDamageNote ? '未归属伤害与其余单卡' : '其余未上榜干员'}</span><small>按席位色块归集</small></div>${allocOps.map(alloc => {
+      ? `<div class="boss-alloc-divider"><span>${bossRemainderTitle(allocOps)}</span><small>不占干员排位</small></div>${allocOps.map(alloc => {
           const barW = Math.max(3, (alloc.damage / opScale.top) * 100);
-          const color = seatPalette(alloc.seat, selfSeat, chart);
+          const { color, badge, detail } = bossRemainderDisplay(alloc, r.solo, seatNames.get(alloc.seat), chart, selfSeat === alloc.seat);
           const ink = contrastInkForHex(color);
-          const owner = alloc.seat ? seatNames.get(alloc.seat) || `${alloc.seat}号` : '全队';
-          return `<div class="boss-op-row is-allocated"><span class="op-rank">+</span><span class="seat-color-ico" style="background:${color};color:${ink}">${alloc.seat ? `${alloc.seat}席` : '全队'}</span><span class="op-ident"><b>${html(alloc.label)}</b><small>${html(owner)} · ${html(alloc.sublabel)}</small></span><span class="op-track"><i style="width:${barW.toFixed(1)}%;background:${color}"></i></span><span class="op-nums"><b>${html(alloc.damageText)}</b><small>${html(alloc.shareText)}</small></span></div>`;
+          return `<div class="boss-op-row is-allocated"><span class="op-rank">+</span><span class="seat-color-ico" style="background:${color};color:${ink}">${badge}</span><span class="op-ident"><b>${html(alloc.label)}</b><small>${html(detail)}</small></span><span class="op-track"><i style="width:${barW.toFixed(1)}%;background:${color}"></i></span><span class="op-nums"><b>${html(alloc.damageText)}</b><small>${html(alloc.shareText)}</small></span></div>`;
         }).join('')}`
       : '';
     const linkedNote = w.linkedDamageNote ? `<small class="wave-note">${html(w.linkedDamageNote)}</small>` : '';

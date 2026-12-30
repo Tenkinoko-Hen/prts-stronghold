@@ -75,7 +75,7 @@ class BattleCheckpoint:
 
     @classmethod
     def _boss_checkpoint(cls, row):
-        return dict(raw=row.boss_timeline.raw, hp=row.boss_hp, live=row.boss_live_hp,
+        return dict(raw=row.boss_timeline.raw, gaps=sorted(row.boss_timeline.gaps), hp=row.boss_hp, live=row.boss_live_hp,
                     hp_seq=row.boss_live_hp_sequence, rank_seq=row.boss_rank_sequence,
                     totals=row.boss_totals, official=row.boss_official, ended=row.boss_ended,
                     uplink=[[*key, damage] for key, damage in row.boss_uplink.items()],
@@ -165,7 +165,13 @@ class BattleCheckpoint:
                     or raw and tick <= raw[-1][0]):
                 raise ValueError('invalid boss timeline')
             raw.append((tick, total))
+        gaps = data.get('gaps', [])
+        ticks = {t for t, _ in raw[1:]}
+        if not isinstance(gaps, list) or any(type(t) is not int or t not in ticks for t in gaps):
+            raise ValueError('invalid boss timeline gaps')
+        row.boss_timeline.gaps = set(gaps)
         row.align_boss_timeline(raw)
+        row.boss_timeline.interrupt()
 
     def __init__(self, path):
         self.path = Path(path)

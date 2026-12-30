@@ -138,6 +138,7 @@ class Analyzer:
             conn.shop_states.clear()
             if not self._superseded(conn):
                 conn.model.ledger.interrupt()
+                conn.model.interrupt_boss_timeline()
             self.reassembly_errors += 1
             gap = conn.tcp_gap_details.get(direction)
             if gap and gap['status'] == 'waiting':
@@ -200,6 +201,7 @@ class Analyzer:
                 conn.decoder.reset(direction)
                 if not self._superseded(conn):
                     conn.model.ledger.interrupt()
+                    conn.model.interrupt_boss_timeline()
                 if direction == 'down':
                     self._invalidate_phase(conn)
                 conn.pending_plan = None
@@ -589,6 +591,8 @@ class Analyzer:
                     conn.serial = None
                 conn.local_finishes = {round_number: finish for round_number, finish in conn.local_finishes.items()
                                        if round_number <= number}
+        if previous and previous[2] != conn.generation:
+            previous[0].interrupt_boss_timeline()
         if previous and conn.match_key is None and not reset_partial:
             # 全量场景确认同一局后，补回新连接先收到的独立回合与预告。
             previous[0].merge_reconnect(conn.model, self_seat=conn.player)

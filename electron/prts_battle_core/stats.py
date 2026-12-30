@@ -1137,7 +1137,12 @@ class MatchStats:
             return base[0]
         return base[1] if len(base) >= 2 else min(15, base[0] + 1)
 
-    def _note_boss_progress(self, data: RoundStats, *, ranked=False) -> None:
+    def interrupt_boss_timeline(self) -> None:
+        row = self.rounds.get(self.current_round)
+        if row and row.phase == 'boss':
+            row.boss_timeline.interrupt()
+
+    def _note_boss_progress(self, data: RoundStats, *, ranked=False, authoritative=True) -> None:
         now = monotonic()
         if data.boss_started_at is None:
             data.boss_started_at = now
@@ -1166,7 +1171,7 @@ class MatchStats:
         wall_end = data.boss_combat_ended_at if data.boss_combat_ended_at is not None else now
         step = kill or data.boss_max_step_seq
         elapsed = step * 10 if step else max(0, round((wall_end - data.boss_combat_started_at) * 100))
-        timeline.observe(elapsed, current_total)
+        timeline.observe(elapsed, current_total, authoritative=authoritative)
 
     def set_roster_squads(self, squads: Mapping | None, banned_units: Mapping | None = None) -> None:
         if squads:
@@ -1759,6 +1764,7 @@ class MatchStats:
                 row.boss_combat_ended_at is None or incoming.boss_combat_ended_at < row.boss_combat_ended_at
             ):
                 row.boss_combat_ended_at = incoming.boss_combat_ended_at
+            row.boss_timeline.gaps.update(incoming.boss_timeline.gaps)
             row.align_boss_timeline(incoming.boss_timeline.raw)
             if row.phase == 'other' or (row.phase in ('prep', 'special_prep')
                                         and incoming.phase in ('self', 'assist', 'boss', 'settle', 'end')) or (
@@ -2049,7 +2055,7 @@ class MatchStats:
             for player, damage in clean.items():
                 if damage > 0:
                     data.boss_ratios.pop(player, None)
-        self._note_boss_progress(data)
+        self._note_boss_progress(data, authoritative=any(clean.values()))
         self.set_players(dict.fromkeys(clean, ""))
 
     def set_boss_hp(self, round_number: int, hp: int | None) -> None:
@@ -2118,7 +2124,7 @@ class MatchStats:
                         data.note_boss_combat_damage_seq(seq)
                         self.observed_boss_rounds.add(round_number)
                         data.boss_round_basis = "inferred" if inferred and data.boss_round_basis != "confirmed" else "confirmed"
-                        self._note_boss_progress(data)
+                        self._note_boss_progress(data, authoritative=False)
                 return None
             else:
                 if 0 < seq <= 36000:
@@ -2149,7 +2155,7 @@ class MatchStats:
                                 data.note_boss_kill_seq(seq)
                                 if data.boss_combat_ended_at is None:
                                     data.boss_combat_ended_at = monotonic()
-                            self._note_boss_progress(data)
+                            self._note_boss_progress(data, authoritative=bool(data.boss_hp))
                     if op == 9 and len(params) >= 2 and sequence > data.boss_countdown_sequence:
                         data.boss_countdown_sec = max(0, params[0])
                         data.boss_cleared_enemies = max(0, params[1])
@@ -2166,7 +2172,7 @@ class MatchStats:
                         data.boss_official = [{'player': player, 'identifier': identifier, 'damage': damage} for player, identifier, damage in zip(params[::3], params[1::3], params[2::3])]
                         data.boss_rank_sequence = sequence
                         data.boss_round_basis = "inferred" if inferred and data.boss_round_basis != "confirmed" else "confirmed"
-                        self._note_boss_progress(data, ranked=True)
+                        self._note_boss_progress(data, ranked=True, authoritative=any(params[2::3]))
                         self.set_players(dict.fromkeys(params[::3], ''))
                 if (
                     0 < seq <= 36000

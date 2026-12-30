@@ -1,6 +1,7 @@
 // 青逝痕 Tenkinoko 制作
 // Pure localStorage helpers for per-match deck-pool wishlist (zero React / portrait / chart imports).
 import type { BattleReport } from './battleReportData';
+import { isSoloMode } from './combatTelemetry';
 
 export type WishlistTargetTier = 'key' | 'track' | 'hold';
 
@@ -77,16 +78,22 @@ export function sameWishlist(a: PersistedWishlist, b: PersistedWishlist): boolea
     && a.chars.every(id => b.chars.includes(id)) && a.traps.every(id => b.traps.includes(id));
 }
 
-type WishlistReport = Pick<BattleReport, 'deckPool' | 'self' | 'bannedCharIds' | 'bannedOperators' | 'bannedCovenants' | 'bannedBonds'>;
+type WishlistReport = Pick<BattleReport, 'mode' | 'lineups' | 'deckPool' | 'self' | 'bannedCharIds' | 'bannedOperators' | 'bannedCovenants' | 'bannedBonds'>;
 
 export function wishlistInPool(wishes: PersistedWishlist, report: WishlistReport): PersistedWishlist {
   const pool = report.deckPool;
   if (!pool) return { chars: [], traps: [] };
-  const seat = report.self ?? (pool.isSingle ? 1 : null);
+  const solo = pool.isSingle || isSoloMode(report.mode);
+  const seat = report.self ?? (solo ? 1 : null);
   const banned = new Set([...report.bannedCharIds, ...report.bannedOperators]);
-  const chars = wishes.chars.filter(id => !banned.has(id) && pool.operators.some(op =>
-    op.charId === id && !banned.has(op.name) && (op.personalSeat == null || op.personalSeat === seat)
-    && (!op.covenants.length || !op.covenants.every(c => report.bannedCovenants.includes(c)))));
+  const disabled = new Set(seat ? report.lineups[seat]?.squad.filter(s => s.isBanned).map(s => s.charId) : []);
+  const chars = wishes.chars.filter(id => !disabled.has(id) && pool.operators.some(op => {
+    if (op.charId !== id || (op.personalSeat != null && op.personalSeat !== seat)) return false;
+    if (op.covenants.length && op.covenants.every(c => report.bannedCovenants.includes(c))) return false;
+    if (!banned.has(id) && !banned.has(op.name)) return true;
+    // 单人旧档的分组名单可能与本席牌池冲突；多人共享余量不能证明本席可抽。
+    return solo && (op.takenTotal > 0 || (op.remaining ?? 0) > 0 || op.inShopSeats.some(s => s === seat));
+  }));
   const traps = wishes.traps.filter(id => pool.equips.some(eq => eq.trapId === id
     && (!eq.giveBondId || !report.bannedBonds?.includes(eq.giveBondId))));
   return { chars, traps };
@@ -268,8 +275,8 @@ export function seedWishlistFromShopTargets(
     }
   }
   const preset = readPinnedWishlistPreset();
-  if (preset?.autoApply && report && !report.deckPool) return null;
-  const pinned = preset?.autoApply ? (report ? wishlistInPool(preset, report) : preset) : null;
+  if (preset?.autoApply && !report?.deckPool) return null;
+  const pinned = preset?.autoApply && report ? wishlistInPool(preset, report) : null;
   if (!entries?.length && !pinned) return null;
 
   const chars = [...new Set([

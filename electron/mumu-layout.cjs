@@ -1,4 +1,6 @@
 // 青逝痕 Tenkinoko 制作
+const drawerFrame = require('./drawer-frame.cjs');
+const frameChecks = new WeakMap();
 const DEFAULT_WORK_AREA = { x: 0, y: 0, width: 1920, height: 1080 };
 
 function clamp(value, min, max) {
@@ -52,9 +54,13 @@ function fitWindowBounds(bounds, workArea, { minWidth, minHeight }) {
 
 function placeWindow(win, screen, target, minimum, animate = false, area = screen.getDisplayMatching(target).workArea,
   hiddenTitleBar = false) {
-  const apply = (workArea, animated) => {
+  const previous = frameChecks.get(win);
+  frameChecks.delete(win);
+  let placed;
+  const apply = (workArea, animated, bounds = target) => {
     win.setMinimumSize(Math.min(minimum.minWidth, workArea.width), Math.min(minimum.minHeight, workArea.height));
-    win.setBounds(fitWindowBounds(target, workArea, minimum), animated);
+    placed = fitWindowBounds(bounds, workArea, minimum);
+    win.setBounds(placed, animated);
   };
   apply(area, animate);
   const actual = win.getBounds();
@@ -66,7 +72,8 @@ function placeWindow(win, screen, target, minimum, animate = false, area = scree
   let rightOver = right - (wa.x + wa.width);
   let bottomOver = bottom - (wa.y + wa.height);
   // 混合 DPI 的隐藏标题栏可能只在内容区回读中体现边框。已越界时不重复扣边。
-  if (hiddenTitleBar && screen.getAllDisplays().some(d => d.scaleFactor !== scaleFactor)) {
+  const mixedDrawer = hiddenTitleBar && screen.getAllDisplays().some(d => d.scaleFactor !== scaleFactor);
+  if (mixedDrawer) {
     const content = win.getContentBounds();
     if (rightOver === 0) rightOver = right - (content.x + content.width);
     if (bottomOver === 0) bottomOver = bottom - (content.y + content.height);
@@ -74,12 +81,36 @@ function placeWindow(win, screen, target, minimum, animate = false, area = scree
   rightOver = Math.max(0, rightOver);
   bottomOver = Math.max(0, bottomOver);
   const overflow = Math.max(leftOver, topOver, rightOver, bottomOver);
-  if (!overflow) return;
   // 大幅偏离是首帧仍用旧屏尺寸，按实际屏重放；小幅外扩仅收窄对应边一次。
-  apply(overflow > 16 ? wa : {
+  if (overflow) apply(overflow > 16 ? wa : {
     x: wa.x + leftOver, y: wa.y + topOver,
     width: wa.width - leftOver - rightOver, height: wa.height - topOver - bottomOver,
   }, false);
+  if (!mixedDrawer || (target.x > wa.x && target.y > wa.y
+      && target.x + target.width < wa.x + wa.width && target.y + target.height < wa.y + wa.height)) return;
+  const expected = overflow ? win.getBounds() : actual;
+  // 同一窗口只运行一个测量进程，拖动期间合并排队请求；过期结果不得挪动主窗。
+  const current = () => frameChecks.get(win) === check && !win.isDestroyed()
+    && !win.isMinimized() && !win.isMaximized() && !win.isFullScreen();
+  const check = Promise.resolve(previous).then(async () => {
+    if (!current()) return;
+    const frame = await drawerFrame.measure(win);
+    if (!frame || !current()) return;
+    const now = win.getBounds();
+    if (Object.keys(expected).some(k => now[k] !== expected[k])) return;
+    const [x, y, r, b, wx, wy, wr, wb] = frame;
+    const [left, top, right, bottom] = [wx - x, wy - y, r - wr, b - wb]
+      .map(px => Math.max(0, Math.ceil(px / scaleFactor)));
+    if (!(left || top || right || bottom)) return;
+    apply({
+      x: wa.x + left, y: wa.y + top, width: wa.width - left - right, height: wa.height - top - bottom,
+    }, false, {
+      x: placed.x + left, y: placed.y + top,
+      width: placed.width - left - right, height: placed.height - top - bottom,
+    });
+  });
+  frameChecks.set(win, check);
+  return check;
 }
 
 function watchWindowDisplays(win, screen, reposition) {

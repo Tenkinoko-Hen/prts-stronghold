@@ -4,6 +4,7 @@ import reportEnemyNames from '../mobile/reportEnemyNames.json';
 import { getActiveSeasonCatalog } from '../data/seasonCatalog';
 import strongholdChessCatalogJson from '../data/strongholdChessCatalog.json';
 import {
+  isSoloMode,
   readBossRoundCurves,
   readCombatTelemetry,
   readDeckPool,
@@ -1266,24 +1267,18 @@ export function extractRawBannedOperators(
   selfSeat: number | null,
 ): { bannedOperators: string[]; bannedCharIds: string[] } {
   const config = object(root.battle_config);
-  const bannedOperators: string[] = [];
-  const seenOpKeys = new Set<string>();
-  const bannedCharIds: string[] = [];
-  const seenCharIds = new Set<string>();
+  const bannedOperators = new Map<string, string>();
+  const bannedCharIds = new Set<string>();
 
   const pushOpName = (rawName: string) => {
     const trimmed = rawName.trim();
     if (!trimmed || isPlaceholderOperatorName(trimmed)) return;
     const key = normalizeOperatorName(trimmed) || trimmed;
-    if (seenOpKeys.has(key)) return;
-    seenOpKeys.add(key);
-    bannedOperators.push(trimmed);
+    if (!bannedOperators.has(key)) bannedOperators.set(key, trimmed);
   };
   const pushCharId = (rawCharId: string) => {
     const trimmed = rawCharId.trim();
-    if (!trimmed || seenCharIds.has(trimmed)) return;
-    seenCharIds.add(trimmed);
-    bannedCharIds.push(trimmed);
+    if (trimmed) bannedCharIds.add(trimmed);
   };
 
   const pushChessIdentifier = (ident: number) => {
@@ -1373,6 +1368,21 @@ export function extractRawBannedOperators(
       ? selfSeat
       : (presentSeats.length === 1 && lineupKeys.length === 1 ? presentSeats[0] : null);
     const seatEntry = targetSeat !== null ? object(rawLineups[targetSeat] ?? rawLineups[String(targetSeat)]) : null;
+    // 300 的按盟约分组名单与卡槽标记是两份证据。单人本席明确开放的卡槽优先，
+    // 仍在下方逐张加入显式禁用槽；多人不能据共享池反推本席。
+    if (isSoloMode(text(config?.mode_id))) {
+      const banned = mapBannedBondsToCovenants(config?.banned_bonds);
+      for (const item of array(seatEntry?.squad)) {
+        const slot = object(item);
+        if (!slot || (slot.is_banned ?? slot.isBanned) !== false) continue;
+        const cid = text(slot.char_id ?? slot.charId);
+        const covenants = mapBannedBondsToCovenants(slot.bonds);
+        if (covenants.length && covenants.every(c => banned.includes(c))) continue;
+        const name = text(slot.name) || resolveOperatorNameFromCatalog(cid);
+        bannedCharIds.delete(cid);
+        bannedOperators.delete(normalizeOperatorName(name) || name);
+      }
+    }
     for (const item of array(seatEntry?.squad)) {
       const slot = object(item);
       if (!slot) continue;
@@ -1387,7 +1397,7 @@ export function extractRawBannedOperators(
     }
   }
 
-  return { bannedOperators, bannedCharIds };
+  return { bannedOperators: [...bannedOperators.values()], bannedCharIds: [...bannedCharIds] };
 }
 
 export type DetectedReportSeason = 'V3_1_1' | 'V3_1' | 'unknown';
@@ -2419,6 +2429,20 @@ export function reportBossRounds(report: BattleReport | undefined): number[] {
   if (!report) return [14, 15];
   if (report.bossRounds.length) return report.bossRounds;
   return [14, 15];
+}
+
+export function bossTelemetryForRound(report: BattleReport | null | undefined, number: number | null) {
+  const root = report?.telemetry;
+  if (!root || number === null) return null;
+  if (Object.keys(root.rounds).length) return root.rounds[number] ?? null;
+  // 旧档只有根帧。当前轮号进入备战不代表这份遥测也进入了新一轮。
+  if (root.retainedRound !== null) return root.retainedRound === number ? root : null;
+  if (report.current !== number) return null;
+  const row = report.rounds.find(r => r.number === number);
+  if (root.coverage === 'protocol' && !hasBossDamage(row) && !row?.bossEnded
+      && (report.livePhase === 'prep' || report.livePhase === 'special_prep'
+        || report.defeatedBossRounds.some(n => n < number))) return null;
+  return root;
 }
 
 export function isHiddenBossRound(report: BattleReport | undefined, roundNo: number): boolean {

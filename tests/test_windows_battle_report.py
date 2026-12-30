@@ -1243,6 +1243,20 @@ class AnalyzerTests(unittest.TestCase):
         self.assertNotIn(2, report['rounds'])
         self.assertEqual(report['hp'][1], 22)
 
+    def test_same_boss_reconnect_uses_first_downlink_as_new_baseline(self):
+        self.event(OLD, phase(15, 'boss', seed=1), 300)
+        old = self.analyzer.connections[OLD].model
+        old.add_step(15, 65, [(20, (1, 4, 386397))])
+        old.add_step(15, 75, [(20, (1, 4, 455922))])
+        old.add_step(15, 105, [(20, (1, 4, 555922))])
+        self.analyzer.retire_connections({OLD})
+        self.event(NEW, phase(15, 'boss'), 302)
+        self.analyzer.connections[NEW].model.add_step(15, 156, [(20, (1, 4, 886909))])
+        self.event(NEW, phase(15, 'boss', seed=1), 300)
+        row = self.analyzer.snapshot()['rounds'][15]
+        self.assertEqual([15.6], row['boss_gaps'])
+        self.assertEqual((69525, 7.5), (row['peak_dps'], row['peak_dps_sec']))
+
     def test_confirmed_boss_end_during_reconnect_preserves_the_same_match(self):
         self.event(OLD, phase(14, 'boss', seed=1), 300)
         active = self.analyzer.snapshot()['capture']['match']
@@ -2514,6 +2528,46 @@ class LiveCaptureTests(unittest.TestCase):
         ops = build_protocol_telemetry(match.snapshot())['operators']
         self.assertEqual({'inst_73', 'inst_166', 'inst_213', 'inst_290', 'slot_9999'}, {op['char_id'] for op in ops})
         self.assertIn(('inst_73', '干员 #73'), [(op['char_id'], op['name']) for op in ops])
+
+    def test_boss_restart_waits_for_authoritative_baseline_and_full_second(self):
+        from copy import deepcopy
+        from electron.prts_battle_core.combat_meter import build_protocol_telemetry
+        from electron.prts_battle_core.live import BattleCheckpoint
+
+        v = json.loads((Path(__file__).parent / 'fixtures/round-ledger-vectors.json').read_bytes())['bossGap']
+
+        def hp(seq, total):
+            return frame(348, struct.pack('!iiHB', seq, 0, 1, 8) + wire_ints((v['hp'] - total, 1, seq)))
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'active.json'
+            a = self.replay(path, 'special', boss_scene_frame(15, 6, hp=v['hp']),
+                            *(hp(*p) for p in v['before']), boss_hits(105, [555922]))
+            a.checkpoint.sync(a.current, force=True)
+            seq, dmg = v['uplink']
+            after = self.replay(path, boss_hits(seq, [dmg]), *(hp(*p) for p in v['resume']))
+            row = after.snapshot(False)['rounds'][15]
+            self.assertEqual(557576, row['boss_uplink'][1])
+            self.assertEqual([15.6], row['boss_gaps'])
+            self.assertEqual([[s / 10, d] for s, d in v['before'] + v['resume']], row['boss_timeline'])
+            self.assertEqual(v['expected'], [row['peak_dps'], row['peak_dps_sec']])
+            after.checkpoint.sync(after.current, force=True)
+            saved = BattleCheckpoint(path).pending[2]
+            model = after.current[1].model
+            for run in (deepcopy(model), saved):
+                run.add_step(15, v['settle'][0], [(8, (0, 1))])
+                run.set_boss_totals(15, {1: v['settle'][1]}, at_settlement=True)
+                snap = build_protocol_telemetry(run.snapshot())['rounds']['15']
+                self.assertEqual(v['expected'], [snap['peak_dps'], snap['peak_dps_sec']])
+                self.assertEqual(1567239, snap['team_total_damage'])
+                self.assertTrue(snap['timeline'][3]['gap'])
+                self.assertIsNone(snap['timeline'][4]['dps'])
+                self.assertNotIn(353758, [p['dps'] for p in snap['timeline']])
+            model.add_step(15, v['burst'][0], [(8, (v['hp'] - v['burst'][1], 1))])
+            burst = model.snapshot()['rounds'][15]
+            self.assertEqual((100000, 16.6), (burst['peak_dps'], burst['peak_dps_sec']))
+            continuous = self.replay(path, hp(162, 961299)).snapshot(False)['rounds'][15]
+            self.assertEqual([15.6], continuous['boss_gaps'])
 
     def test_checkpoint_restores_active_boss_for_first_downlink_step(self):
         with tempfile.TemporaryDirectory() as temp:

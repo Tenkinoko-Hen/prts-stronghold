@@ -547,6 +547,16 @@ test('手机常驻预选：新局按有效牌库挂入，取消只影响本局�
     assert.deepEqual(seedMobileWishlist({ ...cap, matchKey: 'mobile:pinned2', bannedOperators: [] }), {
       chars: preset.chars, traps: [],
     });
+    const solo = { ...cap, matchKey: 'mobile:pinned-solo', mode_id: 'mode_single_7',
+      bannedOperators: ['拜松'], deck_pool: { is_single: true, operators: [
+        { char_id: 'char_325_bison', name: '拜松', tier: 2, total_copies: 12, remaining: 9, taken_total: 3, taken_by: { 1: 3 } },
+      ] } };
+    const wishes = { chars: ['char_325_bison'], traps: [] };
+    writePinnedWishlistPreset({ ...wishes, autoApply: true });
+    assert.deepEqual(seedMobileWishlist(solo), wishes);
+    assert.match(renderToStaticMarkup(createElement(MobileDeckPool, {
+      active: true, capture: solo, round: solo.round, userState, wishlist: wishes,
+    })), /心仪拜松/);
     assert.equal(store.has('prts:shop-targets:v1'), false);
   } finally {
     if (old === undefined) Reflect.deleteProperty(globalThis, 'localStorage');

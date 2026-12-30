@@ -500,7 +500,7 @@ export function BossDamage({ report, seat: perspective = report?.self, number, o
 
     {reference}
 
-    {(data || hasTeleBossFallback) && (recorded || bossMaxHp !== null || defeated) && (
+    {(data || hasTeleBossFallback) && (recorded || defeated) && (
       <>
         {/* Tier 1: Compact Hero KPI Strip + Multi-Seat Segmented Boss HP Bar */}
         <section className="d-boss-hero" aria-label={`R${number} 首领削血总览`}>
@@ -986,6 +986,7 @@ export function BossDamage({ report, seat: perspective = report?.self, number, o
       );
       return (
         <div className="d-report-empty">
+          {bossMaxHp !== null && !defeated && <span>首领血量 {formatTelemetryTotal(bossMaxHp)}</span>}
           <span>
             {data?.bossEnded
               ? `R${number} Boss 战斗阶段已结束，但未采到伤害。`
@@ -995,7 +996,9 @@ export function BossDamage({ report, seat: perspective = report?.self, number, o
                   ? (latestObservedRound > 0
                       ? `当前对局进行至 R${latestObservedRound}，到达 R${number} 首领战后将自动记录实时伤害与结算。`
                       : `进入卫戍协议并到达 R${number} 首领战后，将自动记录实时伤害与结算。`)
-                  : `尚未记录到 R${number} 的 Boss 战伤害。`}
+                  : report?.current === number && (report.livePhase === 'prep' || report.livePhase === 'special_prep')
+                    ? `R${number} 首领备战中，等待首击。`
+                    : `尚未记录到 R${number} 的 Boss 战伤害。`}
           </span>
           {report && !report.current && reachedBossRound && (
             <span className="d-report-npcap-hint">

@@ -247,10 +247,8 @@ export function BattleReportDeckPool({
     const saved = readEffectiveWishlist(matchKey);
     return { chars: saved.chars, traps: saved.traps };
   });
-  // 主窗可能在牌池到达前已初始化本局名单；只投影可刷目标，不改常驻模板。
-  const { chars: wishChars, traps: wishTraps } = useMemo(() =>
-    preset?.autoApply && report?.deckPool ? wishlistInPool(wishState, report) : wishState,
-  [preset, report, wishState]);
+  // 模板只在挂入时筛选；切换下一局的偏好不能改写本局星标。
+  const { chars: wishChars, traps: wishTraps } = wishState;
   const [storeTick, setStoreTick] = useState(0);
   const [browseTab, setBrowseTab] = useState<'operators' | 'equips'>('operators');
   const [tierFilter, setTierFilter] = useState<number | 'all'>('all');

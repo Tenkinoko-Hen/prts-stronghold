@@ -29,6 +29,8 @@ import {
   isSoloMode,
   normalizeDpsTimeline,
   operatorRateForCaliber,
+  telemetryDamage,
+  telemetryDuration,
   SCOPE_LABELS,
   type CombatTelemetrySnapshot,
   type EquipUnit,
@@ -103,7 +105,8 @@ export interface DpsSeriesPoint {
 
 export interface DpsAreaChartModel {
   mode: 'sparse' | 'high_freq';
-  samples: TimelinePoint[];
+  samples: (TimelinePoint & { dps: number })[];
+  gaps: { from: number; to: number }[];
   windowed: boolean;
   peakPt: DpsSeriesPoint & { total?: number };
   sustainedPoints: DpsSeriesPoint[];
@@ -123,9 +126,9 @@ const DPS_CHART_INNER_W = DPS_CHART_WIDTH - DPS_CHART_PAD_L - DPS_CHART_PAD_R;
 const DPS_CHART_INNER_H = DPS_CHART_HEIGHT - DPS_CHART_PAD_T - DPS_CHART_PAD_B;
 
 function interpolateTimelineAt(
-  sorted: readonly TimelinePoint[],
+  sorted: readonly (TimelinePoint & { dps: number })[],
   t: number,
-  pick: (pt: TimelinePoint) => number,
+  pick: (pt: TimelinePoint & { dps: number }) => number,
 ): number {
   const n = sorted.length;
   if (n === 0) return 0;
@@ -182,9 +185,10 @@ export function buildDpsAreaChartModel(
   const peakPt = recordedPeak ?? sorted.reduce((best, p) => (p.dps > best.dps ? p : best));
   const firstT = Math.max(0, sorted[0].t);
   const lastT = Math.max(firstT, sorted[sorted.length - 1].t);
-  const maxT = Math.max(1, lastT, peakPt.t);
+  const maxT = Math.max(1, lastT, peakPt.t, series.gaps.at(-1)?.to ?? 0);
 
-  if (sorted.length <= 20) {
+  // 有断点时按保留样本分段绘制，不能让平滑桶跨缺口插值。
+  if (sorted.length <= 20 || series.gaps.length) {
     const sustainedPoints: DpsSeriesPoint[] = sorted.map(p => ({
       t: Math.max(0, p.t),
       dps: Math.max(0, p.dps),
@@ -479,8 +483,18 @@ function DpsAreaChart({ model, title, operators, avgDps, averageLabel, chart }: 
   const toY = (v: number) => Math.min(baseY, Math.max(padT, padT + innerH - (Math.max(0, v) / yTop) * innerH));
 
   const sustainedPts = sustainedPoints.map(p => ({ x: toX(p.t), y: toY(p.dps) }));
-  const sustainedLine = buildSmoothSplinePath(sustainedPts);
-  const sustainedArea = closeAreaPath(sustainedLine, sustainedPts, baseY);
+  const segments: typeof sustainedPts[] = [[]];
+  let gapIndex = 0;
+  sustainedPoints.forEach((p, i) => {
+    while (gapIndex < model.gaps.length && p.t >= model.gaps[gapIndex].to) {
+      segments.push([]);
+      gapIndex++;
+    }
+    segments.at(-1)!.push(sustainedPts[i]);
+  });
+  const lines = segments.map(buildSmoothSplinePath);
+  const sustainedLine = lines.join(' ');
+  const sustainedArea = lines.map((line, i) => closeAreaPath(line, segments[i], baseY)).join(' ');
 
   const envelopePts = hasEnvelope && envelopePoints
     ? envelopePoints.map(p => ({ x: toX(p.t), y: toY(p.dps) }))
@@ -589,6 +603,7 @@ function DpsAreaChart({ model, title, operators, avgDps, averageLabel, chart }: 
             <span><i style={{ background: chart.blue }} />{model.windowed ? '1s 窗 DPS' : '瞬时 DPS'}</span>
           )}
           {avgY !== null && <span><i style={{ background: chart.ochre }} />{averageLabel}</span>}
+          {model.gaps.length > 0 && <small>数据缺口 {model.gaps.map(g => `${g.from}–${g.to}s`).join('、')}</small>}
           <small>峰值 {formatTelemetryRate(peakPt.dps)} @ {secFmt.format(peakPt.t)}s</small>
         </div>
       </header>
@@ -661,6 +676,8 @@ function DpsAreaChart({ model, title, operators, avgDps, averageLabel, chart }: 
           })}
 
           {/* Back layer: semi-transparent instantaneous pulse envelope */}
+          {model.gaps.map(g => <rect key={g.to} x={toX(g.from)} y={padT} width={toX(g.to) - toX(g.from)}
+            height={innerH} fill={chart.labelMuted} opacity="0.12" />)}
           {hasEnvelope && pulseArea && pulseLine && (
             <g data-layer="pulse-envelope">
               <path d={pulseArea} fill={`url(#${pulseGradId})`} />
@@ -857,12 +874,9 @@ function CompositionDonut({ operators, totalDamage, shareDenom, metric, midstrea
     const slicedSum = slices.reduce((s, x) => s + x.value, 0);
     if (metric === 'damage' && shareDenom && shareDenom > slicedSum) {
       slices.push({
-        label: isProtocolPartial ? '其余单卡' : '未归因/其余',
+        label: isProtocolPartial ? '未归属/断档' : '未归因/其余',
         value: shareDenom - slicedSum,
         color: chart.slate,
-        title: isProtocolPartial
-          ? '其余未上榜干员伤害汇总于此（下方排行按席位色块拆列）'
-          : undefined,
       });
     }
   }
@@ -1399,22 +1413,19 @@ export function buildDpsReadout(
   live: boolean,
   avgDps: number | null,
 ) {
-  const protocol = snapshot?.coverage === 'protocol' || snapshot?.source === 'protocol_wire';
+  const { protocol, attributed, total } = telemetryDamage(snapshot);
   const teamReference = seatFilter !== 'all';
   const peak = snapshot?.peakDps !== undefined && snapshot.peakDpsSec !== undefined
     ? { dps: snapshot.peakDps, t: snapshot.peakDpsSec } : undefined;
   const model = buildDpsAreaChartModel(snapshot?.timeline ?? [], undefined, protocol, peak);
-  const attributed = (snapshot?.operators ?? []).reduce((sum, op) => sum + op.totalDamage, 0);
   // 图内只使用绘图快照，不借用累计或个人卡片的均值。
-  const total = snapshot && (!snapshot.operators.length || (protocol && snapshot.scope === 'coop_boss'))
-    ? Math.max(attributed, snapshot.teamTotalDamage) : attributed;
   const duration = snapshot?.logicSeconds;
   const chartAvgDps = duration != null && duration > 0 ? total / duration : null;
   if (protocol && duration != null) model.maxT = Math.max(model.maxT, duration);
   const last = model.samples.at(-1);
   const noSamples = !snapshot || protocol ? null : avgDps;
   const peakDps = last || peak ? model.peakPt.dps : noSamples;
-  const currentDps = live ? last?.dps ?? noSamples
+  const currentDps = live ? (model.gaps.length && last?.t !== snapshot?.timeline.at(-1)?.t ? null : last?.dps ?? noSamples)
     : model.samples.reduce<number | null>((rate, p) => p.dps > 0 ? p.dps : rate, null);
   const title = teamReference ? '全队参考 DPS 走势' : live ? '实时 DPS 走势' : 'DPS 走势';
   return {
@@ -1426,15 +1437,6 @@ export function buildDpsReadout(
 
 export function telemetrySeatFilter(pick: number | 'all', seats: number[]) {
   return pick !== 'all' && seats.length > 1 && seats.includes(pick) ? pick : 'all';
-}
-
-function cumulativeDuration(rounds: Record<number, CombatTelemetrySnapshot>) {
-  let seconds = 0;
-  for (const round of Object.values(rounds)) {
-    if (round.logicSeconds != null && round.logicSeconds > 0) seconds += round.logicSeconds;
-    else if (round.teamTotalDamage > 0 || round.operators.some(op => op.totalDamage > 0)) return null;
-  }
-  return seconds || null;
 }
 
 export function BattleReportTelemetry({ report, live }: { report?: BattleReport; live?: boolean }) {
@@ -1471,14 +1473,16 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
 
   const rootTele = report?.telemetry ?? null;
   const roundNumbers = rootTele ? Object.keys(rootTele.rounds).map(Number).sort((a, b) => a - b) : [];
-  const pickedSnap = roundPick !== 'live' ? rootTele?.rounds[roundPick] : null;
-  const selectedRound = pickedSnap ? roundPick : 'live';
-  const activeSnap = pickedSnap ?? rootTele;
+  if (rootTele?.coverage === 'protocol' && report?.current && report.bossRounds.includes(report.current)
+      && roundNumbers.length && report.current > roundNumbers.at(-1)!) roundNumbers.push(report.current);
+  const selectedRound = roundPick !== 'live' && roundNumbers.includes(roundPick) ? roundPick : 'live';
+  const activeSnap = selectedRound === 'live' ? rootTele : rootTele?.rounds[selectedRound] ?? null;
+  const headerSnap = activeSnap ?? rootTele;
 
   const solo = isSoloMode(report?.mode);
   const lineups = report?.lineups ?? {};
 
-  if (!report || (!activeSnap && !Object.keys(lineups).length)) {
+  if (!report || (!rootTele && !Object.keys(lineups).length)) {
     return (
       <section className="d-tele-empty">
         <Cpu size={20} />
@@ -1514,24 +1518,12 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
     (s, op) => s + (metric === 'healing' ? op.healing : op.totalDamage),
     0,
   );
-  const allOperatorDamageSum = allOperators.reduce((acc, item) => acc + Math.max(0, item.totalDamage), 0);
-  const stageDeviceDamage = (activeSnap?.stageDevices ?? []).reduce((acc, dev) => acc + Math.max(0, dev.totalDamage), 0);
-  const protocolBoss = activeSnap?.coverage === 'protocol' || activeSnap?.source === 'protocol_wire';
-  const isCoopBossProtocolTele = Boolean(
-    metric === 'damage'
-    && seatFilter === 'all'
-    && activeSnap
-    && activeSnap.scope === 'coop_boss'
-    && protocolBoss
-    && activeSnap.teamTotalDamage > 0,
-  );
-  const operatorShareDenom = isCoopBossProtocolTele
-    ? Math.max(allOperatorDamageSum, activeSnap!.teamTotalDamage - stageDeviceDamage)
-    : totalMetricSum;
-  const effectiveDisplayTotal = isCoopBossProtocolTele
-    ? Math.max(totalMetricSum, activeSnap!.teamTotalDamage)
-    : totalMetricSum;
+  const damage = telemetryDamage(activeSnap);
+  const teamDamage = metric === 'damage' && seatFilter === 'all' && damage.protocol;
+  const operatorShareDenom = teamDamage ? damage.shareDenom : totalMetricSum;
+  const effectiveDisplayTotal = teamDamage ? damage.total : totalMetricSum;
   const latestSnapshotRound = roundNumbers.at(-1);
+  const protocolBoss = activeSnap?.coverage === 'protocol' || activeSnap?.source === 'protocol_wire';
   const nestedBoss = protocolBoss && selectedRound === 'live' && latestSnapshotRound !== undefined;
   const activeBossRoundNo = selectedRound !== 'live' ? selectedRound : nestedBoss
     ? Math.max(latestSnapshotRound, report.livePhase === 'boss' ? report.current ?? 0 : 0,
@@ -1541,7 +1533,7 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
   const chartSnap = nestedBoss ? activeSnap.rounds[activeBossRoundNo] ?? null : activeSnap;
   const cumulative = nestedBoss && (roundNumbers.length > 1 || !chartSnap);
   // 旧战报的根时长可能只包含部分回合，必须按实际贡献伤害的回合复核。
-  const durationSec = cumulative ? (chartSnap && cumulativeDuration(activeSnap.rounds)) : activeSnap?.logicSeconds ?? null;
+  const durationSec = cumulative ? (chartSnap && telemetryDuration(activeSnap)) : activeSnap?.logicSeconds ?? null;
   const avgDps = durationSec && durationSec > 0 ? effectiveDisplayTotal / durationSec : null;
   const activeBossRow = activeBossRoundNo !== null
     ? report.rounds.find(r => r.number === activeBossRoundNo)
@@ -1604,21 +1596,21 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
 
   return (
     <div className="d-tele-shell">
-      {activeSnap && (
+      {headerSnap && (
         <header className="d-tele-toolbar">
           <div className="d-tele-scope-group">
-            <span className="d-tele-scope-badge" data-scope={activeSnap.scope}>
+            <span className="d-tele-scope-badge" data-scope={headerSnap.scope}>
               <Cpu size={13} />
-              {SCOPE_LABELS[activeSnap.scope]}
+              {SCOPE_LABELS[headerSnap.scope]}
             </span>
-            {activeSnap.stageName && <strong className="d-tele-stage">{activeSnap.stageName}</strong>}
-            {activeSnap.retainedRound !== null && (
+            {headerSnap.stageName && <strong className="d-tele-stage">{headerSnap.stageName}</strong>}
+            {headerSnap.retainedRound !== null && (
               <span className="d-tele-retain-chip" title="休整选牌期自动保留上一轮防守伤害供复盘">
-                冻结复盘 · R{activeSnap.retainedRound} 防守
+                冻结复盘 · R{headerSnap.retainedRound} 防守
               </span>
             )}
-            <span className="d-tele-coverage" data-coverage={activeSnap.coverage}>
-              {activeSnap.coverage === 'protocol'
+            <span className="d-tele-coverage" data-coverage={headerSnap.coverage}>
+              {headerSnap.coverage === 'protocol'
                 ? '卫戍协议实采'
                 : midstream
                   ? '中途接入 (≥下限)'
@@ -1684,7 +1676,7 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
                 })}
               </div>
             )}
-            {activeSnap.coverage !== 'protocol' && (
+            {headerSnap.coverage !== 'protocol' && (
               <>
                 <div className="d-tele-seg-btns" role="group" aria-label="统计维度">
                   <button type="button" aria-pressed={metric === 'damage'} onClick={() => setMetric('damage')} style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
@@ -1740,6 +1732,7 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
         </section>
       )}
 
+      {teamDamage && damage.detail && <small className="d-muted">{damage.detail}</small>}
       {/* Dual Visual Charts: Trend Area SVG + Composition Donut SVG */}
       {(visibleOps.length > 0 || curveOnly) && (
         <div className={curveOnly ? undefined : 'd-tele-charts-grid'}>
@@ -1752,7 +1745,7 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
               </div>
             </section>
           ) : trend}
-          {!curveOnly && <CompositionDonut operators={visibleOps} totalDamage={totalMetricSum} shareDenom={operatorShareDenom} metric={metric} midstream={midstream} isProtocolPartial={isCoopBossProtocolTele} chart={chart} />}
+          {!curveOnly && <CompositionDonut operators={visibleOps} totalDamage={totalMetricSum} shareDenom={operatorShareDenom} metric={metric} midstream={midstream} isProtocolPartial={teamDamage} chart={chart} />}
         </div>
       )}
       {dps.teamReference && dps.model.samples.length >= 2 && (
@@ -1981,7 +1974,9 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
         </section>
       )}
 
-      {visibleOps.length === 0 && !curveOnly && (
+      {visibleOps.length === 0 && !curveOnly && (selectedRound !== 'live' && rootTele?.coverage === 'protocol' ? (
+        <section className="d-tele-empty is-compact">R{selectedRound} 首领 · {activeBossRow?.bossEnded ? '伤害未采集' : '等待首击'}</section>
+      ) : (
         <section className="d-tele-empty is-compact">
           <Cpu size={18} />
           <div>
@@ -1991,7 +1986,7 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
             </p>
           </div>
         </section>
-      )}
+      ))}
 
       <SeatLineupsStrip report={report} lineups={lineups} solo={solo} />
     </div>

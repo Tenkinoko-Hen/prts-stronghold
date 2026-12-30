@@ -323,10 +323,10 @@ export function useShopOverlayController(options: UseShopOverlayControllerOption
   // Auto-seed per-match DeckPool wishlist once from standby customEntries when match begins (Freestyle/Lite only)
   useEffect(() => {
     if (hasExplicitComp || showCompSync || !matchKey || matchKey === 'none') return;
-    if (seedWishlistFromShopTargets(matchKey, effectiveUserState)) {
+    if (seedWishlistFromShopTargets(matchKey, effectiveUserState, liveReport ?? undefined)) {
       setWishTick(t => t + 1);
     }
-  }, [hasExplicitComp, showCompSync, matchKey, effectiveUserState]);
+  }, [hasExplicitComp, showCompSync, matchKey, effectiveUserState, !!liveReport?.deckPool]);
 
   const wishlist = useMemo(
     () => (matchKey && matchKey !== 'none' ? readPersistedWishlist(matchKey, true) : null),

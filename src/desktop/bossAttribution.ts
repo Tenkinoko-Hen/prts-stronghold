@@ -1,6 +1,7 @@
 // 青逝痕 Tenkinoko 制作
 import {
   REPORT_SEATS,
+  bossTelemetryForRound,
   bossToken,
   hasBossDamage,
   type BattleReport,
@@ -435,15 +436,10 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
   const round = input.round ?? (roundNo !== null ? report?.rounds?.find(r => r.number === roundNo) : undefined);
   const seatIds = solo ? ([1] as const) : REPORT_SEATS;
 
-  const roundTele = input.roundTele !== undefined
-    ? input.roundTele
-    : (roundNo !== null ? report?.telemetry?.rounds?.[roundNo] : undefined)
-      ?? (report?.telemetry
-          && roundNo !== null
-          && ((report.telemetry.retainedRound ?? report.current) === roundNo)
-          && (report.telemetry.scope === 'coop_boss' || Boolean(report.telemetry.enemyPool?.boss))
-        ? report.telemetry
-        : null);
+  const selected = bossTelemetryForRound(report, roundNo);
+  const roundTele = input.roundTele !== undefined ? input.roundTele
+    : selected && (selected !== report?.telemetry || selected.scope === 'coop_boss' || selected.enemyPool?.boss)
+      ? selected : null;
 
   const teleBossPool = input.bossPool !== undefined
     ? input.bossPool
@@ -474,7 +470,8 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
   const hasTeleBossFallback = Boolean(
     !hasProtocolBreakdown
     && roundTele
-    && (roundTele.teamTotalDamage > 0 || teleFallbackRows.length > 0 || Boolean(roundTele.enemyPool?.boss)),
+    && (roundTele.teamTotalDamage > 0 || teleFallbackRows.length > 0
+      || (roundTele.coverage !== 'protocol' && Boolean(teleBossPool))),
   );
   const hasBreakdown = hasProtocolBreakdown || teleFallbackRows.length > 0;
   const recorded = hasBossDamage(round) || hasTeleBossFallback;
@@ -496,13 +493,7 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
   };
 
   const initialMaxHp = (round?.bossHp && round.bossHp > 0 ? round.bossHp : null)
-    ?? (teleBossPool && teleBossPool.maxHp > 0 ? teleBossPool.maxHp : null)
-    ?? (roundNo !== null && (report?.telemetry?.rounds?.[roundNo]?.enemyPool?.boss?.maxHp ?? 0) > 0
-      ? report!.telemetry!.rounds![roundNo]!.enemyPool!.boss!.maxHp
-      : null)
-    ?? ((report?.telemetry?.enemyPool?.boss?.maxHp ?? 0) > 0
-      ? report!.telemetry!.enemyPool!.boss!.maxHp
-      : null);
+    ?? (teleBossPool && teleBossPool.maxHp > 0 ? teleBossPool.maxHp : null);
 
   const opRowsRaw = (round || teleFallbackRows.length > 0)
     ? mergeProtocolBossOperatorRows({

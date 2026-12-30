@@ -25,6 +25,7 @@ import { evaluateCompUnderBans, getRecommendedPaceForRound } from '../utils/tact
 import {
   REPORT_SEATS,
   bossWaitText,
+  bossTelemetryForRound,
   defaultBossRound,
   groupForecastWaves,
   hasBossDamage,
@@ -1455,7 +1456,6 @@ export default function HudStripApp({
     ?? 1;
 
   // 1. Per-operator DPS / damage rows (PC exclusive)
-  const roundTele = parsed?.telemetry?.rounds[roundNo] ?? parsed?.telemetry ?? null;
   const bossRounds = useMemo(() => reportBossRounds(parsed ?? undefined), [parsed]);
   const primaryBossRound = bossRounds[0] ?? 14;
   const bossRoundSet = useMemo(() => new Set(bossRounds), [bossRounds]);
@@ -1464,8 +1464,7 @@ export default function HudStripApp({
     () => parsed?.rounds.find(r => r.number === bossRoundNo) ?? (activeRound?.phase === 'boss' ? activeRound : undefined),
     [activeRound, bossRoundNo, parsed],
   );
-  const bossTele = (bossRound ? parsed?.telemetry?.rounds[bossRound.number] : parsed?.telemetry?.rounds[bossRoundNo])
-    ?? roundTele;
+  const bossTele = bossTelemetryForRound(parsed, bossRound?.number ?? bossRoundNo);
   const liveTelemetryTotal = useMemo(() => {
     if (!bossTele) return 0;
     const opsSum = bossTele.operators
@@ -1516,7 +1515,7 @@ export default function HudStripApp({
   }, [activeRound, bossRound, bossRounds, bossTele, parsed, selfSeat, soloMode]);
 
   // 2. Boss 4-player MMO ranking + Boss HP bar
-  const bossPool = parsed?.telemetry?.enemyPool?.boss ?? bossTele?.enemyPool?.boss ?? null;
+  const bossPool = bossTele?.enemyPool?.boss ?? null;
   const bossLeader = useMemo(() => (parsed ? reportLeader(parsed, bossRound?.number ?? bossRoundNo) : null), [bossRound?.number, bossRoundNo, parsed]);
 
   const bossElapsedSec = useMemo<number | null>(() => {

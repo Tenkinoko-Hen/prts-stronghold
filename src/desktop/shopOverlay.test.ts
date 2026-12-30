@@ -2086,7 +2086,8 @@ test('常驻预选仅显式保存，跨窗同步，按当局禁选和牌池合�
     assert.deepEqual(readPinnedWishlistPreset(), preset);
     assert.deepEqual(seedWishlistFromShopTargets('second', undefined, report), available);
     const early = { ...report, match: 9002 };
-    seedWishlistFromShopTargets(buildDeckMatchKey(early), readShopTargetUserState());
+    assert.equal(seedWishlistFromShopTargets(buildDeckMatchKey(early), readShopTargetUserState()), null);
+    assert.deepEqual(seedWishlistFromShopTargets(buildDeckMatchKey(early), readShopTargetUserState(), early), available);
     const live = renderToStaticMarkup(createElement(BattleReportDeckPool, { report: early }));
     assert.match(live, /心仪目标实时追踪（1 干员 · 1 装备）/);
     assert.doesNotMatch(live, /清空心仪 \(7\)/);
@@ -2100,6 +2101,36 @@ test('常驻预选仅显式保存，跨窗同步，按当局禁选和牌池合�
     unsubscribe();
     assert.equal(readPinnedWishlistPreset(), null);
     assert.equal(seedWishlistFromShopTargets('third', undefined, report), null);
+  });
+});
+
+test('规程 7：自动挂入只筛模板，切开关保留已购拜松和当局手选', async () => {
+  const { writePinnedWishlistPreset, wishlistInPool } = await import('./deckWishlistStorage');
+  withMockBrowser(() => {
+    const id = 'char_325_bison';
+    const card = { char_id: id, name: '拜松', tier: 2, bonds: ['yanShip'], total_copies: 12,
+      remaining: 9, taken_total: 3, taken_by: { 1: 3 } };
+    const report = makeLiveReport({ mode: 'mode_single_7', deckOperators: [card] });
+    report.bannedCharIds = [id];
+    report.bannedOperators = ['拜松'];
+    const wishes = { chars: [id], traps: [] };
+    const preset = { chars: [id, 'absent'], traps: [], autoApply: true };
+    assert.deepEqual(wishlistInPool(preset, report), wishes);
+    assert.deepEqual(wishlistInPool(preset, { ...report, bannedCovenants: report.deckPool!.operators[0].covenants }).chars, []);
+    writePersistedWishlist(buildDeckMatchKey(report), wishes);
+    for (const autoApply of [false, true, false]) {
+      writePinnedWishlistPreset({ ...preset, autoApply });
+      const html = renderToStaticMarkup(createElement(BattleReportDeckPool, { report }));
+      assert.match(html, /心仪目标实时追踪（1 干员 · 0 装备）/);
+      assert.match(html, /清空心仪 \(1\)/);
+    }
+    const roster = (is_banned: boolean) => readBattleReport({ players: { 1: '' }, rounds: {},
+      capture: { self: 1 }, battle_config: { mode_id: 'mode_single_7', banned_char_ids: [id], banned_operators: ['拜松'] },
+      lineups: { 1: { squad: [{ ...card, chess_id: 'chess_char_2_01_a', is_banned }] } } });
+    assert.deepEqual(roster(false).bannedCharIds, []);
+    assert.deepEqual(roster(false).bannedOperators, []);
+    assert.deepEqual(roster(true).bannedCharIds, [id]);
+    assert.deepEqual(wishlistInPool(preset, { ...report, lineups: roster(true).lineups }).chars, []);
   });
 });
 

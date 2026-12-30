@@ -36,8 +36,25 @@ class BossTimeline:
         self.peak = -1
         self.peak_time = 0
         self.anchors = ()
+        self.gaps: set[int] = set()
+        self.segment_start = None
+        self.interrupted = False
 
-    def observe(self, time, total):
+    def interrupt(self):
+        self.interrupted = bool(self.raw)
+
+    def observe(self, time, total, *, authoritative=True):
+        if self.interrupted:
+            last, previous = self.raw[-1]
+            if not authoritative or time <= last or total < previous:
+                return
+            # 连续的下一战斗步没有丢样；否则第一条权威累计只作新段基线。
+            if time - last > 10:
+                self.gaps.add(time)
+            self.interrupted = False
+        self._append(time, total)
+
+    def _append(self, time, total):
         if self.raw and time // 10 <= self.raw[-1][0] // 10:
             time, previous = self.raw[-1]
             if total <= previous:
@@ -50,17 +67,29 @@ class BossTimeline:
     def align(self, origin, kill, incoming=()):
         if not incoming and origin == self.origin and not (kill and self.raw and self.raw[-1][0] > kill):
             return
+        resume_after = self.raw[-1][0] if self.interrupted and incoming else None
         raw = sorted(self.raw + incoming) if incoming else self.raw
         self.raw = []
         self.points.clear()
         self.peak = -1
+        self.segment_start = None
+        if kill:
+            self.gaps = {t for t in self.gaps if t <= kill}
         self.origin = origin
         for time, total in raw:
             if kill and time > kill:
                 break
             if incoming and self.raw and total < self.raw[-1][1]:
                 continue
-            self.observe(time, total)
+            if resume_after is not None and time > resume_after:
+                # 同局换连接时，可能已有先于身份确认的下行样本。
+                self.observe(time, total)
+            else:
+                self._append(time, total)
+        if incoming and self.gaps:
+            self.gaps.intersection_update(t for t, _ in self.raw[1:])
+        if not self.raw:
+            self.interrupted = False
 
     @staticmethod
     def _rate(point, left, right):
@@ -86,8 +115,11 @@ class BossTimeline:
 
     def _sample(self, time, total, *, settlement=False):
         points = self.points
+        gap = time in self.gaps
         if self.origin:
             time = max(10, time - self.origin)
+        if gap:
+            self.segment_start = time
         replace = points and time // 10 == points[-1][0] // 10
         if replace:
             time, previous = points[-1]
@@ -100,7 +132,8 @@ class BossTimeline:
             left -= 1
         a = points[left] if left >= 0 else (0, 0)
         b = points[left + 1] if left + 1 < index else point
-        rate = self._rate(point, a, b)
+        complete = self.segment_start is None or time - 100 >= self.segment_start
+        rate = self._rate(point, a, b) if complete else -1
         if rate > self.peak:
             if settlement:
                 return
@@ -113,7 +146,9 @@ class BossTimeline:
         if len(points) > 900:
             kept = [points[0]]
             for i in range(1, left):
-                if kept[-1] != points[i - 1] or points[i][0] in self.anchors or not self._can_skip(i):
+                if (kept[-1] != points[i - 1] or points[i][0] in self.anchors
+                        or points[i][0] + self.origin in self.gaps or points[i + 1][0] + self.origin in self.gaps
+                        or not self._can_skip(i)):
                     kept.append(points[i])
             self.points = kept + points[left:]
 
@@ -125,7 +160,9 @@ class BossTimeline:
     def snapshot(self):
         if not self.points:
             return {}
+        gaps = [max(10, t - self.origin) / 100 if self.origin else t / 100 for t in sorted(self.gaps)]
         return dict(boss_timeline=[[t / 100, d] for t, d in self.points],
+                    **({'boss_gaps': gaps} if gaps else {}),
                     peak_dps=(self.peak + 5) // 10, peak_dps_sec=self.peak_time / 100)
 
 
@@ -724,10 +761,18 @@ def build_protocol_telemetry(match_snapshot: Mapping) -> dict | None:
         round_tl: list[dict] = []
         window = PulseWindow(1.0)
         window.observe(0.0, 0.0)
+        gaps = set(row.get("boss_gaps", ()))
+        resumed = None
         for pt in raw_tl:
             if isinstance(pt, (list, tuple)) and len(pt) >= 2:
                 t, v = float(pt[0]), float(pt[1])
+                if t in gaps:
+                    window = PulseWindow(1.0)
+                    resumed = t
                 window.observe(t, v)
+                if resumed is not None and t < resumed + 1:
+                    round_tl.append({"t": t, "dps": None, "total": v, **({"gap": True} if t == resumed else {})})
+                    continue
                 dps = v if t < 1.0 else window.rate_at(t)
                 # 非负速率按前端 Math.round 取一位，避免 Python 半偶舍入造成跨端差异。
                 round_tl.append({"t": t, "dps": int(dps * 10 + 0.5) / 10, "total": v})

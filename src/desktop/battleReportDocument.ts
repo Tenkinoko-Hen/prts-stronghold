@@ -350,7 +350,7 @@ function telemetrySection(
   const selfSeat = r.players.find(p => p.self)?.seat ?? null;
   const showChannels = r.telemetryOperators.some(op => op.channelsText && op.channelsText !== '—');
   const baseNote = '按局内实际交战帧计算秒伤，自动排除暂停与倍速影响';
-  const noteParts = [baseNote];
+  const noteParts = [r.telemetrySummary || baseNote];
   if (r.telemetryCoopBossFullDenom) {
     noteParts.push('联机首领战按全队实削血量折算占比');
   }

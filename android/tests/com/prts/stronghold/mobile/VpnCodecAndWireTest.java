@@ -2002,6 +2002,7 @@ public final class VpnCodecAndWireTest {
         testPrepTrace(f306);
         testBossHitAttribution();
         testBossTimelineLimit();
+        testBossGap();
         testBossPeakWindow();
         testDefeatedBossZeroSeq();
         testMixedBossDamageSources();
@@ -2934,6 +2935,37 @@ public final class VpnCodecAndWireTest {
             "R15 independently reuses sequence and instance");
         BattleCaptureState.resetMatch();
         check(snapshot().getJSONObject("bossRounds").length() == 0, "reset clears active and archived hits");
+    }
+
+    private static void testBossGap() throws Exception {
+        JSONObject v = new JSONObject(new String(Files.readAllBytes(Paths.get("tests/fixtures/round-ledger-vectors.json")),
+            StandardCharsets.UTF_8)).getJSONObject("bossGap");
+        int hp = v.getInt("hp");
+        BattleCaptureState.resetMatch();
+        BattleCaptureState.accept(singleFrame(1, wrapFrame(302, buildMinimalSceneBody(6, 15, 20, null, 0, 0, null, hp, null))));
+        for (String key : new String[]{"before", "resume"}) {
+            for (Object item : v.getJSONArray(key)) {
+                JSONArray p = (JSONArray)item;
+                BattleCaptureState.accept(singleFrame(1, wrapFrame(348, buildStep348Body(p.getInt(0),
+                    hp - p.getInt(1), 100, 1, 4, -1))));
+            }
+            if ("before".equals(key)) {
+                BattleCaptureState.accept(singleFrame(0, hits341(105, new int[]{555922, 4, 1, 1})));
+                BattleCaptureState.noteGameConnectionClosing();
+                JSONArray up = v.getJSONArray("uplink");
+                BattleCaptureState.accept(singleFrame(0, hits341(up.getInt(0), new int[]{up.getInt(1), 4, 1, 1})));
+            }
+        }
+        JSONObject row = snapshot().getJSONObject("bossRounds").getJSONObject("15");
+        check(row.getJSONArray("boss_timeline").length() == 5 && row.getJSONArray("boss_gaps").getDouble(0) == 15.6
+            && row.getJSONObject("boss_uplink").getInt("1") == 557576, "resume skips stale uplink point, not the hit");
+        check(row.getInt("peak_dps") == 69525 && row.getDouble("peak_dps_sec") == 7.5, "gap cannot set a new peak");
+        JSONArray burst = v.getJSONArray("burst");
+        BattleCaptureState.accept(singleFrame(1, wrapFrame(348, buildStep348Body(burst.getInt(0),
+            hp - burst.getInt(1), 100, 1, 4, -1))));
+        row = snapshot().getJSONObject("bossRounds").getJSONObject("15");
+        check(row.getInt("peak_dps") == 100000 && row.getDouble("peak_dps_sec") == 16.6, "full post-gap burst");
+        BattleCaptureState.resetMatch();
     }
 
     private static void testBossTimelineLimit() throws Exception {

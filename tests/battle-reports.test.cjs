@@ -1068,13 +1068,15 @@ test('混合 DPI 双屏落位只回读一次，越界按实际屏工作区校正
   assert.deepEqual(fitWindowBounds(overflow, right.workArea, minimum), { x: 3827, y: 0, width: 1293, height: 1440 });
 });
 
-test('S-02: 125% 到 200% 抽屉贴边，实测 12px 外扩和 4px 可见越界只纠偏一次', () => {
+test('S-02: 125% 到 200% 抽屉贴边，实测 12px 外扩和 4px 可见越界只纠偏一次', async t => {
+  t.mock.method(require('../electron/drawer-frame.cjs'), 'measure', async () => null);
   const display = { scaleFactor: 2, workArea: { x: 2048, y: 0, width: 1280, height: 672 } };
   const screen = { getDisplayMatching: () => display, getAllDisplays: () => [{ scaleFactor: 1.25 }, display] };
   const target = { x: 2932, y: 0, width: 396, height: 672 };
   for (const [extra, border] of [[6, 4], [0, 2], [0, 0]]) {
     const actual = [];
     const win = {
+      isDestroyed: () => false, isMaximized: () => false, isMinimized: () => false, isFullScreen: () => false,
       setMinimumSize() {},
       setBounds(b) { actual.push({ ...b, width: b.width + extra, height: b.height + extra }); },
       getBounds() { return actual.at(-1); },
@@ -1083,7 +1085,7 @@ test('S-02: 125% 到 200% 抽屉贴边，实测 12px 外扩和 4px 可见越界�
         return { ...b, x: b.x + border, width: b.width - 2 * border, height: b.height - border };
       },
     };
-    placeWindow(win, screen, target, { minWidth: 380, minHeight: 560 }, true, display.workArea, true);
+    await placeWindow(win, screen, target, { minWidth: 380, minHeight: 560 }, true, display.workArea, true);
     const over = (b, shadow) => [b.x + b.width - 3328, b.y + b.height - 672]
       .map(n => Math.max(0, n * display.scaleFactor - shadow));
     if (extra) {
@@ -1095,6 +1097,44 @@ test('S-02: 125% 到 200% 抽屉贴边，实测 12px 外扩和 4px 可见越界�
     assert.deepEqual(over(actual.at(-1), 8), [0, 0]);
     if (!extra && border) assert.equal(actual.at(-1).height, 672 - border);
   }
+});
+
+test('S-02B: Electron 边界正常而 DWM 右底越界，按实测物理像素校正，失效回读不挪窗', async t => {
+  const display = { scaleFactor: 2, workArea: { x: 2048, y: 0, width: 1280, height: 672 } };
+  const left = { scaleFactor: 1.25, workArea: { x: 0, y: 0, width: 2048, height: 1075 } };
+  const screen = { getDisplayMatching: b => b.x >= 2048 ? display : left, getAllDisplays: () => [left, display] };
+  const target = { x: 2936, y: 0, width: 392, height: 672 };
+  const minimum = { minWidth: 380, minHeight: 560 };
+  const bounds = [];
+  const win = {
+    isDestroyed: () => false, isMaximized: () => false, isMinimized: () => false, isFullScreen: () => false,
+    setMinimumSize() {}, setBounds: b => bounds.push(b), getBounds: () => bounds.at(-1),
+    getContentBounds: () => bounds.at(-1),
+  };
+  const snap = () => placeWindow(win, screen, target, minimum, true, display.workArea, true);
+  let frame = [4336, 0, 5124, 1348, 2560, 0, 5120, 1344];
+  const probe = t.mock.method(require('../electron/drawer-frame.cjs'), 'measure', async () => frame);
+  await snap();
+  const corrected = bounds.at(-1);
+  assert.deepEqual(corrected, { ...target, width: 390, height: 670 });
+  assert.deepEqual([5124 - (target.width - corrected.width) * 2, 1348 - (target.height - corrected.height) * 2],
+    [5120, 1344]);
+  frame = [4336, 0, 5120, 1344, 2560, 0, 5120, 1344];
+  await snap();
+  assert.equal(bounds.length, 3);
+  frame = [4336, 0, 5123, 1344, 2560, 0, 5120, 1344];
+  await snap();
+  assert.deepEqual(bounds.at(-1), { ...target, width: 390 });
+  const pending = snap();
+  await Promise.resolve();
+  const main = { x: 0, y: 0, width: 1500, height: 900 };
+  placeWindow(win, screen, main, minimum);
+  await pending;
+  assert.deepEqual(bounds.at(-1), main);
+  screen.getAllDisplays = () => [display];
+  await snap();
+  assert.deepEqual(bounds.at(-1), target);
+  assert.equal(probe.mock.callCount(), 4);
 });
 
 test('负坐标、小屏、拔插和缩放变化保留可达窗口，最小化后恢复重算，关闭移除监听', () => {

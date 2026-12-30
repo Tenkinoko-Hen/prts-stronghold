@@ -1,6 +1,7 @@
 // 青逝痕 Tenkinoko 制作
 import {
   REPORT_SEATS,
+  bossTelemetryForRound,
   defaultBossRound,
   groupEnemyOutcomes,
   hasBossDamage,
@@ -1351,11 +1352,8 @@ export function buildHudCompanionOverlayData({
     selfSeat,
   });
 
-  const bossTele = (bossRound ? parsed.telemetry?.rounds[bossRound.number] : parsed.telemetry?.rounds[bossRoundNo])
-    ?? parsed.telemetry?.rounds[roundNo]
-    ?? parsed.telemetry
-    ?? null;
-  const bossPool = parsed.telemetry?.enemyPool?.boss ?? bossTele?.enemyPool?.boss ?? null;
+  const bossTele = bossTelemetryForRound(parsed, bossRound?.number ?? bossRoundNo);
+  const bossPool = bossTele?.enemyPool?.boss ?? null;
   const bossLeader = reportLeader(parsed, bossRound?.number ?? bossRoundNo);
   let bossElapsedSec: number | null = null;
   if (bossTele?.logicSeconds && bossTele.logicSeconds > 0) {

@@ -22,7 +22,7 @@ import { BossDamage } from './BattleReportPanels';
 import { NpcapSetupBanner } from './NpcapSetupBanner';
 import { updateLiveReport } from './battleReports';
 import { ReportPersistence } from './useReportPersistence';
-import { bossPeak } from '../../tests/fixtures/round-ledger-vectors.json';
+import { bossGap, bossPeak } from '../../tests/fixtures/round-ledger-vectors.json';
 import { SeatTelemetryStrip } from './SeatTelemetryStrip';
 import {
   SCOPE_LABELS,
@@ -1775,6 +1775,66 @@ function bossDpsFixture() {
   });
 }
 
+test('隐藏 R15 备战重开：不能用累计帧补本轮的血池、伤害和干员', () => {
+  const report = bossDpsFixture();
+  report.mode = 'mode_single_7';
+  report.livePhase = 'special_prep';
+  const root = report.telemetry!;
+  const r15 = root.rounds[15];
+  const r14 = root.rounds[14];
+  r14.teamTotalDamage = 977996;
+  r14.operators[0].name = '空弦';
+  r14.operators[0].totalDamage = 487167;
+  r14.operators.length = 1;
+  r14.enemyPool!.boss!.hp = 0;
+  r14.enemyPool!.boss!.maxHp = 977996;
+  Object.assign(root, r14, { rounds: { 14: r14 } });
+  Object.assign(report.rounds[1], { phase: 'special_prep', bossHp: null, bossLiveHp: null });
+  const boss = (number: number) => renderToStaticMarkup(createElement(BossDamage, {
+    report, number, onRound() {}, reference: null, onPreview() {},
+  }));
+  assert.match(boss(14), /97\.8万/);
+  assert.match(boss(14), /空弦/);
+  assert.match(boss(15), /R15 首领备战中，等待首击/);
+  assert.doesNotMatch(boss(15), /97\.8万|空弦|首领削血总览|100% 已削血/);
+  const live = renderToStaticMarkup(createElement(BattleReportTelemetry, { report }));
+  assert.doesNotMatch(live, /普通首领|秒伤趋势曲线图/);
+  root.rounds[15] = { ...r15, operators: [], teamTotalDamage: 0, timeline: [],
+    enemyPool: { ...r15.enemyPool!, boss: { ...r15.enemyPool!.boss!, hp: 100000 } } };
+  assert.match(boss(15), /首领血量 10万.*等待首击/);
+  assert.doesNotMatch(boss(15), /空弦|首领削血总览/);
+  root.rounds[15] = r15;
+  report.livePhase = report.rounds[1].phase = 'boss';
+  assert.match(boss(15), /7\.2万/);
+  assert.doesNotMatch(boss(15), /空弦|97\.8万/);
+});
+
+test('单人双首领：全队总伤、时长、未归属和导出使用同一口径', () => {
+  const snap = (team_total_damage: number, total_damage: number, logic_seconds: number) => ({
+    scope: 'solo_stronghold', coverage: 'protocol', source: 'protocol_wire', team_total_damage, logic_seconds,
+    operators: [{ char_id: 'char_4133_logos', seat: 1, total_damage }],
+  });
+  const r14 = snap(977996, 977996, 21.2);
+  const r15 = snap(1567239, 1482724, 34);
+  const report = readBattleReport({
+    capture: { round: 15, self: 1, phase: 'end' }, players: { 1: '' }, battle_config: { mode_id: 'mode_single_7' },
+    rounds: { 14: { phase: 'settle', boss_damage: { 1: 977996 } }, 15: { phase: 'settle', boss_damage: { 1: 1567239 } } },
+    telemetry: { ...snap(2545235, 2460720, 55.2), rounds: { 14: r14, 15: r15 } },
+  });
+  const render = () => renderToStaticMarkup(createElement(BattleReportTelemetry, { report }));
+  const exported = () => summarizeBattleReport({ label: '', seenAt: 0 }, report, false, new Date());
+  assert.equal(buildDpsReadout(report.telemetry!.rounds[15], 'all', false, null).chartAvgDps, 1567239 / 34);
+  assert.equal(exported().telemetryOperators[0].totalDamage, 2460720);
+  assert.equal(exported().telemetryOperators[0].shareText, '96.7%');
+  for (const html of [render(), renderBattleReportHtml(exported(), '')]) {
+    assert.match(html, /254\.5万/);
+    assert.match(html, /4\.6万\/s/);
+    assert.match(html, /已归属干员 246\.1万 · 未归属\/断档 8\.5万/);
+  }
+  report.telemetry = report.telemetry!.rounds[14];
+  for (const html of [render(), renderBattleReportHtml(exported(), '')]) assert.doesNotMatch(html, /未归属\/断档/);
+});
+
 test('双首领累计保留两轮总伤与时长，峰值、曲线、均值线和血池只取 R15', () => {
   const report = bossDpsFixture();
   const render = () => renderToStaticMarkup(createElement(BattleReportTelemetry, { report }));
@@ -1906,6 +1966,14 @@ test('Electron 单席空态与全队参考走势隔离，跨轮保留有效席�
       await act(async () => root.render(<BattleReportTelemetry report={{...report,livePhase:'end'}} live={false}/>));
       check(!el(ref) && el('.d-tele-kpi-grid').textContent.includes('末段输出 DPS')
         && el('.d-tele-charts-grid [aria-label="秒伤趋势曲线图"]'), '累计结束态');
+      const prep = {...report, livePhase:'special_prep', telemetry: {
+        ...report.telemetry.rounds[14], rounds: {14:report.telemetry.rounds[14]},
+      }};
+      await act(async () => root.render(<BattleReportTelemetry report={prep}/>));
+      await select(2);
+      check(!el('.d-tele-kpi-grid') && el('.d-tele-empty').textContent.includes('R15 首领 · 等待首击'), '备战无串轮');
+      await select(1);
+      check(el('.d-tele-kpi-grid').textContent.includes('256万'), '切回 R14');
       await act(async () => root.unmount());
     };
   `;
@@ -1984,6 +2052,25 @@ test('击破、战斗结束和中途归档均显示最后非零窗，真实对�
   assert.match(render(archived), /末段输出 DPS<\/small><strong>—/);
   snap.timeline = [];
   assert.match(render(archived), /末段输出 DPS<\/small><strong>—/);
+});
+
+test('R15 restart leaves a visible gap and excludes incomplete windows on PC and Android', () => {
+  const pairs = [...bossGap.before, ...bossGap.resume].map(([s, total]) => [s / 10, total]);
+  const wire = readCombatTelemetry({ coverage: 'protocol', scope: 'solo_stronghold',
+    timeline: pairs.map(([t, total]) => ({ t, total, dps: t >= 15.6 ? null : 0, gap: t === 15.6 })),
+  })!;
+  const report = readBattleReport({ players: { 1: '' }, capture: { round: 15, phase: 'boss' },
+    rounds: { 15: { phase: 'boss', boss_duration: 16.1, boss_timeline: pairs, boss_gaps: [15.6] } } })!;
+  for (const snap of [wire, report.telemetry!.rounds[15]]) {
+    const dps = buildDpsReadout(snap, 'all', true, null);
+    assert.deepEqual([dps.peakDps, dps.model.peakPt.t], bossGap.expected);
+    assert.equal(dps.currentDps, null);
+    assert.deepEqual(dps.model.samples.map(p => p.t), [6.5, 7.5, 10.5]);
+    assert.deepEqual(dps.model.gaps, [{ from: 10.5, to: 15.6 }]);
+    snap.timeline.push({ t: 16.6, total: bossGap.burst[1], dps: 100000 });
+    assert.equal(buildDpsReadout(snap, 'all', true, null).peakDps, 100000);
+  }
+  assert.match(renderToStaticMarkup(createElement(BattleReportTelemetry, { report })), /数据缺口.*10\.5.*15\.6/);
 });
 
 test('buildDpsAreaChartModel buckets 800-point 10Hz telemetry into dual-layer sustained + pulse envelope without dot clutter', () => {

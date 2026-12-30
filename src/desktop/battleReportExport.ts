@@ -2,7 +2,7 @@
 import { groupEnemyOutcomes, hasBossDamage, REPORT_SEATS, reportLeader, roundMetrics, roundUncoveredTotal,
   type BattleReport, type BattleRound, type EnemyOutcome } from './battleReportData';
 import { isSkippedAssistInferred, laneKinds, roundOutcome, sumMetrics, type LaneMetric } from './battleRoundOutcome';
-import { formatTelemetryRate, formatTelemetryTotal, isSoloMode, isSoloStageMode } from './combatTelemetry';
+import { formatTelemetryRate, formatTelemetryTotal, isSoloMode, isSoloStageMode, telemetryDamage, telemetryDuration } from './combatTelemetry';
 import {
   BOSS_TOP_OPERATORS_LIMIT,
   bossSeatAbsence,
@@ -500,24 +500,17 @@ export function summarizeBattleReport(
   const midstream = report.telemetry?.coverage === 'midstream';
   const allTeleOps = [...(report.telemetry?.operators ?? [])]
     .sort((a, b) => b.totalDamage - a.totalDamage || b.healing - a.healing);
-  // 与实时「伤害统计」面板严格统一口径：干员输出占比统一以全量干员总伤害之和为分母，不含场地/策略装置伤害；
-  // 联机协议首领态（coop_boss + protocol/protocol_wire）下若已知全队实削总伤，则按扣除装置伤后的全队总伤折算占比以与第 02 节对齐。
-  const allOperatorDamageSum = allTeleOps.reduce((acc, item) => acc + Math.max(0, item.totalDamage), 0);
-  const telemetryStageDeviceDamage = (report.telemetry?.stageDevices ?? [])
-    .reduce((acc, dev) => acc + Math.max(0, dev.totalDamage), 0);
+  const damage = telemetryDamage(report.telemetry);
+  const telemetryStageDeviceDamage = damage.devices;
   const telemetryStageDeviceText = telemetryStageDeviceDamage > 0
     ? formatTelemetryTotal(telemetryStageDeviceDamage, midstream)
     : '';
-  const isCoopBossProtocolTele = Boolean(
-    report.telemetry
-    && report.telemetry.scope === 'coop_boss'
-    && (report.telemetry.coverage === 'protocol' || report.telemetry.source === 'protocol_wire')
-    && report.telemetry.teamTotalDamage > 0,
-  );
-  const telemetryShareDenom = isCoopBossProtocolTele
-    ? Math.max(allOperatorDamageSum, report.telemetry!.teamTotalDamage - telemetryStageDeviceDamage)
-    : allOperatorDamageSum;
-  const telemetryCoopBossFullDenom = Boolean(isCoopBossProtocolTele && telemetryShareDenom > allOperatorDamageSum);
+  const telemetryShareDenom = damage.shareDenom;
+  const telemetryCoopBossFullDenom = report.telemetry?.scope === 'coop_boss' && damage.unattributed > 0;
+  const duration = report.telemetry && telemetryDuration(report.telemetry);
+  const telemetrySummary = damage.protocol && damage.total > 0
+    ? [`累计总伤 ${formatTelemetryTotal(damage.total)}`, `全程平均 DPS ${formatTelemetryRate(duration ? damage.total / duration : null)}`,
+        damage.detail].filter(Boolean).join(' · ') : '';
   const telemetryOperators = allTeleOps.slice(0, 16).map(op => {
     const effectiveShare = telemetryShareDenom > 0
       ? op.totalDamage / telemetryShareDenom
@@ -547,7 +540,7 @@ export function summarizeBattleReport(
   return { title, name: entry.label, difficulty: report.difficulty || '', start: localTime(new Date(entry.seenAt)), exported: localTime(at),
     filename: `${brand.exportPrefix}_${safeName}_${year}${month}${day}-${hour}${minute}`, rounds, bosses, hasPartial,
     ledger: report.roundLedger?.rounds.map(([r]) => ledgerDetail(report.roundLedger, r)!) ?? [],
-    solo, soloStage, telemetryOperators, telemetryStageDeviceDamage, telemetryStageDeviceText, telemetryCoopBossFullDenom,
+    solo, soloStage, telemetryOperators, telemetryStageDeviceDamage, telemetryStageDeviceText, telemetryCoopBossFullDenom, telemetrySummary,
     players: players.map(p => ({ ...p, top: most > 0 && p.helps?.value === most ? (allHelpsKnown ? '协防最多' : '已记录协防最多') : '' })),
     clean: rounds.filter(row => row.tone === 'clean').length, gross, helps, net };
 }

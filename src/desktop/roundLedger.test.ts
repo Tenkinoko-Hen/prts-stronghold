@@ -28,7 +28,9 @@ function sample(r = 4, econ: RoundEconomy = {}, band = 'band_amiya', mode = 'mod
 }
 const funds = (ledger: RoundLedger) => ledgerDetail(ledger, ledger.rounds[0][0])!.funds;
 
-test('HUD 回合明细：四主题三字号的流水内滚、表头固定、资金栏完整', { skip: process.platform !== 'win32' }, t => {
+test('HUD 回合明细：四主题三字号的流水内滚、表头固定、资金栏完整 [electron]', {
+  skip: process.platform !== 'win32' || (process.env.PRTS_ELECTRON_TESTS !== '1' && 'electron (run npm run test:electron)'),
+}, t => {
   const runElectron = createRequire(import.meta.url)('../../tests/activity-center-ui.test.cjs');
   const css = readFileSync('src/desktop/battleReports.css', 'utf8');
   const panels = [1, 15, 20].map(count => {

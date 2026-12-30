@@ -3275,7 +3275,9 @@ test('HUD 2.0 prioritizes pool-alert chip when deck alerts concur with 3-waiting
   assert.match(html, /data-testid="hud-v2-prep-reminders-toggle"[^>]*>⚡×2 ▴/);
 });
 
-test('Electron 顶栏：至少 12、3号未准与 +6 同屏，告警一步直展，普通展开和跨局复位', t => {
+test('Electron 顶栏：至少 12、3号未准与 +6 同屏，告警一步直展，普通展开和跨局复位 [electron]', {
+  skip: process.env.PRTS_ELECTRON_TESTS !== '1' && 'electron (run npm run test:electron)',
+}, t => {
   const css = ['desktop.css', 'frameControls.css', 'battleReports.css', 'closureTheme.css', 'terminalThemes.css', '../shared/overlayHelp.css']
     .map(file => readFileSync(join(import.meta.dirname, file), 'utf8')).join('\n');
   const probe = `

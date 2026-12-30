@@ -9,8 +9,8 @@ const { applyStartupGpuWorkarounds, readStartupPrefs, readRenderMode, installRen
 const { createReportStore, installReportStore } = require('../electron/report-store.cjs');
 
 if (!process.versions.electron) {
-  module.exports = id => require('node:test').test(`real Electron ${id}: rendering, passthrough and final report IPC`,
-    { skip: process.platform !== 'win32' }, t => runModes(t, id));
+  module.exports = id => require('node:test').test(`real Electron ${id}: rendering, passthrough and final report IPC [electron]`,
+    { skip: process.platform !== 'win32' || (require.main !== module && process.env.PRTS_ELECTRON_TESTS !== '1' && 'electron (run npm run test:electron)') }, t => runModes(t, id));
   // startup-guard.test.cjs 注册 Full；单独传给 node --test 时验证 Lite。
   if (require.main === module) module.exports('telemetry');
   return;

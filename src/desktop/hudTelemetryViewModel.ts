@@ -2,7 +2,7 @@
 import {
   REPORT_SEATS,
   bossTelemetryForRound,
-  defaultBossRound,
+  liveBossRound,
   groupEnemyOutcomes,
   hasBossDamage,
   ownLeakKinds,
@@ -252,6 +252,7 @@ export function buildHudBossTeamData({
   const bossName = poolBossName || bossLeader?.name || parsedBossName || previewBoss?.name || '本局首领';
   return {
     rows,
+    operatorRows: attr.opRows,
     teamTotal,
     teamDps,
     bossHp,
@@ -1291,7 +1292,7 @@ export function buildHudCompanionOverlayData({
 
   const selfSeat = parsed.self ?? null;
   const bossRounds = reportBossRounds(parsed);
-  const bossRoundNo = defaultBossRound(parsed);
+  const bossRoundNo = liveBossRound(parsed, roundNo);
   const bossRound = parsed.rounds.find(r => r.number === bossRoundNo)
     ?? (currentRoundRow?.phase === 'boss' ? currentRoundRow : undefined);
 
@@ -1302,7 +1303,7 @@ export function buildHudCompanionOverlayData({
     || livePhase === 'boss'
     || currentRoundRow?.phase === 'boss'
     || hasCurrentBossDamage
-    || (bossRounds.includes(roundNo) && (hasBossDamage(bossRound) || Boolean(parsed.telemetry?.enemyPool?.boss))));
+    || (bossRounds.includes(roundNo) && (hasBossDamage(bossRound) || Boolean(bossTelemetryForRound(parsed, roundNo)?.enemyPool?.boss))));
 
   const currentRoundHasLeakOrAssist = Boolean(
     currentRoundRow && (

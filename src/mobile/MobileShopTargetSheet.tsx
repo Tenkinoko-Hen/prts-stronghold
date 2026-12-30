@@ -171,7 +171,7 @@ export function seedMobileWishlist(capture: MobileCaptureState) {
   const matchKey = mobileDeckMatchKey(capture);
   if (!matchKey || hasPersistedWishlist(matchKey) || !readPinnedWishlistPreset()?.autoApply) return;
   const report = readMobileDeckReport(capture);
-  if (!report?.deckPool) return;
+  if (!report?.deckPool?.operators.length && !report?.deckPool?.equips.length) return;
   return seedWishlistFromShopTargets(matchKey, readShopTargetUserState(), {
     ...report, bannedCovenants: [...report.bannedCovenants, ...capture.bannedCovenants],
   });
@@ -181,10 +181,9 @@ export function useMobileShopTargets(capture: MobileCaptureState | null) {
   const matchKey = mobileDeckMatchKey(capture);
   const [revision, setRevision] = useState(0);
   useEffect(() => subscribeShopTargets(() => setRevision(n => n + 1)), []);
-  const hasDeckData = Boolean(capture?.deck_pool || Object.keys(capture?.lineups ?? {}).length);
   useEffect(() => {
-    if (capture && hasDeckData) seedMobileWishlist(capture);
-  }, [matchKey, hasDeckData]);
+    if (matchKey && capture && (capture.deck_pool || capture.lineups)) seedMobileWishlist(capture);
+  }, [matchKey, capture?.deck_pool, capture?.lineups, capture?.mode_id, capture?.selfSeat]);
   return useMemo(() => ({
     matchKey,
     shopTargetState: readShopTargetUserState(),

@@ -108,6 +108,7 @@ _POOL_BY_COUNT: dict[int, dict[int, int]] = {}
 _OPERATOR_COPIES: dict[str, dict[str, int]] = {}
 BOND_IDENTIFIER_TO_ID: dict[int, str] = {}
 BOND_ID_TO_NAME: dict[str, str] = {}
+OPERATOR_BONDS: dict[str, list[str]] = {}
 BOND_META_BY_ID: dict[str, dict[str, Any]] = {}
 ENEMY_POWER: dict[str, Any] = {}
 
@@ -341,6 +342,20 @@ def _apply_enemy_power_data(bundled: Mapping[str, Any], override: Mapping[str, A
             pass
 
 
+def _load_operator_bonds(directory: Path | None = None) -> None:
+    # 发布版沿用当前 UI 槽的图鉴，源码运行时读同一份构建输入。
+    reference = _load_json_dict(directory / "operator_reference.json") if directory else None
+    if not reference:
+        reference = _load_json_dict(Path(__file__).resolve().parents[2] / "src/data/operatorReference.json")
+    mode = (reference or {}).get("mode")
+    ids = {name: key for key, name in BOND_ID_TO_NAME.items()}
+    OPERATOR_BONDS.clear()
+    if isinstance(mode, dict):
+        for name, entry in mode.items():
+            if isinstance(entry, dict) and isinstance(entry.get("covenants"), list):
+                OPERATOR_BONDS[name] = [ids[c] for c in entry["covenants"] if isinstance(c, str) and c in ids]
+
+
 def reload_catalog_from_dir(catalog_dir: str | Path | None) -> dict[str, bool]:
     """Reload stronghold_catalog.json and/or enemy_power.json from a hot-update directory with bundled fallback."""
     bundled_catalog = _load_catalog()
@@ -362,6 +377,7 @@ def reload_catalog_from_dir(catalog_dir: str | Path | None) -> dict[str, bool]:
                     enemy_override = cand_enemy
 
     _apply_catalog_data(bundled_catalog, catalog_override)
+    _load_operator_bonds(Path(catalog_dir) if catalog_dir else None)
     _apply_enemy_power_data(bundled_enemy_power, enemy_override, sync_wave_power=True)
     return {
         "catalog_loaded": catalog_override is not None,
@@ -370,6 +386,7 @@ def reload_catalog_from_dir(catalog_dir: str | Path | None) -> dict[str, bool]:
 
 
 _apply_catalog_data(_CATALOG, None)
+_load_operator_bonds()
 _apply_enemy_power_data(_load_bundled_enemy_power(), None, sync_wave_power=False)
 
 DEFAULT_SHOP_SLOTS: dict[int, dict[str, int]] = {

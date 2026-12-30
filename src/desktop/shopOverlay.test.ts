@@ -2104,6 +2104,66 @@ test('常驻预选仅显式保存，跨窗同步，按当局禁选和牌池合�
   });
 });
 
+test('单人公共池：可抽拜松贯通禁选、评分、常驻、双产品描框，合并不复活旧禁选', async () => {
+  const { writePinnedWishlistPreset, wishlistInPool } = await import('./deckWishlistStorage');
+  const { updateLiveReport } = await import('./battleReports');
+  withMockBrowser(() => {
+    const id = 'char_325_bison';
+    const card = { char_id: id, name: '拜松', tier: 2, bonds: ['yanShip'] };
+    const pool = { is_single: true, operators: [{ ...card, total_copies: 12, remaining: 9,
+      taken_total: 3, taken_by: { 1: 3 }, in_shop_seats: [1] }] };
+    const frame = (deck_pool?: unknown, mode_id = 'mode_single_7', squad: unknown[] = [], banned_bonds: string[] = []) =>
+      readBattleReport({ capture: { match: 9001, round: 5, self: 1, phase: 'prep', state: 1 },
+        players: { 1: '测试席' }, rounds: { 5: { phase: 'prep' } },
+        battle_config: { mode_id, raw_banned_units: [220], banned_bonds }, deck_pool,
+        lineups: { 1: { round: 5, shop_level: 3, goods_type: 0, squad,
+          shop_goods: [{ ...card, kind: 'operator', slot: 0, price: 2, frozen: false }] } } });
+    const dirty = frame();
+    const report = frame(pool);
+    assert.deepEqual(dirty.bannedCharIds, [id]);
+    assert.deepEqual(report.bannedCharIds, []);
+    assert.deepEqual(report.bannedOperators, []);
+    assert.deepEqual(frame(pool, 'mode_single_9').bannedCharIds, []);
+    const comp = makeSampleComp({ coverOps: ['拜松'], covenants: ['3坚守'], equipmentTips: [],
+      banPolicy: { criticalOperators: ['拜松'], coreCovenants: [], strictCoreOnly: true },
+      phases: [{ ...makeSampleComp().phases.at(-1)!, fieldOperators: [{ name: '拜松', tier: 'II', role: '核心' }] }] });
+    const score = (r: BattleReport) => evaluateCompUnderBans(comp, { ...r, confirmed: true });
+    assert.equal(score(dirty).status, 'blocked');
+    assert.equal(score(report).score, 100);
+    assert.notEqual(score(report).status, 'blocked');
+    const wishes = { chars: [id], traps: [] };
+    writePinnedWishlistPreset({ ...wishes, autoApply: true });
+    assert.deepEqual(seedWishlistFromShopTargets(buildDeckMatchKey(report), undefined, report), wishes);
+    for (const productMode of ['full', 'telemetry'] as const) {
+      const payload = buildGameOverlayPayload({ productMode, report, live: true,
+        prefs: { ...DEFAULT_SHOP_OVERLAY_PREFS, enabled: true },
+        targets: [{ id, kind: 'operator', name: '拜松', tier: 2, mode: 'key' }] });
+      assert.deepEqual(payload.shopMarkers.map(m => m.name), ['拜松']);
+    }
+    const slot = { ...card, chess_id: 'chess_char_2_01_a', is_banned: false };
+    for (const clean of [report, frame(undefined, 'mode_single_7', [slot]),
+      frame({ operators: [] }, 'mode_single_7', [{ ...slot, chess_id: '' }])]) {
+      let records = updateLiveReport({ history: [] }, dirty, 1, 1000);
+      records = updateLiveReport(records, clean, 1, 1100);
+      assert.deepEqual(records.live!.report.bannedCharIds, []);
+      records = updateLiveReport(records, dirty, 1, 1200);
+      assert.deepEqual(records.live!.report.bannedOperators, []);
+      assert.deepEqual(records.live!.report.bannedCharIds, []);
+    }
+    const multi = frame(pool, 'mode_multi_hard');
+    const legacy = { ...pool, operators: [{ ...pool.operators[0], bonds: [] }] };
+    assert.deepEqual(frame(legacy, 'mode_single_7', [], ['yanShip']).bannedCharIds, []);
+    for (const blocked of [multi, frame(pool, 'mode_single_7', [{ ...slot, is_banned: true }]),
+      frame(legacy, 'mode_single_7', [], ['yanShip', 'steadShip']),
+      frame(legacy, 'mode_single_9', [{ ...slot, bonds: [] }], ['yanShip', 'steadShip']),
+      frame(pool, 'mode_single_7', [], ['yanShip'])]) {
+      assert.deepEqual(blocked.bannedCharIds, [id]);
+      assert.deepEqual(wishlistInPool(wishes, blocked).chars, []);
+    }
+    assert.deepEqual(wishlistInPool(wishes, { ...multi, deckPool: { ...multi.deckPool!, isSingle: true } }).chars, []);
+  });
+});
+
 test('规程 7：自动挂入只筛模板，切开关保留已购拜松和当局手选', async () => {
   const { writePinnedWishlistPreset, wishlistInPool } = await import('./deckWishlistStorage');
   withMockBrowser(() => {

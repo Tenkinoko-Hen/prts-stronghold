@@ -54,8 +54,9 @@ function fitWindowBounds(bounds, workArea, { minWidth, minHeight }) {
 
 function placeWindow(win, screen, target, minimum, animate = false, area = screen.getDisplayMatching(target).workArea,
   hiddenTitleBar = false) {
-  const previous = frameChecks.get(win);
-  frameChecks.delete(win);
+  // 宽窗切换只撤销旧结果，保留在途测量，避免切回抽屉时并发启动进程。
+  const check = { pending: frameChecks.get(win)?.pending };
+  frameChecks.set(win, check);
   let placed;
   const apply = (workArea, animated, bounds = target) => {
     win.setMinimumSize(Math.min(minimum.minWidth, workArea.width), Math.min(minimum.minHeight, workArea.height));
@@ -86,13 +87,14 @@ function placeWindow(win, screen, target, minimum, animate = false, area = scree
     x: wa.x + leftOver, y: wa.y + topOver,
     width: wa.width - leftOver - rightOver, height: wa.height - topOver - bottomOver,
   }, false);
-  if (!mixedDrawer || (target.x > wa.x && target.y > wa.y
-      && target.x + target.width < wa.x + wa.width && target.y + target.height < wa.y + wa.height)) return;
+  const edge = 2;
+  if (!mixedDrawer || (target.x > wa.x + edge && target.y > wa.y + edge
+      && target.x + target.width < wa.x + wa.width - edge && target.y + target.height < wa.y + wa.height - edge)) return;
   const expected = overflow ? win.getBounds() : actual;
   // 同一窗口只运行一个测量进程，拖动期间合并排队请求；过期结果不得挪动主窗。
   const current = () => frameChecks.get(win) === check && !win.isDestroyed()
     && !win.isMinimized() && !win.isMaximized() && !win.isFullScreen();
-  const check = Promise.resolve(previous).then(async () => {
+  check.pending = Promise.resolve(check.pending).then(async () => {
     if (!current()) return;
     const frame = await drawerFrame.measure(win);
     if (!frame || !current()) return;
@@ -102,6 +104,8 @@ function placeWindow(win, screen, target, minimum, animate = false, area = scree
     const [left, top, right, bottom] = [wx - x, wy - y, r - wr, b - wb]
       .map(px => Math.max(0, Math.ceil(px / scaleFactor)));
     if (!(left || top || right || bottom)) return;
+    if (wa.width - left - right < Math.min(minimum.minWidth, wa.width)
+        || wa.height - top - bottom < Math.min(minimum.minHeight, wa.height)) return;
     apply({
       x: wa.x + left, y: wa.y + top, width: wa.width - left - right, height: wa.height - top - bottom,
     }, false, {
@@ -109,8 +113,7 @@ function placeWindow(win, screen, target, minimum, animate = false, area = scree
       width: placed.width - left - right, height: placed.height - top - bottom,
     });
   });
-  frameChecks.set(win, check);
-  return check;
+  return check.pending;
 }
 
 function watchWindowDisplays(win, screen, reposition) {

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire, register } from 'node:module';
 import { buildSync } from 'esbuild';
 import test from 'node:test';
-import { createElement } from 'react';
+import { Children, createElement, isValidElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { defaultBossRound, readBattleReport, reportBossRounds, reportLeader } from './battleReportData';
 import { renderBattleReportHtml } from './battleReportDocument';
@@ -31,9 +31,12 @@ import {
   isSoloMode,
   isSoloStageMode,
   operatorRateForCaliber,
+  readBossRoundCurves,
   readCombatTelemetry,
   readDeckPool,
   readSeatLineups,
+  telemetryDamage,
+  telemetryDuration,
 } from './combatTelemetry';
 import {
   computeEquipOdds,
@@ -45,7 +48,7 @@ import {
   getOperatorUpgradeNum,
 } from './deckPoolMath';
 import { computeSeatCovenants, shortCovenantName, visibleSeatCovenants } from './covenantBonds';
-import { HUD_SCALE_SPECS, buildSeatTelemetryMetrics, buildHudBossTeamData, buildHudLeakData, mergeProtocolBossOperatorRows } from './hudTelemetryViewModel';
+import { HUD_SCALE_SPECS, buildSeatTelemetryMetrics, buildHudBossTeamData, buildHudCompanionOverlayData, buildHudLeakData, mergeProtocolBossOperatorRows } from './hudTelemetryViewModel';
 import { buildSmoothSplinePath, contrastInkForHex, formatAxisNumber, getThemeChartPalette, niceTicks } from './prtsChartKit';
 import { observeDocumentTheme, RoundMatrix } from './BattleReportRounds';
 import { resolveEquipIconIndex } from './EquipIcon';
@@ -1835,6 +1838,169 @@ test('单人双首领：全队总伤、时长、未归属和导出使用同一�
   for (const html of [render(), renderBattleReportHtml(exported(), '')]) assert.doesNotMatch(html, /未归属\/断档/);
 });
 
+function bossWire(number: number) {
+  const hidden = number === 15;
+  const team = hidden ? 1567239 : 977996;
+  const seconds = hidden ? 34 : 21.2;
+  const operators = [
+    { char_id: 'char_332_archet', name: '空弦', seat: 1, total_damage: hidden ? 642432 : 487167 },
+    { char_id: 'char_4080_lin', name: '林', seat: 1, total_damage: hidden ? 440292 : 300000 },
+    { char_id: 'char_237_gravel', name: '砾', seat: 1, total_damage: hidden ? 400000 : 190829 },
+  ];
+  const row = {
+    phase: 'boss', boss_status: 'settlement', boss_damage: { 1: team }, boss_duration: seconds,
+    boss_timeline: [[0.3, 3000], [3, 300000], [4, 400000], [seconds, team]], boss_gaps: [3],
+    peak_dps: 100000, peak_dps_sec: 4,
+    boss_official: operators.slice(0, 2).map((op, i) => ({
+      identifier: 4000 + i, player: 1, char_id: op.char_id, operator_name: op.name, damage: op.total_damage,
+    })),
+    boss_uplink_rows: operators.map((op, i) => ({
+      attacker: 70 + i, source: 1, player: 1, char_id: op.char_id, operator_name: op.name, damage: op.total_damage,
+    })),
+  };
+  const frame = { scope: 'solo_stronghold', coverage: 'protocol', source: 'protocol_wire', operators,
+    team_total_damage: team, logic_seconds: seconds, peak_dps: 100000, peak_dps_sec: 4,
+    timeline: row.boss_timeline.map(([t, total]) => ({ t, total, gap: t === 3, dps: t === 3 ? null : 0 })) };
+  return { capture: { match: 1901, round: number, self: 1, phase: 'boss' }, players: { 1: '一席' },
+    battle_config: { mode_id: 'mode_single_7', catalog_version: 'V3_1_1' },
+    rounds: { [number]: row }, telemetry: { ...frame, rounds: { [number]: frame } } };
+}
+
+async function renderBossHud(report: ReturnType<typeof bossWire> | object, round: number) {
+  const { default: HudStripApp } = await import('./HudStripApp');
+  const prev = globalThis.document;
+  try {
+    Object.assign(globalThis, { document: { documentElement: { dataset: { theme: 'endfield' } } } });
+    return renderToStaticMarkup(createElement(HudStripApp, { ribbonV2: true, initialExpanded: true,
+      initialRibbonTab: 'telem', initialPage: 'dps', previewState: {
+        open: true, locked: false, collapsed: false, status: 'listening', shortcut: '', report,
+        guide: { round, compTitle: '', paceTip: '' },
+      } })).replace(/<[^>]+>/g, ' ');
+  } finally {
+    if (prev === undefined) Reflect.deleteProperty(globalThis, 'document');
+    else globalThis.document = prev;
+  }
+}
+
+test('同源四视图：R15 断档保留队伍分母和独立余量扇区，R14 无差额', async () => {
+  for (const n of [15, 14]) {
+    const raw = bossWire(n);
+    const report = readBattleReport(raw);
+    const team = n === 15 ? 1567239 : 977996;
+    const share = n === 15 ? '41.0%' : '49.8%';
+    const hud = await renderBossHud(raw, n);
+    const stats = renderToStaticMarkup(createElement(BattleReportTelemetry, { report }));
+    const boss = renderToStaticMarkup(createElement(BossDamage, { report, number: n, onRound() {}, onPreview() {}, reference: null }));
+    const summary = summarizeBattleReport({ label: '', seenAt: 0 }, report, false, new Date());
+    const html = renderBattleReportHtml(summary, '');
+    const dps = buildDpsReadout(report.telemetry!.rounds[n], 'all', true, null);
+    assert.deepEqual([dps.peakDps, dps.model.peakPt.t], [100000, 4]);
+    assert.equal(dps.chartAvgDps, team / raw.telemetry.logic_seconds);
+    for (const view of [hud, stats, boss, html]) assert.ok(view.includes(formatTelemetryTotal(team)), `R${n} 总伤`);
+    assert.match(hud, n === 15 ? /空弦.*41%/ : /空弦.*50%/);
+    for (const view of [stats, html]) {
+      assert.ok(view.includes(share) && view.includes('4.6万/s'), `R${n} 伤害统计及 HTML`);
+      assert.equal(view.includes('未归属/断档 8.5万'), n === 15);
+    }
+    assert.ok(boss.includes(`空弦<em>${share}</em>`));
+    assert.ok(boss.includes(`空弦: ${formatTelemetryTotal(raw.telemetry.operators[0].total_damage)} (${share})`));
+    assert.ok(boss.split('参战干员首领输出排行').at(-1)!.includes(`<small>${share}</small>`));
+    assert.equal(boss.includes('未归属/断档: 8.5万 (5.4%)'), n === 15);
+    assert.equal(summary.bosses[0].operators[0].shareText, share);
+    assert.equal(summary.telemetryOperators[0].shareText, share);
+  }
+});
+
+test('四视图缺席位结算：击破血量、具名小计均不能覆盖协议曲线总伤', async () => {
+  const raw = bossWire(15);
+  const { boss_damage, boss_status, ...row } = raw.rounds[15];
+  for (const status of [undefined, boss_status]) {
+    const input = { ...raw, telemetry: undefined, defeated_boss_rounds: [15],
+      rounds: { 15: { ...row, boss_status: status, boss_ended: true, boss_hp: 1566825, boss_live_hp: 0, boss_dealt_hp: 1566825 } } };
+    const report = readBattleReport(input);
+    const stats = renderToStaticMarkup(createElement(BattleReportTelemetry, { report }));
+    const boss = renderToStaticMarkup(createElement(BossDamage, { report, number: 15, onRound() {}, onPreview() {}, reference: null }));
+    const summary = summarizeBattleReport({ label: '', seenAt: 0 }, report, false, new Date());
+    const hud = buildHudBossTeamData({ parsed: report, bossRound: report.rounds[0], bossPool: null,
+      bossLeader: null, soloMode: true, selfSeat: 1, bossElapsedSec: 34 });
+    const total = boss_damage[1];
+    assert.equal(hud.teamTotal, total);
+    assert.equal(hud.teamDps, total / 34);
+    assert.equal(telemetryDamage(report.telemetry).attributed, 1482724);
+    assert.equal(telemetryDamage(report.telemetry).total, total);
+    assert.equal(summary.bosses[0].hasProportionalSplit, false);
+    assert.equal(summary.bosses[0].total?.value, total);
+    assert.match(await renderBossHud(input, 15), /156\.7万/);
+    assert.match(stats, /156\.7万.*未归属\/断档 8\.5万/);
+    assert.match(boss, /累计输出<\/small><b>156\.7万<\/b>/);
+    assert.match(renderBattleReportHtml(summary, ''), /class="boss-wave[^>]*>.*?<strong>156\.7万<\/strong>/);
+  }
+});
+
+test('实时 HUD 和多人副屏只取当前首领，首击后无具名行也不能回借 R14', async () => {
+  const raw = bossWire(14);
+  for (const phase of ['special_prep', 'boss']) {
+    for (const damage of phase === 'boss' ? [0, 1500] : [0]) {
+      const row = { phase, boss_damage: { 1: damage }, boss_duration: 1 };
+      const input = { ...raw, capture: { ...raw.capture, round: 15, phase }, defeated_boss_rounds: [14],
+        rounds: { 14: { ...raw.rounds[14], boss_ended: true, phase: 'settle' }, 15: row } };
+      const hud = await renderBossHud(input, 15);
+      assert.doesNotMatch(hud, /97\.8万|已击破|空弦|48\.7万/);
+      const parsed = readBattleReport({ ...input, players: { 1: '一席', 2: '二席' }, battle_config: { mode_id: 'mode_multi_hard' } });
+      const companion = buildHudCompanionOverlayData({ parsed, mode: 'dps' });
+      assert.equal(companion.rows.find(r => r.seat === 1)?.damage, damage);
+      if (damage) {
+        const named = await renderBossHud({ ...input, rounds: { ...input.rounds, 15: { ...row,
+          boss_official: [{ player: 1, identifier: 5010, operator_name: '蓝毒', char_id: 'char_129_bluep', damage }] } } }, 15);
+        assert.match(named, /蓝毒/);
+        assert.doesNotMatch(named, /空弦|48\.7万/);
+      }
+    }
+  }
+  assert.match(await renderBossHud(raw, 14), /空弦/);
+});
+
+test('旧档保留轮与 R15 等待帧：R14 有均伤和时长，不借 R15 标题', () => {
+  const raw = bossWire(14);
+  const input = { ...raw, capture: { ...raw.capture, round: 15, phase: 'special_prep' }, defeated_boss_rounds: [14],
+    rounds: { ...raw.rounds, 15: { phase: 'special_prep' } } };
+  for (const legacy of [false, true]) {
+    const report = readBattleReport({ ...input, telemetry: legacy ? { ...raw.telemetry, retained_round: 14, rounds: {} } : raw.telemetry });
+    const stats = renderToStaticMarkup(createElement(BattleReportTelemetry, { report }));
+    assert.match(stats, /交战时长<\/small><strong>21\.2s/);
+    assert.doesNotMatch(stats, /走势 · R15 首领/);
+    if (legacy) assert.match(stats, /走势 · R14 首领 \(21\.2s\)/);
+    else assert.doesNotMatch(stats, /秒伤趋势曲线图/);
+    const exported = renderBattleReportHtml(summarizeBattleReport({ label: '', seenAt: 0 }, report, false, new Date()), '');
+    for (const view of [stats, exported]) assert.ok(view.includes('4.6万/s') && view.includes('97.8万'));
+  }
+});
+
+test('Android 分轮原始采样与 PC 对齐；无具名行仍可导出协议摘要，单点后断档保留提示', () => {
+  const raw = bossWire(15);
+  const input = { ...raw, telemetry: undefined, rounds: { ...bossWire(14).rounds, ...raw.rounds } };
+  const report = readBattleReport(input, { assumeCurrentSeason: true });
+  const root = report.telemetry!;
+  assert.deepEqual(readBossRoundCurves(input.rounds, input.battle_config.mode_id), root);
+  assert.deepEqual([root.teamTotalDamage, telemetryDuration(root), telemetryDamage(root).attributed,
+    telemetryDamage(root).unattributed], [2545235, 55.2, 2460720, 84515]);
+  for (const n of [14, 15]) {
+    const pc = readBattleReport(bossWire(n)).telemetry!.rounds[n];
+    const values = (frame: typeof pc) => frame.operators.map(o => [o.name, o.seat, o.totalDamage]);
+    assert.deepEqual(values(root.rounds[n]), values(pc));
+    assert.equal(root.rounds[n].peakDps, pc.peakDps);
+  }
+  const html = () => renderBattleReportHtml(summarizeBattleReport({ label: '', seenAt: 0 }, report, false, new Date()), '');
+  assert.match(html(), /累计总伤 254\.5万 · 全程平均 DPS 4\.6万\/s · 已归属干员 246\.1万 · 未归属\/断档 8\.5万/);
+  const gap = readBattleReport({ ...input, rounds: { 15: { phase: 'settle', boss_ended: true, boss_duration: 3.2,
+    boss_timeline: [[0.3, 3000], [3, 90000], [3.2, 100000]], boss_gaps: [3] } } });
+  assert.match(renderToStaticMarkup(createElement(BattleReportTelemetry, { report: gap })), /数据缺口.*0\.3.*3s/);
+  report.telemetry = gap.telemetry;
+  assert.match(html(), /累计总伤 10万 · 全程平均 DPS 3\.1万\/s/);
+  report.telemetry = readCombatTelemetry({ coverage: 'protocol', team_total_damage: 400000, logic_seconds: 20 });
+  assert.match(html(), /累计总伤 40万 · 全程平均 DPS 2万\/s/);
+});
+
 test('双首领累计保留两轮总伤与时长，峰值、曲线、均值线和血池只取 R15', () => {
   const report = bossDpsFixture();
   const render = () => renderToStaticMarkup(createElement(BattleReportTelemetry, { report }));
@@ -1924,8 +2090,58 @@ test('单席筛选切到缺该席或仅一席的回合时恢复全队口径', ()
   assert.equal(dps.currentDps, 23600);
 });
 
-test('Electron 单席空态与全队参考走势隔离，跨轮保留有效席位、缺席回全队', t => {
+test('单席协议环图与明细均按 40 万计，未归属部分独立显示', () => {
+  const report = readBattleReport({
+    capture: { match: 915, round: 14, self: 1, phase: 'settle' }, players: { 1: '一席', 2: '二席' },
+    battle_config: { mode_id: 'mode_multi_hard' },
+    rounds: { 14: { boss_status: 'settlement', boss_damage: { 1: 400000, 2: 200000 } } },
+    telemetry: { scope: 'coop_boss', coverage: 'protocol', team_total_damage: 600000, logic_seconds: 20,
+      operators: [{ seat: 1, char_id: 'char_332_archet', name: '空弦', total_damage: 163965 },
+        { seat: 2, char_id: 'char_4080_lin', name: '林', total_damage: 200000 }] },
+  });
+  // 在同次 SSR 渲染内触发真实席位按钮的状态更新，不依赖桌面进程。
+  function selectFirstSeat(node: ReactNode) {
+    if (!isValidElement<{ children?: ReactNode; 'aria-label'?: string }>(node)) return;
+    if (node.props['aria-label'] === '席位筛选') {
+      const button = Children.toArray(node.props.children)[1];
+      assert.ok(isValidElement<{ 'aria-pressed': boolean; onClick(): void }>(button));
+      if (!button.props['aria-pressed']) button.props.onClick();
+    } else Children.forEach(node.props.children, selectFirstSeat);
+  }
+  function SelectedSeat() {
+    const view = BattleReportTelemetry({ report });
+    selectFirstSeat(view);
+    return view;
+  }
+  const html = renderToStaticMarkup(createElement(SelectedSeat));
+  const legend = html.split('class="d-donut-legend"')[1].split('</ul>')[0];
+  assert.match(legend, /空弦.*41\.0%.*未归属\/断档.*59\.0%/);
+  assert.match(html, /个人累计总伤<\/small><strong>40万/);
+  assert.match(html, /<small>41\.0%<\/small>/);
+});
+
+test('Electron 单席空态与全队参考走势隔离，跨轮保留有效席位、缺席回全队 [electron]', {
+  skip: process.env.PRTS_ELECTRON_TESTS !== '1' && 'electron (run npm run test:electron)',
+}, t => {
   const report = bossDpsFixture();
+  const splitWire = {
+    capture: { match: 914, round: 14, self: 1, phase: 'settle' }, battle_config: { mode_id: 'mode_multi_hard' },
+    players: { 1: '一席', 2: '二席', 3: '三席', 4: '四席' },
+    rounds: { 14: { boss_status: 'settlement', boss_damage: { 1: 400000, 2: 200000, 3: 200000, 4: 200000 },
+      boss_plan: { group_sizes: [{ group: 1, players: 2, seats: [1, 2] }, { group: 2, players: 2, seats: [3, 4] }] } } },
+    telemetry: { scope: 'coop_boss', coverage: 'protocol', team_total_damage: 1000000, logic_seconds: 20,
+      operators: [100000, 200000, 200000, 100000].map((total_damage, i) => ({
+        seat: i + 1, char_id: `unit_${i}`, name: `测试${i}`, total_damage, summon_damage: i ? 0 : 20000,
+      })) },
+  };
+  const split = readBattleReport(splitWire);
+  const devices = readBattleReport({ ...splitWire, telemetry: { ...splitWire.telemetry,
+    stage_devices: [{ unit_id: 'trap', name: '场地', total_damage: 100000 }] } });
+  const exported = summarizeBattleReport({ label: '', seenAt: 0 }, devices, false, new Date());
+  const boss = exported.bosses[0];
+  assert.deepEqual(boss.allocatedOperators.map(a => [a.seat, a.damage]), [[0, 300000]]);
+  assert.ok([...boss.operators, ...boss.allocatedOperators].reduce((sum, op) => sum + op.share, 0) <= 100);
+  assert.doesNotMatch(renderBattleReportHtml(exported, ''), />0席</);
   const rounds = report.telemetry!.rounds;
   Object.assign(rounds[14], { logicSeconds: 20.9, teamTotalDamage: 2_559_984 });
   rounds[14].operators[0].totalDamage = 45_035;
@@ -1974,6 +2190,18 @@ test('Electron 单席空态与全队参考走势隔离，跨轮保留有效席�
       check(!el('.d-tele-kpi-grid') && el('.d-tele-empty').textContent.includes('R15 首领 · 等待首击'), '备战无串轮');
       await select(1);
       check(el('.d-tele-kpi-grid').textContent.includes('256万'), '切回 R14');
+      const split = ${JSON.stringify(split)};
+      const shares = () => [...document.querySelectorAll('.d-tele-total small')].map(el => parseFloat(el.textContent));
+      await act(async () => root.render(<BattleReportTelemetry report={split}/>));
+      await click(seats, 1);
+      const stats = el('.d-tele-kpi-grid').textContent;
+      check(stats.includes('40万') && stats.includes('2万/s'), '单席结算与均伤 ' + stats);
+      check(shares().join(',') === '25,75', '单席具名与余量 ' + shares());
+      await click(seats);
+      await act(async () => root.render(<BattleReportTelemetry report={${JSON.stringify(devices)}}/>));
+      const rates = shares();
+      check(rates.reduce((a,b)=>a+b,0) <= 100 && rates.includes(33.3)
+        && el('.d-tele-rows').textContent.includes('30万'), '扣除场地余量 ' + rates);
       await act(async () => root.unmount());
     };
   `;

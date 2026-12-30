@@ -24,6 +24,7 @@ import { EquipIcon } from './EquipIcon';
 import {
   CALIBER_LABELS,
   formatCompactAtk,
+  formatDamageShare,
   formatTelemetryRate,
   formatTelemetryTotal,
   isSoloMode,
@@ -57,7 +58,6 @@ import {
 import { computeTelemetryAllocatedRows } from './bossAttribution';
 import { useChartFontScale, useChartHostWidth } from './useChartViewport';
 
-const pctFmt = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
 const secFmt = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
 
 export function CompactOperatorBadge({ name, charId, size = 28 }: { name: string; charId?: string; size?: number }) {
@@ -373,7 +373,7 @@ function DpsAreaChart({ model, title, operators, avgDps, averageLabel, chart }: 
   const sustainedGradId = `prts-dps-sustained-${uid}`;
   const pulseGradId = `prts-dps-pulse-${uid}`;
   const gridId = `prts-dps-grid-${uid}`;
-  const hasCurve = model.samples.length >= 2;
+  const hasCurve = hasDpsChart(model);
 
   const axisFont = Math.round(10.5 * fontFactor * 10) / 10;
   const badgeFont = Math.round(10 * fontFactor * 10) / 10;
@@ -941,7 +941,7 @@ function CompositionDonut({ operators, totalDamage, shareDenom, metric, midstrea
                 <span className="d-donut-mini-bar" aria-hidden="true">
                   <em style={{ width: `${Math.max(4, pct)}%`, background: sl.color }} />
                 </span>
-                <b>{pctFmt.format(pct)}%</b>
+                <b>{formatDamageShare(pct, isProtocolPartial)}</b>
               </li>
             );
           })}
@@ -1407,6 +1407,10 @@ export function SeatLineupsStrip({ report, lineups, solo, defaultShowMicroBoard 
   );
 }
 
+function hasDpsChart(model: DpsAreaChartModel) {
+  return model.samples.length >= 2 || (model.samples.length === 1 && model.gaps.length > 0);
+}
+
 export function buildDpsReadout(
   snapshot: CombatTelemetrySnapshot | null,
   seatFilter: number | 'all',
@@ -1520,20 +1524,26 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
   );
   const damage = telemetryDamage(activeSnap);
   const teamDamage = metric === 'damage' && seatFilter === 'all' && damage.protocol;
-  const operatorShareDenom = teamDamage ? damage.shareDenom : totalMetricSum;
-  const effectiveDisplayTotal = teamDamage ? damage.total : totalMetricSum;
+  const seatTotal = metric === 'damage' && seatFilter !== 'all' && damage.protocol
+    ? report.rounds.reduce((sum, r) => {
+        if (selectedRound !== 'live' ? r.number !== selectedRound
+          : roundNumbers.length ? !rootTele?.rounds[r.number] : r.number !== (activeSnap?.retainedRound ?? report.current)) return sum;
+        return sum + (r.bossDamage[seatFilter] ?? 0);
+      }, 0) : 0;
+  const operatorShareDenom = teamDamage ? damage.shareDenom : Math.max(totalMetricSum, seatTotal);
+  const effectiveDisplayTotal = teamDamage ? damage.total : operatorShareDenom;
   const latestSnapshotRound = roundNumbers.at(-1);
   const protocolBoss = activeSnap?.coverage === 'protocol' || activeSnap?.source === 'protocol_wire';
   const nestedBoss = protocolBoss && selectedRound === 'live' && latestSnapshotRound !== undefined;
   const activeBossRoundNo = selectedRound !== 'live' ? selectedRound : nestedBoss
     ? Math.max(latestSnapshotRound, report.livePhase === 'boss' ? report.current ?? 0 : 0,
         ...report.rounds.filter(r => r.phase === 'boss' || r.bossEnded || hasBossDamage(r)).map(r => r.number))
-    : latestSnapshotRound ?? defaultBossRound(report);
+    : activeSnap?.retainedRound ?? latestSnapshotRound ?? defaultBossRound(report);
   // 根快照累计多轮，但曲线和血池只属于一轮；缺失时不能借上一轮的数据。
   const chartSnap = nestedBoss ? activeSnap.rounds[activeBossRoundNo] ?? null : activeSnap;
   const cumulative = nestedBoss && (roundNumbers.length > 1 || !chartSnap);
   // 旧战报的根时长可能只包含部分回合，必须按实际贡献伤害的回合复核。
-  const durationSec = cumulative ? (chartSnap && telemetryDuration(activeSnap)) : activeSnap?.logicSeconds ?? null;
+  const durationSec = cumulative ? telemetryDuration(activeSnap) : activeSnap?.logicSeconds ?? null;
   const avgDps = durationSec && durationSec > 0 ? effectiveDisplayTotal / durationSec : null;
   const activeBossRow = activeBossRoundNo !== null
     ? report.rounds.find(r => r.number === activeBossRoundNo)
@@ -1548,7 +1558,8 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
     && !isBossDefeated && !activeBossRow?.bossEnded
     && (!protocolBoss || (report.current === activeBossRoundNo && report.livePhase === 'boss'));
   const dps = buildDpsReadout(chartSnap, seatFilter, liveDps, avgDps);
-  const curveOnly = !visibleOps.length && protocolBoss && dps.model.samples.length >= 2;
+  const curveOnly = !visibleOps.length && protocolBoss && hasDpsChart(dps.model);
+  const hasDamageSummary = teamDamage && effectiveDisplayTotal > 0;
   const roundPrefix = cumulative ? `R${activeBossRoundNo} ` : '';
   const roundTime = chartSnap?.logicSeconds != null ? `${secFmt.format(chartSnap.logicSeconds)}s` : '时长未采集';
   const chartTitle = protocolBoss ? `${dps.title} · R${activeBossRoundNo} 首领 (${roundTime})` : dps.title;
@@ -1589,6 +1600,7 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
         selectedRound,
         seatFilter,
         shareDenom: operatorShareDenom,
+        visibleDamage: totalMetricSum,
         resolveOwner: seat => seatDisplayText(seat, report),
       })
     : [];
@@ -1707,7 +1719,7 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
       )}
 
       {/* Top 5-Cell Industrial Telemetry KPI Bar */}
-      {visibleOps.length > 0 && (
+      {(visibleOps.length > 0 || hasDamageSummary) && (
         <section className="d-tele-kpi-grid" aria-label="核心伤害指标">
           <div className="d-tele-kpi is-highlight">
             <small>{roundPrefix}{liveDps ? '当前实时 DPS' : '末段输出 DPS'}</small>
@@ -1745,10 +1757,10 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
               </div>
             </section>
           ) : trend}
-          {!curveOnly && <CompositionDonut operators={visibleOps} totalDamage={totalMetricSum} shareDenom={operatorShareDenom} metric={metric} midstream={midstream} isProtocolPartial={teamDamage} chart={chart} />}
+          {!curveOnly && <CompositionDonut operators={visibleOps} totalDamage={totalMetricSum} shareDenom={operatorShareDenom} metric={metric} midstream={midstream} isProtocolPartial={metric === 'damage' && damage.protocol} chart={chart} />}
         </div>
       )}
-      {dps.teamReference && dps.model.samples.length >= 2 && (
+      {dps.teamReference && hasDpsChart(dps.model) && (
         <details key={`${report.match}:${selectedRound}:${activeBossRoundNo}:${seatFilter}`} className="d-tele-team-reference">
           <summary>查看本轮全队参考走势</summary>
           {trend}
@@ -1849,7 +1861,7 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
                     <SegmentedEnergyBar op={op} maxValue={rowMaxPrimary} metric={metric} rank={index} chart={chart} />
                     <span className="d-tele-total">
                       <b>{formatTelemetryTotal(primaryVal, midstream)}</b>
-                      <small>{pctFmt.format(share)}%</small>
+                      <small>{formatDamageShare(share, damage.protocol)}</small>
                     </span>
                     <span className="d-tele-rate">
                       <b>{formatTelemetryRate(rate)}</b>
@@ -1862,7 +1874,7 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
                     <div className="d-tele-drawer">
                       <div className="d-tele-drawer-grid">
                         <div><span>累计输出</span><b>{formatTelemetryTotal(op.totalDamage, midstream)}</b></div>
-                        <div><span>全队占比</span><b className="c-elem" style={{ color: chart.ochre }}>{pctFmt.format(share)}%</b></div>
+                        <div><span>{seatFilter === 'all' ? '全队占比' : '个人占比'}</span><b className="c-elem" style={{ color: chart.ochre }}>{formatDamageShare(share, damage.protocol)}</b></div>
                         <div><span>估算/激战秒伤</span><b className="c-arts" style={{ color: chart.blue }}>{formatTelemetryRate(op.activeDps)}</b></div>
                         {op.physical > 0 && <div><span>物理伤害</span><b>{formatTelemetryTotal(op.physical, midstream)}</b></div>}
                         {op.arts > 0 && <div><span>法术伤害</span><b className="c-arts" style={{ color: chart.blue }}>{formatTelemetryTotal(op.arts, midstream)}</b></div>}
@@ -1913,7 +1925,7 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
                 {allocatedRows.map(alloc => {
                   const seatColor = resolveSeatChartColor(chart, alloc.seat, alloc.isSelf);
                   const ink = contrastInkForHex(seatColor);
-                  const ownerLabel = seatDisplayText(alloc.seat, report);
+                  const ownerLabel = alloc.seat ? seatDisplayText(alloc.seat, report) : '全队';
                   const share = operatorShareDenom > 0 ? (alloc.damage / operatorShareDenom) * 100 : 0;
                   const barW = Math.max(2.5, (alloc.damage / Math.max(1, rowMaxPrimary)) * 100);
                   const estRate = durationSec && durationSec > 0 ? alloc.damage / durationSec : null;
@@ -1932,7 +1944,7 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
                           style={{ width: 30, height: 30, background: seatColor, color: ink }}
                           aria-label={`${ownerLabel}色块`}
                         >
-                          {alloc.seat}席
+                          {alloc.seat ? `${alloc.seat}席` : '全队'}
                         </span>
                         <span className="d-tele-ident">
                           <strong><span className="d-op-name-clip">{alloc.label}</span></strong>
@@ -1943,7 +1955,7 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
                         </span>
                         <span className="d-tele-total">
                           <b>{formatTelemetryTotal(alloc.damage)}</b>
-                          <small>{pctFmt.format(share)}%</small>
+                          <small>{formatDamageShare(share)}</small>
                         </span>
                         <span className="d-tele-rate">
                           <b>{formatTelemetryRate(estRate)}</b>
@@ -1974,7 +1986,7 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
         </section>
       )}
 
-      {visibleOps.length === 0 && !curveOnly && (selectedRound !== 'live' && rootTele?.coverage === 'protocol' ? (
+      {visibleOps.length === 0 && !curveOnly && !hasDamageSummary && (selectedRound !== 'live' && rootTele?.coverage === 'protocol' ? (
         <section className="d-tele-empty is-compact">R{selectedRound} 首领 · {activeBossRow?.bossEnded ? '伤害未采集' : '等待首击'}</section>
       ) : (
         <section className="d-tele-empty is-compact">

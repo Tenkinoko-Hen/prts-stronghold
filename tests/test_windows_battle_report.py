@@ -355,6 +355,15 @@ class PreparationTelemetryTests(unittest.TestCase):
 
 
 class MatchStatsTests(unittest.TestCase):
+    def test_solo_public_pool_preserves_catalog_bonds_without_private_slots(self):
+        for mode in ('mode_single_7', 'mode_single_9'):
+            stats = MatchStats()
+            stats.battle_config = {'mode_id': mode}
+            stats.set_shops([{'seat': 1, 'round': 5, 'pieces': {11: 221, 12: 132}}])
+            ops = stats.snapshot(self_seat=1)['deck_pool']['operators']
+            self.assertEqual({'拜松': ['yanShip', 'steadShip'], '哈洛德': ['victoriaShip', 'kjeragShip']},
+                             {op['name']: op['bonds'] for op in ops})
+
     def test_pool_mode_capacity_and_astesi_recipe(self):
         from electron.prts_battle_core import operator_catalog as catalog
         rows = {v['char_id']: v for v in catalog.CHESS_BY_IDENTIFIER.values() if v.get('char_id') and not v['is_golden']}
@@ -1256,6 +1265,53 @@ class AnalyzerTests(unittest.TestCase):
         row = self.analyzer.snapshot()['rounds'][15]
         self.assertEqual([15.6], row['boss_gaps'])
         self.assertEqual((69525, 7.5), (row['peak_dps'], row['peak_dps_sec']))
+
+    def test_same_boss_reconnect_does_not_adopt_partial_rank_or_uplink_clock(self):
+        v = json.loads((Path(__file__).parent / 'fixtures/round-ledger-vectors.json').read_bytes())['bossGap']
+        for claim_first in (False, True):
+            for history, known_hp in ((True, True), (True, False), (False, False)):
+                with self.subTest(claim_first=claim_first, history=history, known_hp=known_hp):
+                    self.setUp()
+                    self.reconnect_gap(v, claim_first, history, known_hp)
+
+    def reconnect_gap(self, v, claim_first, history, known_hp):
+        self.event(OLD, phase(15, 'boss', seed=1), 300)
+        old = self.analyzer.connections[OLD].model
+        old.set_boss_hp(15, v['hp'])
+        for seq, damage in v['before']:
+            old.add_step(15, seq, [(8, (v['hp'] - damage, 1))])
+        if history:
+            old.add_step(15, seq, [(3, (damage, 4, 1, 1))], uplink=True)
+        self.analyzer.retire_connections({OLD})
+        self.event(NEW, phase(15, 'boss'), 302)
+        new = self.analyzer.connections[NEW].model
+        if known_hp:
+            new.set_boss_hp(15, v['hp'])
+        seq, damage = v['uplink']
+        new.add_step(15, seq, [(3, (damage, 4, 1, 1))], uplink=True)
+        for seq, damage in (v['lateRank'], v['leadingRank' if history else 'partialRank']):
+            new.add_step(15, seq, [(20, (1, 4, damage))])
+        new.set_boss_totals(15, {1: 557576})
+        seq, damage = v['futureHit']
+        new.add_step(15, seq, [(3, (damage, 4, 1, 1))], uplink=True)
+        if claim_first:
+            self.event(NEW, phase(15, 'boss', seed=1), 300)
+        seq, damage = v['resume'][0]
+        self.analyzer.connections[NEW].model.add_step(15, seq, [(8, (v['hp'] - damage, 1))])
+        if not claim_first:
+            self.event(NEW, phase(15, 'boss', seed=1), 300)
+        model = self.analyzer.connections[NEW].model
+        for seq, damage in (v['resume'][1], v['afterRank']):
+            model.add_step(15, seq, [(8, (v['hp'] - damage, 1))])
+        row = self.analyzer.snapshot()['rounds'][15]
+        self.assertEqual([15.6, 886909], row['boss_timeline'][3])
+        self.assertEqual(v['expected'], [row['peak_dps'], row['peak_dps_sec']])
+        seq, damage = v['burst']
+        model.add_step(15, seq, [(8, (v['hp'] - damage, 1))])
+        row = self.analyzer.snapshot()['rounds'][15]
+        self.assertEqual(897576 if history else 341654, row['boss_uplink'][1])
+        self.assertEqual([15.6], row['boss_gaps'])
+        self.assertEqual((100000, 16.6), (row['peak_dps'], row['peak_dps_sec']))
 
     def test_confirmed_boss_end_during_reconnect_preserves_the_same_match(self):
         self.event(OLD, phase(14, 'boss', seed=1), 300)
@@ -2545,9 +2601,16 @@ class LiveCaptureTests(unittest.TestCase):
                             *(hp(*p) for p in v['before']), boss_hits(105, [555922]))
             a.checkpoint.sync(a.current, force=True)
             seq, dmg = v['uplink']
-            after = self.replay(path, boss_hits(seq, [dmg]), *(hp(*p) for p in v['resume']))
+            after = self.replay(path, boss_hits(seq, [dmg]),
+                                *(boss_rank_frame(d, s) for s, d in (v['lateRank'], v['leadingRank'])),
+                                boss_hits(v['futureHit'][0], [v['futureHit'][1]]))
+            model = after.current[1].model
+            model.set_boss_totals(15, {1: 557576})
+            self.assertTrue(model.rounds[15].boss_timeline.interrupted)
+            after.checkpoint.sync(after.current, force=True)
+            after = self.replay(path, *(hp(*p) for p in v['resume']))
             row = after.snapshot(False)['rounds'][15]
-            self.assertEqual(557576, row['boss_uplink'][1])
+            self.assertEqual(897576, row['boss_uplink'][1])
             self.assertEqual([15.6], row['boss_gaps'])
             self.assertEqual([[s / 10, d] for s, d in v['before'] + v['resume']], row['boss_timeline'])
             self.assertEqual(v['expected'], [row['peak_dps'], row['peak_dps_sec']])
@@ -2563,11 +2626,45 @@ class LiveCaptureTests(unittest.TestCase):
                 self.assertTrue(snap['timeline'][3]['gap'])
                 self.assertIsNone(snap['timeline'][4]['dps'])
                 self.assertNotIn(353758, [p['dps'] for p in snap['timeline']])
-            model.add_step(15, v['burst'][0], [(8, (v['hp'] - v['burst'][1], 1))])
+            for seq, damage in (v['afterRank'], v['burst']):
+                model.add_step(15, seq, [(8, (v['hp'] - damage, 1))])
             burst = model.snapshot()['rounds'][15]
             self.assertEqual((100000, 16.6), (burst['peak_dps'], burst['peak_dps_sec']))
             continuous = self.replay(path, hp(162, 961299)).snapshot(False)['rounds'][15]
             self.assertEqual([15.6], continuous['boss_gaps'])
+
+    def test_checkpoint_truncated_hits_skip_replay_in_place_and_on_reconnect(self):
+        from electron.prts_battle_core.live import BattleCheckpoint
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'active.json'
+            a = self.replay(path, 'special', boss_scene_frame(15, 6, hp=1_000_000),
+                            *(boss_hits(seq, [2000]) for seq in range(1, 258)))
+            a.checkpoint.sync(a.current, force=True)
+            data = json.loads(path.read_bytes())
+            self.assertEqual(1, data['boss']['uplink_seen_floor'])
+            self.assertEqual(256, len(data['boss']['uplink_seen']))
+            for bad in (True, -1, 3, 258, 1.0, None):
+                data['boss']['uplink_seen_floor'] = bad
+                path.write_text(json.dumps(data), encoding='utf8')
+                self.assertIsNone(BattleCheckpoint(path).pending)
+            for legacy in (False, True):
+                if legacy:
+                    del data['boss']['uplink_seen_floor']
+                else:
+                    data['boss']['uplink_seen_floor'] = 1
+                for merge in (False, True):
+                    path.write_text(json.dumps(data), encoding='utf8')
+                    model = BattleCheckpoint(path).pending[2]
+                    replay = MatchStats() if merge else model
+                    replay.set_phase(15, 'boss')
+                    for seq in (1, 257):
+                        replay.add_step(15, seq, [(3, (2000, 363, 1, 1))], uid=1, uplink=True)
+                    if merge:
+                        model.merge_reconnect(replay)
+                    self.assertEqual(514000, sum(model.rounds[15].boss_uplink.values()))
+                    model.add_step(15, 260, [(8, (485000, 1))])
+                    self.assertEqual([26, 515000], model.snapshot()['rounds'][15]['boss_timeline'][-1])
 
     def test_checkpoint_restores_active_boss_for_first_downlink_step(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -2577,6 +2674,8 @@ class LiveCaptureTests(unittest.TestCase):
                 a.checkpoint.sync(a.current, force=True)
                 after = self.replay(path, boss_rank_frame(5500, 20))
                 self.assertEqual(number, after.current[1].boss_round)
+                self.assertEqual([[1, 5000]], after.snapshot(False)['rounds'][number]['boss_timeline'])
+                after.current[1].model.add_step(number, 20, [(8, (4500, 1))])
                 row = after.snapshot(False)['rounds'][number]
                 self.assertEqual([[1, 5000], [2, 5500]], row['boss_timeline'])
                 self.assertEqual((5000, 1, 10000), (row['peak_dps'], row['peak_dps_sec'], row['boss_hp']))

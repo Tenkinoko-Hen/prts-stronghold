@@ -285,7 +285,8 @@ function bossSection(
           const barW = Math.max(3, (alloc.damage / opScale.top) * 100);
           const color = seatPalette(alloc.seat, selfSeat, chart);
           const ink = contrastInkForHex(color);
-          return `<div class="boss-op-row is-allocated"><span class="op-rank">+</span><span class="seat-color-ico" style="background:${color};color:${ink}">${alloc.seat}席</span><span class="op-ident"><b>${html(alloc.label)}</b><small>${html(seatNames.get(alloc.seat) || `${alloc.seat}号`)} · ${html(alloc.sublabel)}</small></span><span class="op-track"><i style="width:${barW.toFixed(1)}%;background:${color}"></i></span><span class="op-nums"><b>${html(alloc.damageText)}</b><small>${html(alloc.shareText)}</small></span></div>`;
+          const owner = alloc.seat ? seatNames.get(alloc.seat) || `${alloc.seat}号` : '全队';
+          return `<div class="boss-op-row is-allocated"><span class="op-rank">+</span><span class="seat-color-ico" style="background:${color};color:${ink}">${alloc.seat ? `${alloc.seat}席` : '全队'}</span><span class="op-ident"><b>${html(alloc.label)}</b><small>${html(owner)} · ${html(alloc.sublabel)}</small></span><span class="op-track"><i style="width:${barW.toFixed(1)}%;background:${color}"></i></span><span class="op-nums"><b>${html(alloc.damageText)}</b><small>${html(alloc.shareText)}</small></span></div>`;
         }).join('')}`
       : '';
     const linkedNote = w.linkedDamageNote ? `<small class="wave-note">${html(w.linkedDamageNote)}</small>` : '';
@@ -346,7 +347,7 @@ function telemetrySection(
   opCount: number,
   chart: ThemeChartPalette,
 ) {
-  if (!r.telemetryOperators?.length) return '';
+  if (!r.telemetryOperators.length) return `<section>${sectionHead(sectionNumber, '伤害统计', r.telemetrySummary)}</section>`;
   const selfSeat = r.players.find(p => p.self)?.seat ?? null;
   const showChannels = r.telemetryOperators.some(op => op.channelsText && op.channelsText !== '—');
   const baseNote = '按局内实际交战帧计算秒伤，自动排除暂停与倍速影响';
@@ -459,7 +460,7 @@ export function renderBattleReportHtml(
   let nextSection = 2;
   const bossHtml = bossSection(r, opSlots, opCount, chart);
   if (r.bosses.length) nextSection++;
-  const hasTelemetry = Boolean(r.telemetryOperators?.length);
+  const hasTelemetry = Boolean(r.telemetryOperators.length || r.telemetrySummary);
   const teleHtml = hasTelemetry ? telemetrySection(r, r.soloStage ? 1 : nextSection++, opSlots, opCount, chart) : '';
   const pressureSvg = !r.soloStage ? roundPressureChartSvg(r.rounds, chart) : '';
   const bodySections = r.soloStage

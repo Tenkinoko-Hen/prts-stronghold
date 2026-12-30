@@ -8,6 +8,10 @@ const { setTimeout: wait } = require('node:timers/promises');
 // 用当前构建产物做离线冒烟，不写入登录态、活动数据或界面预设。
 if (!process.versions.electron) {
   function runElectron(t, probe) {
+    if (probe && process.env.PRTS_ELECTRON_TESTS !== '1') {
+      t.skip('electron (run npm run test:electron)');
+      return;
+    }
     const work = path.resolve(__dirname, '../work');
     fs.mkdirSync(work, { recursive: true });
     const dir = fs.mkdtempSync(path.join(work, 'ac-'));

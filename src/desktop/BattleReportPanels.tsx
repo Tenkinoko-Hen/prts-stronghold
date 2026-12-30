@@ -24,7 +24,7 @@ import {
 } from './bossAttribution';
 import { EnemyAvatar } from './BattleReportSpawns';
 import { CompactOperatorBadge } from './BattleReportTelemetry';
-import { formatCompactAtk, formatTelemetryTotal, isSoloMode } from './combatTelemetry';
+import { formatCompactAtk, formatDamageShare, formatTelemetryTotal, isSoloMode } from './combatTelemetry';
 import { normalizeOperatorName } from './covenantBonds';
 import { useDesktopTheme } from './desktopTheme';
 import {
@@ -257,7 +257,7 @@ function BossContributionDonut({
             strokeLinecap="butt"
             transform="rotate(-90 60 60)"
           >
-            <title>{`${slice.label}: ${formatTelemetryTotal(slice.value)} (${leaderDigits.format(ratio * 100)}%)`}</title>
+            <title>{`${slice.label}: ${formatTelemetryTotal(slice.value)} (${formatDamageShare(ratio * 100)})`}</title>
           </circle>
         );
       })}
@@ -413,19 +413,16 @@ export function BossDamage({ report, seat: perspective = report?.self, number, o
     damage: row.directDamage,
   }));
   const attributedTotalDamage = attr.attributedTotalDamage;
-  const displayTeamTotal = attr.hasProportionalSplit ? attr.estimatedTeamTotalDamage : attributedTotalDamage;
-  const teamTotalDamage = attr.hasServerTotals || attr.allSeatsExact
+  const teamTotalDamage = attr.hasServerTotals
     ? attributedTotalDamage
-    : attr.hasProportionalSplit
-      ? attr.estimatedTeamTotalDamage
-      : (!defeated && attr.authoritativeDealtHp !== null ? attr.teamTotalDamage : attributedTotalDamage);
+    : attr.hasProportionalSplit ? attr.estimatedTeamTotalDamage : attr.teamTotalDamage;
   const unattributedHp = attr.remainingUnattributedHp;
   const bossRemainHp = attr.bossRemainHp;
   const bossDamagePct = attr.bossDealtPct;
   const hpBar = buildBossHpBarLayout(attr);
 
   const opTotal = opBars.reduce((acc, item) => acc + item.damage, 0);
-  const shareDenom = Math.max(attr.teamTotalDamage, attr.estimatedTeamTotalDamage, opTotal);
+  const shareDenom = attr.operatorShareDenom;
   const opMax = Math.max(
     1,
     ...opBars.map(item => item.damage),
@@ -464,6 +461,9 @@ export function BossDamage({ report, seat: perspective = report?.self, number, o
         }));
         const rest = opBars.slice(4).reduce((s, o) => s + o.damage, 0);
         if (rest > 0) top.push({ key: 'rest', label: `其余 ${opBars.length - 4} 人`, value: rest, color: chart.slate });
+        if (shareDenom > opTotal) top.push({
+          key: 'unattributed', label: '未归属/断档', value: shareDenom - opTotal, color: chart.slateLight,
+        });
         return top;
       })()
     : seatDamages
@@ -509,7 +509,7 @@ export function BossDamage({ report, seat: perspective = report?.self, number, o
               {defeated ? <span className="d-boss-badge is-win"><Trophy size={12} />已击败首领</span>
                 : <span className="d-boss-badge"><Flame size={12} />R{number} 首领战</span>}
               <span className="d-muted">
-                {data?.bossStatus === 'settlement' ? '已取得服务器伤害结算'
+                {data?.bossStatus === 'settlement' && hasServerTotals ? '已取得服务器伤害结算'
                   : data?.bossEnded
                     ? (hasServerTotals || halfFieldSummary
                         ? '首领阶段已结束'
@@ -549,7 +549,7 @@ export function BossDamage({ report, seat: perspective = report?.self, number, o
                   <small>主力输出</small>
                   <b>
                     {mvpOp.name}
-                    <em>{shareDenom > 0 ? `${leaderDigits.format((mvpOp.damage / shareDenom) * 100)}%` : ''}</em>
+                    <em>{formatDamageShare(mvpOp.share * 100)}</em>
                   </b>
                 </div>
               )}
@@ -679,14 +679,14 @@ export function BossDamage({ report, seat: perspective = report?.self, number, o
                 slices={donutSlices}
                 chart={chart}
                 centerValue={
-                  !useSoloOpDonut && displayTeamTotal > 0
-                    ? formatTelemetryTotal(displayTeamTotal)
+                  !useSoloOpDonut && teamTotalDamage > 0
+                    ? formatTelemetryTotal(teamTotalDamage)
                     : defeated ? '100%'
                       : bossDamagePct !== null ? `${leaderDigits.format(bossDamagePct)}%`
                         : formatTelemetryTotal(attributedTotalDamage)
                 }
                 centerSub={
-                  !useSoloOpDonut && displayTeamTotal > 0
+                  !useSoloOpDonut && teamTotalDamage > 0
                     ? (hasServerTotals || attr.allSeatsExact || attr.hasProportionalSplit ? '全队输出' : '已观测输出')
                     : bossDamagePct !== null ? '削血进度' : '累计输出'
                 }
@@ -695,13 +695,13 @@ export function BossDamage({ report, seat: perspective = report?.self, number, o
               <div className="d-boss-contrib-list">
                 {useSoloOpDonut ? (
                   donutSlices.map(s => {
-                    const share = opTotal > 0 ? (s.value / opTotal) * 100 : 0;
+                    const share = (s.value / shareDenom) * 100;
                     return (
                       <div key={s.key} className="d-boss-contrib-item">
                         <i style={{ background: s.color }} />
                         <span className="d-boss-contrib-name">{s.label}</span>
                         <b>{formatTelemetryTotal(s.value)}</b>
-                        <small>{leaderDigits.format(share)}%</small>
+                        <small>{formatDamageShare(share)}</small>
                       </div>
                     );
                   })
@@ -885,7 +885,7 @@ export function BossDamage({ report, seat: perspective = report?.self, number, o
                         </span>
                         <span className="d-boss-op-val">
                           <b>{formatTelemetryTotal(op.damage)}</b>
-                          <small>{leaderDigits.format(pct)}%</small>
+                          <small>{formatDamageShare(pct)}</small>
                         </span>
                       </div>
                     );
@@ -902,7 +902,7 @@ export function BossDamage({ report, seat: perspective = report?.self, number, o
                         const barW = Math.max(2.5, (alloc.damage / opScale.top) * 100);
                         const seatColor = seatColorBySeat.get(alloc.seat) ?? resolveSeatChartColor(chart, alloc.seat, alloc.isSelf);
                         const ink = contrastInkForHex(seatColor);
-                        const ownerLabel = seatDisplayText(alloc.seat, report);
+                        const ownerLabel = alloc.seat ? seatDisplayText(alloc.seat, report) : '全队';
                         const barBg = `linear-gradient(90deg, color-mix(in srgb, ${seatColor} 58%, transparent), color-mix(in srgb, ${seatColor} 88%, transparent))`;
                         return (
                           <div
@@ -917,7 +917,7 @@ export function BossDamage({ report, seat: perspective = report?.self, number, o
                               style={{ width: 24, height: 24, background: seatColor, color: ink }}
                               aria-label={`${ownerLabel}色块`}
                             >
-                              {alloc.seat}席
+                              {alloc.seat ? `${alloc.seat}席` : '全队'}
                             </span>
                             <span className="d-boss-op-name">
                               <strong>{alloc.label}</strong>
@@ -934,7 +934,7 @@ export function BossDamage({ report, seat: perspective = report?.self, number, o
                             </span>
                             <span className="d-boss-op-val">
                               <b>{formatTelemetryTotal(alloc.damage)}</b>
-                              <small>{leaderDigits.format(pct)}%</small>
+                              <small>{formatDamageShare(pct)}</small>
                             </span>
                           </div>
                         );

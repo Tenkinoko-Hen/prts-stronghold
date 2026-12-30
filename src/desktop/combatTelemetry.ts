@@ -1,5 +1,6 @@
 // 青逝痕 Tenkinoko 制作
 import { covenantThreshold, mapBannedBondsToCovenants, mapBondIdToCovenant, normalizeOperatorName } from './covenantBonds';
+import type { BossHit } from './battleReportData';
 
 export type TelemetryCaliber = 'active' | 'pulse' | 'span';
 export type TelemetryMetricMode = 'damage' | 'healing';
@@ -71,12 +72,15 @@ export interface EnemyPoolTelemetry {
   } | null;
 }
 
+// 旧快照可能没有 is_banned，只有显式 false 才能单独推翻分组名单。
+export const explicitlyOpen = Symbol('explicitlyOpen');
 export interface SquadSlot {
   chessId: string;
   charId: string;
   name: string;
   covenants: string[];
   isBanned: boolean;
+  [explicitlyOpen]?: boolean;
   skillIndex?: number;
   uniequipId?: string;
   potential?: number;
@@ -299,6 +303,16 @@ export function isSoloMode(mode?: string): boolean {
   return Boolean(mode && (mode === 'mode_solo_stage' || mode === 'mode_training_2' || mode.startsWith('mode_single_')));
 }
 
+export function isSoloDeck(mode: string, pool: DeckPoolSnapshot) {
+  const declared = mode || pool.modeId;
+  return declared ? isSoloMode(declared) : pool.isSingle;
+}
+
+export function hasDrawEvidence(op: DeckPoolOperator, seat: number) {
+  return (op.personalSeat == null || op.personalSeat === seat)
+    && (op.takenTotal > 0 || (op.remaining ?? 0) > 0 || op.inShopSeats.includes(seat));
+}
+
 function readSummon(raw: unknown): SummonTelemetry | null {
   const row = asObj(raw);
   if (!row) return null;
@@ -432,7 +446,8 @@ export function readCombatTelemetry(raw: unknown, allowNested = true, protocolPa
   }
   // 新首领轮在首击前也占据自己的位置，不能把上一轮当成最新曲线。
   const waitingForHit = !allowNested && coverage === 'protocol' && Array.isArray(obj.timeline) && !obj.timeline.length;
-  if (!operators.length && !stageDevices.length && !enemyPool && !timeline.length && !Object.keys(rounds).length && !waitingForHit) {
+  const hasProtocolTotal = allowNested && protocol && (asNum(obj.team_total_damage) ?? 0) > 0;
+  if (!operators.length && !stageDevices.length && !enemyPool && !timeline.length && !Object.keys(rounds).length && !waitingForHit && !hasProtocolTotal) {
     return null;
   }
   const retained = asNum(obj.retained_round);
@@ -465,7 +480,10 @@ export function mergeProtocolTelemetry(previous: CombatTelemetrySnapshot, incomi
   if (!Object.keys(previous.rounds).some(n => !incoming.rounds[Number(n)])) return incoming;
   const rounds = { ...previous.rounds, ...incoming.rounds };
   if (previous.coverage !== 'protocol' || incoming.coverage !== 'protocol') return { ...incoming, rounds };
+  return aggregateProtocolRounds(rounds, incoming);
+}
 
+function aggregateProtocolRounds(rounds: Record<number, CombatTelemetrySnapshot>, incoming: CombatTelemetrySnapshot) {
   const snapshots = Object.values(rounds);
   const latest = snapshots.at(-1)!;
   const byOperator = new Map<string, OperatorTelemetry>();
@@ -473,8 +491,10 @@ export function mergeProtocolTelemetry(previous: CombatTelemetrySnapshot, incomi
   for (const snap of snapshots) {
     teamTotalDamage += snap.teamTotalDamage;
     const duration = snap.logicSeconds;
-    seconds += duration ?? 0;
-    if (!duration && (snap.teamTotalDamage > 0 || snap.operators.some(op => op.totalDamage > 0))) missingDuration = true;
+    if (snap.teamTotalDamage > 0 || snap.operators.some(op => op.totalDamage > 0)) {
+      seconds += duration ?? 0;
+      if (!duration) missingDuration = true;
+    }
     for (const op of snap.operators) {
       const key = `${op.seat}:${op.charId}`;
       const total = byOperator.get(key);
@@ -492,15 +512,54 @@ export function mergeProtocolTelemetry(previous: CombatTelemetrySnapshot, incomi
   }
   const operators = [...byOperator.values()].sort((a, b) => b.totalDamage - a.totalDamage
     || (a.charId < b.charId ? -1 : a.charId > b.charId ? 1 : 0) || (a.seat ?? 0) - (b.seat ?? 0));
-  // 未归属的血量变化计入队伍总伤，但不计入单卡占比的分母。
-  const attributed = operators.reduce((sum, op) => sum + op.totalDamage, 0);
+  const stageDevices = snapshots.flatMap(s => s.stageDevices);
+  const denom = Math.max(operators.reduce((sum, op) => sum + op.totalDamage, 0),
+    teamTotalDamage - stageDevices.reduce((sum, dev) => sum + dev.totalDamage, 0));
   for (const op of operators) {
-    op.shareRatio = attributed > 0 ? Number((op.totalDamage / attributed).toFixed(4)) : 0;
+    op.shareRatio = denom > 0 ? Number((op.totalDamage / denom).toFixed(4)) : 0;
     op.activeDps = op.spanDps = op.activeSeconds ? Number((op.totalDamage / op.activeSeconds).toFixed(1)) : null;
   }
-  return { ...incoming, rounds, teamTotalDamage, operators,
+  return { ...incoming, rounds, teamTotalDamage, operators, stageDevices,
     logicSeconds: seconds > 0 && !missingDuration ? Number(seconds.toFixed(2)) : null,
     timeline: latest.timeline, peakDps: latest.peakDps, peakDpsSec: latest.peakDpsSec, enemyPool: latest.enemyPool };
+}
+
+export function bossHits(value: unknown, official: boolean): BossHit[] {
+  return asArr(value).flatMap(item => {
+    const row = asObj(item);
+    const seat = asSeat(row?.player);
+    const raw = row?.[official ? 'identifier' : 'attacker'];
+    const identifier = !official && raw === -1 ? -1 : asNum(raw);
+    const damage = asNum(row?.damage);
+    if (seat === null || identifier === null || damage === null) return [];
+    const charId = asStr(row?.char_id) || (identifier === -1 ? '__env__' : '');
+    const operatorName = asStr(row?.operator_name) || (identifier === -1 ? '灼燃/策略效果' : '');
+    return [{ seat, identifier, source: official ? null : asNum(row?.source), damage,
+      ...(charId ? { charId } : {}), ...(operatorName ? { operatorName } : {}) }];
+  });
+}
+
+// 同 Worker：每个来源先按席位和干员合计，再取较高值；实例号与模板号不能相互认领。
+function protocolOperators(row: Obj, seconds: number | null) {
+  const rows = new Map<string, { seat: number; char_id: string; name: string; official: number; uplink: number }>();
+  const collect = (hits: BossHit[], source: 'official' | 'uplink') => {
+    for (const hit of hits) {
+      if (hit.damage <= 0 || hit.identifier < 0 || isNonOperatorEnvRow(hit.charId, hit.operatorName)) continue;
+      const fallback = `${source === 'official' ? 'slot' : 'inst'}_${hit.identifier}`;
+      const key = `${hit.seat}:${hit.charId || fallback}`;
+      const op = rows.get(key) ?? { seat: hit.seat, char_id: hit.charId || fallback,
+        name: hit.operatorName || hit.charId || `干员 #${hit.identifier}`, official: 0, uplink: 0 };
+      op[source] += hit.damage;
+      rows.set(key, op);
+    }
+  };
+  collect(bossHits(row.boss_official, true), 'official');
+  collect(bossHits(row.boss_uplink_rows, false), 'uplink');
+  return [...rows.values()].map(({ seat, char_id, name, official, uplink }) => {
+    const total_damage = Math.max(official, uplink);
+    const rate = seconds ? total_damage / seconds : null;
+    return { seat, char_id, name, total_damage, active_seconds: seconds, presence_seconds: seconds, active_dps: rate, span_dps: rate };
+  }).sort((a, b) => b.total_damage - a.total_damage || a.char_id.localeCompare(b.char_id) || a.seat - b.seat);
 }
 
 // Android 局域网快照直接把采样对放在回合中，不经过 PC 的 protocol telemetry 包装。
@@ -509,7 +568,7 @@ export function readBossRoundCurves(rows: Obj, mode: string): CombatTelemetrySna
   for (const [key, value] of Object.entries(rows)) {
     const row = asObj(value);
     const number = asRoundNo(Number(key));
-    if (!number || !row || (!Array.isArray(row.boss_timeline) && row.phase !== 'boss' && !asNum(row.boss_hp))) continue;
+    if (!number || !row || (!Array.isArray(row.boss_timeline) && row.phase !== 'boss' && !asNum(row.boss_hp) && !asNum(row.boss_duration))) continue;
     const gaps = new Set(asArr(row.boss_gaps));
     const points = asArr(row.boss_timeline).flatMap(point => {
       if (!Array.isArray(point)) return [];
@@ -517,15 +576,21 @@ export function readBossRoundCurves(rows: Obj, mode: string): CombatTelemetrySna
       return t === null || total === null ? [] : [{ t, total, ...(gaps.has(t) ? { gap: true } : {}) }];
     });
     const timeline = sampleProtocolDps(points.sort((a, b) => a.t - b.t));
+    const operators = protocolOperators(row, asNum(row.boss_duration));
+    const total = Math.max(asNum(row.boss_dealt_hp) ?? 0, timeline.at(-1)?.total ?? 0,
+      Object.values(readSeatCountMap(row.boss_damage)).reduce((s, v) => s + v, 0),
+      Object.values(readSeatCountMap(row.boss_uplink)).reduce((s, v) => s + v, 0),
+      operators.reduce((s, op) => s + op.total_damage, 0));
     const snap = readCombatTelemetry({
       scope: isSoloMode(mode) ? 'solo_stronghold' : 'coop_boss', source: 'protocol_wire', coverage: 'protocol',
-      logic_seconds: row.boss_duration, team_total_damage: row.boss_dealt_hp ?? timeline.at(-1)?.total,
+      logic_seconds: row.boss_duration, team_total_damage: total,
+      operators: operators.map(op => ({ ...op, share_ratio: op.total_damage / total })),
       peak_dps: row.peak_dps, peak_dps_sec: row.peak_dps_sec, timeline,
     }, false);
     if (snap) rounds[number] = snap;
   }
   const curves = Object.values(rounds);
-  return curves.some(s => s.timeline.length) ? { ...curves.at(-1)!, rounds } : null;
+  return curves.some(s => s.timeline.length || s.teamTotalDamage > 0) ? aggregateProtocolRounds(rounds, curves.at(-1)!) : null;
 }
 
 const asSkillIndex = (v: unknown): number | undefined =>
@@ -686,6 +751,7 @@ export function readSeatLineups(raw: unknown, currentRound: number | null = null
         name: asStr(slot.name) || charId,
         covenants: mapBannedBondsToCovenants(slot.bonds),
         isBanned: slot.is_banned === true || slot.isBanned === true,
+        ...((slot.is_banned ?? slot.isBanned) === false ? { [explicitlyOpen]: true } : {}),
         ...(skillIndex !== undefined ? { skillIndex } : {}),
         ...(uniequipId ? { uniequipId } : {}),
         ...(potential !== undefined ? { potential } : {}),
@@ -886,7 +952,7 @@ export function readDeckPool(raw: unknown): DeckPoolSnapshot | null {
   });
   return {
     modeId: asStr(obj.mode_id),
-    isSingle: obj.is_single === true,
+    isSingle: obj.mode_id ? isSoloMode(asStr(obj.mode_id)) : obj.is_single === true,
     shopSlots,
     tierSummary,
     operators,
@@ -931,6 +997,10 @@ export function formatTelemetryRate(value: number | null | undefined): string {
   return `${fullFmt.format(Math.round(value))} /s`;
 }
 
+export function formatDamageShare(percent: number, protocol = true) {
+  return `${protocol && !Number.isInteger(percent) ? percent.toFixed(1) : decFmt.format(percent)}%`;
+}
+
 export function telemetryDamage(snapshot: CombatTelemetrySnapshot | null) {
   const attributed = snapshot?.operators.reduce((sum, op) => sum + op.totalDamage, 0) ?? 0;
   const devices = snapshot?.stageDevices.reduce((sum, dev) => sum + dev.totalDamage, 0) ?? 0;
@@ -945,11 +1015,12 @@ export function telemetryDamage(snapshot: CombatTelemetrySnapshot | null) {
 
 export function telemetryDuration(snapshot: CombatTelemetrySnapshot) {
   const rounds = Object.values(snapshot.rounds);
-  if (snapshot.coverage !== 'protocol' || rounds.length < 2) return snapshot.logicSeconds;
+  if (snapshot.coverage !== 'protocol' || !rounds.length) return snapshot.logicSeconds;
   let seconds = 0;
   for (const round of rounds) {
-    if (round.logicSeconds != null && round.logicSeconds > 0) seconds += round.logicSeconds;
-    else if (round.teamTotalDamage > 0 || round.operators.some(op => op.totalDamage > 0)) return null;
+    if (!round.teamTotalDamage && !round.operators.some(op => op.totalDamage > 0)) continue;
+    if (!round.logicSeconds) return null;
+    seconds += round.logicSeconds;
   }
   return seconds || null;
 }

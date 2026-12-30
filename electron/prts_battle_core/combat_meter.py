@@ -39,14 +39,18 @@ class BossTimeline:
         self.gaps: set[int] = set()
         self.segment_start = None
         self.interrupted = False
+        # 认领同局前可能还没有血池。保留原始余血，局部榜只供无血池的对局使用。
+        self.confirmed: dict[int, int] = {}
+        self.pending_hp: dict[int, int] = {}
+        self.ranks: dict[int, int] = {}
 
     def interrupt(self):
         self.interrupted = bool(self.raw)
 
-    def observe(self, time, total, *, authoritative=True):
+    def observe(self, time, total, *, confirmed=False):
         if self.interrupted:
             last, previous = self.raw[-1]
-            if not authoritative or time <= last or total < previous:
+            if not confirmed or time <= last or total < previous:
                 return
             # 连续的下一战斗步没有丢样；否则第一条权威累计只作新段基线。
             if time - last > 10:
@@ -83,7 +87,7 @@ class BossTimeline:
                 continue
             if resume_after is not None and time > resume_after:
                 # 同局换连接时，可能已有先于身份确认的下行样本。
-                self.observe(time, total)
+                self.observe(time, total, confirmed=True)
             else:
                 self._append(time, total)
         if incoming and self.gaps:

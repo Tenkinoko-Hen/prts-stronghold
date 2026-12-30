@@ -35,8 +35,10 @@ import { DerivedText } from '../components/DerivedText';
 import { summarizeBlockedReasons } from '../components/guidePresentation';
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../shared/escapeStack';
 import {
+  bossTelemetryForRound,
   defaultBossRound,
   isNormalSpawn,
+  liveBossRound,
   readBattleReport,
   REPORT_SEATS,
   roundMetrics,
@@ -568,8 +570,6 @@ export function MobileSecondScreen({
   }, []);
   useEscapeLayer(banOpsSheetOpen, ESCAPE_PRIORITY.MODAL, () => setBanOpsSheetOpen(false));
 
-  const mobileBoss = mobileCapture?.boss ?? null;
-  const mobileBossPlayers = mobileBoss?.players ?? [];
   const isAndroidHost = lan.payload?.hostKind === 'android';
   const solo = isSoloMode(report?.mode);
   const selfSeat = report?.self ?? (solo ? 1 : 1);
@@ -672,16 +672,30 @@ export function MobileSecondScreen({
     [activeComp.equipmentTips, hasSyncedComp],
   );
 
-  const bossRound = bossRoundPick ?? defaultBossRound(report ?? undefined);
+  const reportEnded = Boolean(lan.payload?.reportEnded);
+  const isLiveSecondScreen = Boolean(report && !reportEnded && lan.status === 'connected');
+  const bossRound = bossRoundPick ?? (report && isLiveSecondScreen
+    ? liveBossRound(report, liveRound) : defaultBossRound(report ?? undefined));
+  const overviewTele = isLiveSecondScreen && report?.bossRounds.includes(liveRound)
+    ? bossTelemetryForRound(report, liveRound) : report?.telemetry;
+  // 原生排行没有独立轮号。后续首领轮必须与分轮伤害对上，备战时仍可能携带上轮的击破榜。
+  const currentBoss = report?.rounds.find(row => row.number === liveRound);
+  const capturedBoss = mobileCapture?.boss;
+  const mobileBoss = !isLiveSecondScreen || (mobileCapture?.round === liveRound && report?.bossRounds.includes(liveRound)
+    && report.livePhase !== 'prep' && report.livePhase !== 'special_prep'
+    && (liveRound === report.bossRounds[0] || (capturedBoss && capturedBoss.teamDamage > 0
+      && (capturedBoss.teamDamage === overviewTele?.teamTotalDamage || capturedBoss.teamDamage === currentBoss?.bossDealtHp))))
+    ? capturedBoss : null;
+  const mobileBossPlayers = mobileBoss?.players ?? [];
 
   const topOps = useMemo(
-    () => (report?.telemetry?.operators ?? []).filter(o => o.totalDamage > 0).slice(0, 5),
-    [report],
+    () => (overviewTele?.operators ?? []).filter(o => o.totalDamage > 0).slice(0, 5),
+    [overviewTele],
   );
   const maxOpDmg = Math.max(1, ...topOps.map(o => o.totalDamage));
   const hasTelemetryCurves = report?.telemetry && (report.telemetry.timeline.length >= 2
     || Object.values(report.telemetry.rounds).some(round => round.timeline.length >= 2));
-  const bossPool = report?.telemetry?.enemyPool?.boss;
+  const bossPool = overviewTele?.enemyPool?.boss;
 
   const upcomingSpawns = useMemo(() => {
     const planSpawns = (report?.preview ?? []).filter(p => p.round === liveRound && p.kind === 'plan' && isNormalSpawn(p)).slice(0, 6);
@@ -743,8 +757,6 @@ export function MobileSecondScreen({
     ? (PRODUCT_BRAND.mode === 'telemetry' ? PRODUCT_BRAND.name : 'PRTS 卫戍终端[Lite]')
     : PRODUCT_BRAND.name;
   const isReconnecting = lan.status === 'reconnecting';
-  const reportEnded = Boolean(lan.payload?.reportEnded);
-  const isLiveSecondScreen = Boolean(report && !reportEnded && lan.status === 'connected');
   const prepReady = useMemo(() => {
     if (!isLiveSecondScreen) return null;
     return computePrepReadyState(report, { live: true })

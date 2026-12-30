@@ -1,6 +1,7 @@
 // 青逝痕 Tenkinoko 制作
 import {
   mergeBossRound,
+  reconcileSoloBans,
   repairReportDiyOperators,
   REPORT_SEATS,
   withFallbackDeckPool,
@@ -1069,7 +1070,7 @@ function mergeSameMatch(previous: BattleReport, incoming: BattleReport): BattleR
   }
   const catalogVersion = incoming.catalogVersion ?? previous.catalogVersion;
   if (!changed) return incoming;
-  return repairReportDiyOperators({
+  return reconcileSoloBans(repairReportDiyOperators({
     ...incoming,
     ...(catalogVersion ? { catalogVersion } : {}),
     mode,
@@ -1106,7 +1107,7 @@ function mergeSameMatch(previous: BattleReport, incoming: BattleReport): BattleR
     deckPool,
     telemetry,
     rounds: [...rounds.values()].sort((a, b) => a.number - b.number),
-  });
+  }));
 }
 
 export function isBanOnlyDraft(report: BattleReport): boolean {

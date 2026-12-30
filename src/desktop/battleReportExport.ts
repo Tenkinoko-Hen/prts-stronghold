@@ -2,7 +2,7 @@
 import { groupEnemyOutcomes, hasBossDamage, REPORT_SEATS, reportLeader, roundMetrics, roundUncoveredTotal,
   type BattleReport, type BattleRound, type EnemyOutcome } from './battleReportData';
 import { isSkippedAssistInferred, laneKinds, roundOutcome, sumMetrics, type LaneMetric } from './battleRoundOutcome';
-import { formatTelemetryRate, formatTelemetryTotal, isSoloMode, isSoloStageMode, telemetryDamage, telemetryDuration } from './combatTelemetry';
+import { formatDamageShare, formatTelemetryRate, formatTelemetryTotal, isSoloMode, isSoloStageMode, telemetryDamage, telemetryDuration } from './combatTelemetry';
 import {
   BOSS_TOP_OPERATORS_LIMIT,
   bossSeatAbsence,
@@ -169,7 +169,7 @@ function describeBoss(row: BattleRound, report: BattleReport) {
     report,
     round: row,
     roundNo: number,
-    solo: false,
+    solo: isSoloMode(report.mode),
     selfSeat: report.self,
     normalizeOpName: raw => raw,
     resolveOwner: () => undefined,
@@ -312,9 +312,11 @@ function describeBoss(row: BattleRound, report: BattleReport) {
   const activeSeatDamages = seats
     .filter(s => !s.absence)
     .map(s => s.damage);
-  const total = sumMetrics(activeSeatDamages);
-  const officialSum = opList.reduce((acc, op) => acc + op.damage, 0);
-  const opShareDenom = Math.max(attr.teamTotalDamage, attr.estimatedTeamTotalDamage, officialSum);
+  const seatTotal = sumMetrics(activeSeatDamages);
+  const total: LaneMetric = !attr.hasServerTotals && !attr.hasProportionalSplit && attr.teamTotalDamage > 0
+    ? { value: attr.teamTotalDamage, quality: seatTotal?.quality ?? (attr.allSeatsExact ? undefined : 'partial') }
+    : seatTotal;
+  const opShareDenom = attr.operatorShareDenom;
   const operators = opList.slice(0, BOSS_TOP_OPERATORS_LIMIT).map(op => {
     const share = opShareDenom > 0 ? (op.damage / opShareDenom) * 100 : 0;
     return {
@@ -323,7 +325,7 @@ function describeBoss(row: BattleRound, report: BattleReport) {
       damage: op.damage,
       damageText: formatTelemetryTotal(op.damage),
       share,
-      shareText: `${ratio.format(share)}%`,
+      shareText: formatDamageShare(share),
     };
   });
   const allocatedOperators = attr.allocatedOpRows.map(alloc => {
@@ -337,7 +339,7 @@ function describeBoss(row: BattleRound, report: BattleReport) {
       damage: alloc.damage,
       damageText: formatTelemetryTotal(alloc.damage),
       share,
-      shareText: `${ratio.format(share)}%`,
+      shareText: formatDamageShare(share),
     };
   });
   const hasKnownTotal = Boolean(total && total.value > 0);
@@ -472,7 +474,7 @@ export function summarizeBattleReport(
           tempStacks: b.tempStacks,
         }))
       : [];
-    const activeBossSeats = bosses.filter(boss => !boss.seats[i].absence);
+    const activeBossSeats = bosses.filter(boss => i < boss.seats.length && !boss.seats[i].absence);
     return { seat, name: report.names[seat] || '未记录昵称', self: seat === report.self,
       eliminatedRound: elimRound,
       hp: report.hp[seat] ?? null,
@@ -520,7 +522,7 @@ export function summarizeBattleReport(
       seat: op.seat,
       totalDamage: op.totalDamage,
       totalText: formatTelemetryTotal(op.totalDamage, midstream),
-      shareText: `${ratio.format(effectiveShare * 100)}%`,
+      shareText: formatDamageShare(effectiveShare * 100, damage.protocol),
       sharePercent: Math.min(100, effectiveShare * 100),
       activeDpsText: formatTelemetryRate(op.activeDps),
       channelsText: [

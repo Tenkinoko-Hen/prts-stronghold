@@ -714,7 +714,9 @@ test('首页深链仅消费一次，保留移动端及原生更新标记，不�
   }
 });
 
-test('首页双中心和更新面板：角标、公告直达活动、关闭回原页、免打扰和检查去重', t => {
+test('首页双中心和更新面板：角标、公告直达活动、关闭回原页、免打扰和检查去重 [electron]', {
+  skip: process.env.PRTS_ELECTRON_TESTS !== '1' && 'electron (run npm run test:electron)',
+}, t => {
   const probe = String.raw`
     import { act } from 'react';
     import { createRoot } from 'react-dom/client';

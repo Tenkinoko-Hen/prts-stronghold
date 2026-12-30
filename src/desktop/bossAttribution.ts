@@ -11,6 +11,7 @@ import {
 import {
   formatTelemetryTotal,
   isSoloMode,
+  telemetryDamage,
   type CombatTelemetrySnapshot,
   type EnemyPoolTelemetry,
 } from './combatTelemetry';
@@ -387,6 +388,7 @@ export interface BossAttributionResult {
   seats: BossSeatAttribution[];
   halfFieldSummary: BossHalfFieldSummary | null;
   opRows: ReturnType<typeof mergeProtocolBossOperatorRows>;
+  operatorShareDenom: number;
   /** Per-seat remainder / allocated-damage rows shown in a dedicated section below ranked real operators */
   allocatedOpRows: BossAllocatedOpRow[];
 }
@@ -438,7 +440,8 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
 
   const selected = bossTelemetryForRound(report, roundNo);
   const roundTele = input.roundTele !== undefined ? input.roundTele
-    : selected && (selected !== report?.telemetry || selected.scope === 'coop_boss' || selected.enemyPool?.boss)
+    : selected && (selected !== report?.telemetry || selected.scope === 'coop_boss' || selected.enemyPool?.boss
+        || (selected.coverage === 'protocol' && selected.scope === 'solo_stronghold'))
       ? selected : null;
 
   const teleBossPool = input.bossPool !== undefined
@@ -485,7 +488,7 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
     (report && roundNo !== null && Array.isArray(report.defeatedBossRounds) && report.defeatedBossRounds.includes(roundNo))
     || liveHpRaw === 0,
   );
-  const isSettlement = round?.bossStatus === 'settlement';
+  const isSettlement = round?.bossStatus === 'settlement' && Object.keys(round.bossDamage).length > 0;
 
   const elimRoundFor = (seat: number): number | undefined => {
     const elim = report?.eliminated?.[seat];
@@ -931,9 +934,11 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
     return 0;
   })();
 
-  const teamTotalDamage = hasServerTotals && !(!defeated && liveHpRaw !== null)
+  const observedTeamDamage = hasServerTotals && !(!defeated && liveHpRaw !== null)
     ? attributedTotalDamage
     : Math.max(authoritativeDealtHp ?? 0, attributedTotalDamage);
+  const damage = telemetryDamage(roundTele);
+  const teamTotalDamage = damage.protocol ? Math.max(observedTeamDamage, damage.total) : observedTeamDamage;
 
   const hasCompleteTeamTotals = Boolean(
     allSeatsExact
@@ -1180,7 +1185,10 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
   }
 
   // Build per-seat remainder / allocated-damage rows (shown below ranked named operators)
-  const allocatedOpRows: BossAllocatedOpRow[] = [];
+  const operatorShareDenom = Math.max(opRows.reduce((s, o) => s + o.damage, 0),
+    Math.max(teamTotalDamage, estimatedTeamTotalDamage) - (damage.protocol ? damage.devices : 0));
+  for (const op of opRows) op.share = op.damage / operatorShareDenom;
+  let allocatedOpRows: BossAllocatedOpRow[] = [];
   if (!solo && opRows.length > 0) {
     const displayedOps = opRows.slice(0, BOSS_TOP_OPERATORS_LIMIT);
     const truncatedOps = opRows.slice(BOSS_TOP_OPERATORS_LIMIT);
@@ -1192,7 +1200,6 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
     for (const op of truncatedOps) {
       truncatedSumBySeat.set(op.seat, (truncatedSumBySeat.get(op.seat) ?? 0) + op.damage);
     }
-    const opDenom = Math.max(teamTotalDamage, estimatedTeamTotalDamage, opRows.reduce((s, o) => s + o.damage, 0));
     const minVisibleRem = Math.max(10_000, Math.round((bossMaxHp ?? 0) * 0.005));
     const resolveOwner = input.resolveOwner ?? (() => undefined);
 
@@ -1243,8 +1250,12 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
         label,
         sublabel,
         bossHpPct: bossMaxHp && bossMaxHp > 0 ? Math.min(100, (rem * 100) / bossMaxHp) : null,
-        share: opDenom > 0 ? rem / opDenom : 0,
+        share: rem / operatorShareDenom,
       });
+    }
+    if (damage.protocol && damage.devices) {
+      const displayedDamage = displayedOps.reduce((sum, op) => sum + op.damage, 0);
+      allocatedOpRows = netTeamRemainder(allocatedOpRows, operatorShareDenom, displayedDamage);
     }
     allocatedOpRows.sort((a, b) => b.damage - a.damage || a.seat - b.seat);
   }
@@ -1293,6 +1304,7 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
     seats,
     halfFieldSummary,
     opRows,
+    operatorShareDenom,
     allocatedOpRows,
   };
 }
@@ -1464,6 +1476,18 @@ export function formatHalfFieldReconciliationLabel(summary: BossHalfFieldSummary
   return { myText, otherText, residualText, fullText };
 }
 
+// 装置没有席位证据，不能从任一席猜扣；冲突时只列扣除已展示单卡的全队净余量。
+function netTeamRemainder(rows: BossAllocatedOpRow[], denominator: number, displayed: number) {
+  const damage = denominator - displayed;
+  if (rows.reduce((sum, row) => sum + row.damage, 0) <= damage) return rows;
+  if (damage <= 0) return [];
+  const row: BossAllocatedOpRow = {
+    key: 'team', seat: 0, isSelf: false, damage, isEstimated: rows.some(r => r.isEstimated), kind: 'unranked',
+    label: '未归属伤害', sublabel: '全队净余量', bossHpPct: null, share: damage / denominator,
+  };
+  return [row];
+}
+
 /**
  * 汇总「伤害统计」页（单回合或全部累计）下各席位的分配伤害 / 其余单卡余量行，与 Boss 伤害面板 100% 同源。
  */
@@ -1472,6 +1496,7 @@ export function computeTelemetryAllocatedRows(params: {
   selectedRound: number | 'live';
   seatFilter: number | 'all';
   shareDenom: number;
+  visibleDamage?: number;
   resolveOwner?: (seat: number) => string | undefined;
 }): BossAllocatedOpRow[] {
   const { report, selectedRound, seatFilter, shareDenom, resolveOwner } = params;
@@ -1513,5 +1538,14 @@ export function computeTelemetryAllocatedRows(params: {
   const out = [...bySource.values()];
   for (const row of out) row.share = shareDenom > 0 ? row.damage / shareDenom : 0;
   out.sort((a, b) => b.damage - a.damage || a.seat - b.seat);
-  return out;
+  if (params.visibleDamage === undefined) return out;
+  if (seatFilter === 'all') return netTeamRemainder(out, shareDenom, params.visibleDamage);
+  // 单席以该席结算为准。全队装置没有个人归属，不能扣到这名玩家。
+  const remainder = shareDenom - params.visibleDamage;
+  if (out.reduce((sum, row) => sum + row.damage, 0) === remainder) return out;
+  return remainder > 0 ? [{
+    key: `tele-seat-${seatFilter}`, seat: seatFilter, isSelf: report.self === seatFilter,
+    damage: remainder, isEstimated: false, kind: 'unranked', label: '未归属伤害',
+    sublabel: '席位总伤减去上榜单卡', bossHpPct: null, share: remainder / shareDenom,
+  }] : [];
 }

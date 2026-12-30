@@ -75,12 +75,16 @@ class BattleCheckpoint:
 
     @classmethod
     def _boss_checkpoint(cls, row):
+        seen = nlargest(cls.SEEN_LIMIT + 1, row.boss_uplink_seen, key=lambda entry: entry[0])
+        floor = row.boss_uplink_seen_floor
+        if len(seen) > cls.SEEN_LIMIT:
+            floor = max(floor, seen.pop()[0])
         return dict(raw=row.boss_timeline.raw, gaps=sorted(row.boss_timeline.gaps), hp=row.boss_hp, live=row.boss_live_hp,
                     hp_seq=row.boss_live_hp_sequence, rank_seq=row.boss_rank_sequence,
                     totals=row.boss_totals, official=row.boss_official, ended=row.boss_ended,
                     uplink=[[*key, damage] for key, damage in row.boss_uplink.items()],
                     uplink_seqs=list(row.boss_uplink_seqs),
-                    uplink_seen=nlargest(cls.SEEN_LIMIT, row.boss_uplink_seen, key=lambda entry: entry[0]),
+                    uplink_seen=seen, **({'uplink_seen_floor': floor} if floor >= 0 else {}),
                     acked_seqs={k: list(v) for k, v in row.boss_acked_seqs_by_group.items()},
                     observed_seqs=list(row.boss_observed_step_seqs),
                     settlement=row.boss_settlement, ratios=row.boss_ratios,
@@ -120,6 +124,16 @@ class BattleCheckpoint:
                         or any(type(n) is not int or not -(2**31) <= n < 2**31 for n in params)):
                     raise ValueError('invalid boss uplink action')
             row.boss_uplink_seen.add((seq, uid, tuple((op, tuple(params)) for op, params in hits)))
+        if 'uplink_seen_floor' in data:
+            floor = data['uplink_seen_floor']
+            if (type(floor) is not int or floor not in row.boss_uplink_seqs
+                    or len(data['uplink_seen']) != cls.SEEN_LIMIT or any(k[0] < floor for k in row.boss_uplink_seen)):
+                raise ValueError('invalid boss uplink fingerprint floor')
+            row.boss_uplink_seen_floor = floor
+        elif len(row.boss_uplink_seen) == cls.SEEN_LIMIT:
+            # 旧档只保存最后 256 条指纹，仍可从完整步号集找回已截断的历史段。
+            oldest = min(k[0] for k in row.boss_uplink_seen)
+            row.boss_uplink_seen_floor = max((s for s in row.boss_uplink_seqs if s < oldest), default=-1)
 
     @classmethod
     def _restore_boss(cls, model, data):

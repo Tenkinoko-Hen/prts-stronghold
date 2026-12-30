@@ -45,7 +45,10 @@ const checkStorage = String.raw`function checkStorage(reloaded) {
   return 'storage-ok';
 }`;
 
-test('真实 Electron localStorage：覆盖确认、重载、损坏隔离、配额失败保留原值', { timeout: 90000 }, () => {
+test('真实 Electron localStorage：覆盖确认、重载、损坏隔离、配额失败保留原值 [electron]', {
+  timeout: 90000,
+  skip: process.env.PRTS_ELECTRON_TESTS !== '1' && 'electron (run npm run test:electron)',
+}, () => {
   const work = resolve('work');
   mkdirSync(work, { recursive: true });
   const dir = mkdtempSync(join(work, 'fc-'));

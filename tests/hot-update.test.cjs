@@ -73,8 +73,8 @@ function signEntry(kind, version, bytes, product = productId) {
   return { ...entry, signature: crypto.sign(null, Buffer.from(payload), keys.privateKey).toString('base64') };
 }
 
-test('real Electron: close during hydration, installer, UI and manual restarts preserve the last report', {
-  skip: process.platform !== 'win32',
+test('real Electron: close during hydration, installer, UI and manual restarts preserve the last report [electron]', {
+  skip: process.platform !== 'win32' || (process.env.PRTS_ELECTRON_TESTS !== '1' && 'electron (run npm run test:electron)'),
 }, t => {
   fs.mkdirSync(path.resolve(__dirname, '../work'), { recursive: true });
   const root = fs.mkdtempSync(path.resolve(__dirname, '../work/exit-'));

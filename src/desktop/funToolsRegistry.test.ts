@@ -186,7 +186,9 @@ window.runChecks = async () => {
 };
 `;
 
-test('isolates saves and React failures, retries lazy tools and unmounts only inactive disposable panels', () => {
+test('isolates saves and React failures, retries lazy tools and unmounts only inactive disposable panels [electron]', {
+  skip: process.env.PRTS_ELECTRON_TESTS !== '1' && 'electron (run npm run test:electron)',
+}, () => {
   const work = resolve('work');
   mkdirSync(work, { recursive: true });
   const dir = mkdtempSync(join(work, 'fun-'));

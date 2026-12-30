@@ -1137,6 +1137,49 @@ test('S-02B: Electron 边界正常而 DWM 右底越界，按实测物理像素�
   assert.equal(probe.mock.callCount(), 4);
 });
 
+test('S-02B: 校验 DWM 矩形，近边取整及抽屉切宽窗再返回只允许单探测', async t => {
+  const probe = require('../electron/drawer-frame.cjs');
+  const valid = [-780, 20, 4, 1240, -2560, 0, 0, 1344];
+  assert.deepEqual(probe.parseFrame(valid.join('\r\n')), valid);
+  for (const [i, j] of [[2, 0], [3, 1], [6, 4], [7, 5]]) {
+    for (const delta of [0, -1]) {
+      const bad = [...valid];
+      bad[i] = bad[j] + delta;
+      assert.equal(probe.parseFrame(bad.join(' ')), null);
+    }
+  }
+  const display = { scaleFactor: 2, workArea: { x: 2048, y: 0, width: 1280, height: 672 } };
+  const screen = { getDisplayMatching: () => display, getAllDisplays: () => [display, { scaleFactor: 1.25 }] };
+  const target = { x: 2935, y: 10, width: 392, height: 620 };
+  const minimum = { minWidth: 380, minHeight: 560 };
+  const bounds = [];
+  const win = {
+    isDestroyed: () => false, isMaximized: () => false, isMinimized: () => false, isFullScreen: () => false,
+    setMinimumSize: (w, h) => { assert.ok(w >= 380 && h >= 560); },
+    setBounds: b => bounds.push(b), getBounds: () => bounds.at(-1), getContentBounds: () => bounds.at(-1),
+  };
+  const snap = () => placeWindow(win, screen, target, minimum, false, display.workArea, true);
+  const first = Promise.withResolvers();
+  let frame = valid;
+  const measure = t.mock.method(probe, 'measure', () => frame);
+  measure.mock.mockImplementationOnce(() => first.promise);
+  const old = snap();
+  await Promise.resolve();
+  placeWindow(win, screen, { ...target, x: 2100, width: 1150 }, minimum);
+  const next = snap();
+  await Promise.resolve();
+  assert.equal(measure.mock.callCount(), 1);
+  first.resolve(valid);
+  await Promise.all([old, next]);
+  assert.equal(measure.mock.callCount(), 2);
+  assert.equal(bounds.length, 4);
+  assert.deepEqual(bounds.at(-1), { ...target, width: 390 });
+  for (frame of [[-780, 20, 8000, 1240, -2560, 0, 0, 1344], [-780, 20, 0, 1900, -2560, 0, 0, 1344]]) {
+    await snap();
+    assert.deepEqual(bounds.at(-1), target);
+  }
+});
+
 test('负坐标、小屏、拔插和缩放变化保留可达窗口，最小化后恢复重算，关闭移除监听', () => {
   const screen = new EventEmitter();
   const win = new EventEmitter();

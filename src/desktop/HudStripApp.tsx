@@ -26,7 +26,7 @@ import {
   REPORT_SEATS,
   bossWaitText,
   bossTelemetryForRound,
-  defaultBossRound,
+  liveBossRound,
   groupForecastWaves,
   hasBossDamage,
   isNormalSpawn,
@@ -77,7 +77,6 @@ import {
   formatHudCnNumber,
   isBossSeatBelowThreshold,
   isHudPointInsideRect,
-  mergeProtocolBossOperatorRows,
   readHudPrepRemindersEnabled,
   readHudV2GuideFontPx,
   resolveCovenantBondSlug,
@@ -1459,10 +1458,10 @@ export default function HudStripApp({
   const bossRounds = useMemo(() => reportBossRounds(parsed ?? undefined), [parsed]);
   const primaryBossRound = bossRounds[0] ?? 14;
   const bossRoundSet = useMemo(() => new Set(bossRounds), [bossRounds]);
-  const bossRoundNo = useMemo(() => (parsed ? defaultBossRound(parsed) : primaryBossRound), [parsed, primaryBossRound]);
+  const bossRoundNo = parsed ? liveBossRound(parsed, roundNo) : primaryBossRound;
   const bossRound = useMemo(
-    () => parsed?.rounds.find(r => r.number === bossRoundNo) ?? (activeRound?.phase === 'boss' ? activeRound : undefined),
-    [activeRound, bossRoundNo, parsed],
+    () => parsed?.rounds.find(r => r.number === bossRoundNo),
+    [bossRoundNo, parsed],
   );
   const bossTele = bossTelemetryForRound(parsed, bossRound?.number ?? bossRoundNo);
   const liveTelemetryTotal = useMemo(() => {
@@ -1472,48 +1471,6 @@ export default function HudStripApp({
       .reduce((s, o) => s + o.totalDamage, 0);
     return Math.max(bossTele.teamTotalDamage > 0 ? bossTele.teamTotalDamage : 0, opsSum);
   }, [bossTele]);
-  const opRows = useMemo<HudOpRow[]>(() => {
-    const buildFromTele = (snap: typeof bossTele): HudOpRow[] => {
-      if (!snap || snap.operators.length === 0) return [];
-      const valid = [...snap.operators]
-        .filter(o => o.totalDamage > 0 && !isNonOperatorEnvRow(o.charId, o.name))
-        .sort((a, b) => b.totalDamage - a.totalDamage);
-      const opsSum = valid.reduce((s, o) => s + o.totalDamage, 0);
-      const total = Math.max(snap.teamTotalDamage > 0 ? snap.teamTotalDamage : 0, opsSum);
-      return valid.map(op => ({
-        key: `${op.seat ?? 0}:${op.charId}`,
-        seat: op.seat ?? undefined,
-        charId: op.charId,
-        name: op.name,
-        owner: !soloMode && op.seat && parsed ? seatDisplayText(op.seat, parsed) : undefined,
-        isSelf: op.seat !== null && op.seat === selfSeat,
-        damage: op.totalDamage,
-        dps: op.activeDps ?? op.spanDps,
-        share: total > 0 ? op.totalDamage / total : 0,
-      }));
-    };
-    const isProtocolOnly = !bossTele || bossTele.coverage === 'protocol';
-    if (!isProtocolOnly) {
-      const rows = buildFromTele(bossTele);
-      if (rows.length > 0) return rows;
-    }
-    if (parsed) {
-      const candidateRounds = [bossRound, activeRound, ...bossRounds.map(n => parsed.rounds.find(r => r.number === n)).reverse()];
-      const targetRound = candidateRounds.find(r => r && (r.bossOfficial.length > 0 || r.bossUplinkRows.length > 0));
-      if (targetRound) {
-        return mergeProtocolBossOperatorRows({
-          officialHits: targetRound.bossOfficial,
-          uplinkHits: targetRound.bossUplinkRows,
-          bossHp: targetRound.bossHp && targetRound.bossHp > 0 ? targetRound.bossHp : null,
-          normalizeName: normalizeOpName,
-          resolveOwner: seat => (soloMode ? undefined : seatDisplayText(seat, parsed)),
-          selfSeat,
-        });
-      }
-    }
-    return buildFromTele(bossTele);
-  }, [activeRound, bossRound, bossRounds, bossTele, parsed, selfSeat, soloMode]);
-
   // 2. Boss 4-player MMO ranking + Boss HP bar
   const bossPool = bossTele?.enemyPool?.boss ?? null;
   const bossLeader = useMemo(() => (parsed ? reportLeader(parsed, bossRound?.number ?? bossRoundNo) : null), [bossRound?.number, bossRoundNo, parsed]);
@@ -1532,6 +1489,21 @@ export default function HudStripApp({
     () => buildHudBossTeamData({ parsed, bossRound, bossPool, bossLeader, bossElapsedSec, soloMode, selfSeat }),
     [bossElapsedSec, bossLeader, bossPool, bossRound, parsed, selfSeat, soloMode],
   );
+  const opRows = useMemo<HudOpRow[]>(() => {
+    const owner = (seat: number | null) => !soloMode && seat && parsed ? seatDisplayText(seat, parsed) : undefined;
+    if ((!bossTele || bossTele.coverage === 'protocol') && bossTeamData.operatorRows.length) {
+      return bossTeamData.operatorRows.map(op => ({ ...op, owner: owner(op.seat) }));
+    }
+    return (bossTele?.operators ?? [])
+      .filter(op => op.totalDamage > 0 && !isNonOperatorEnvRow(op.charId, op.name))
+      .sort((a, b) => b.totalDamage - a.totalDamage)
+      .map(op => ({
+        key: `${op.seat ?? 0}:${op.charId}`, seat: op.seat ?? undefined, charId: op.charId,
+        name: op.name, owner: owner(op.seat), isSelf: op.seat !== null && op.seat === selfSeat,
+        damage: op.totalDamage, dps: op.activeDps ?? op.spanDps,
+        share: liveTelemetryTotal > 0 ? op.totalDamage / liveTelemetryTotal : 0,
+      }));
+  }, [bossTeamData, bossTele, liveTelemetryTotal, parsed, selfSeat, soloMode]);
 
   const hiddenPrep = isHiddenBossPrep(roundNo, parsed?.livePhase, activeRound);
   const isBossContext = Boolean(

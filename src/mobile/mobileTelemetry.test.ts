@@ -1,6 +1,7 @@
 // 青逝痕 Tenkinoko 制作
 import assert from 'node:assert/strict';
-import { register } from 'node:module';
+import { createRequire, register } from 'node:module';
+import { buildSync } from 'esbuild';
 import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -505,6 +506,77 @@ test('Full 自由选牌与 Lite 的当局星标不进入旧壳常驻名单，保
   }
 });
 
+test('Android Full/Lite 仅下发本席有效禁选，公共池目标保留在描框载荷中', async () => {
+  const { buildAndroidShopTargetsPayload } = await import('./MobileShopTargetSheet');
+  const { createEmptyShopTargetUserState } = await import('../desktop/shopTargetStore');
+  const customEntries = [
+    { id: 'char_325_bison', name: '拜松', tier: 1 },
+    { id: 'char_4114_harold', name: '哈洛德', tier: 2 },
+  ].map(card => ({ ...card, kind: 'operator' as const, mode: 'key' as const }));
+  for (const productMode of ['full', 'telemetry'] as const) {
+    const input = { productMode, comp: null, enabled: true, round: 5, matchSerial: 777, liveShopLevel: 3,
+      bannedCovenants: ['炎', '维多利亚'], userState: { ...createEmptyShopTargetUserState(), customEntries } };
+    const open = buildAndroidShopTargetsPayload({ ...input, bannedOperators: [] });
+    assert.deepEqual(open.coreNames, ['拜松', '哈洛德']);
+    assert.deepEqual(open.liveRules?.bannedOperators, []);
+    const blocked = buildAndroidShopTargetsPayload({ ...input, bannedOperators: ['拜松', '哈洛德'] });
+    assert.deepEqual(blocked.liveRules?.bannedOperators, ['拜松', '哈洛德']);
+  }
+});
+
+test('手机常驻 Hook：空阵容后补开放槽和完整牌库只挂一次，保留手动清空 [electron]', {
+  skip: process.env.PRTS_ELECTRON_TESTS !== '1' && 'electron (run npm run test:electron)',
+}, t => {
+  const cap = { ...buildTestCaptureState(), matchKey: 'mobile:late-pool', sessionFresh: true,
+    phase: 'prep', mode_id: 'mode_single_7', bannedCovenants: [], bannedOperators: ['拜松'] };
+  const probe = `
+    import { act } from 'react';
+    import { createRoot } from 'react-dom/client';
+    import { useMobileShopTargets } from './MobileShopTargetSheet';
+    import { hasPersistedWishlist, readPersistedWishlist, writePersistedWishlist, writePinnedWishlistPreset }
+      from '../desktop/deckWishlistStorage';
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    function Probe({capture}) {
+      const { wishlist } = useMobileShopTargets(capture);
+      return <output>{wishlist?.chars.join(',')}</output>;
+    }
+    window.run = async () => {
+      const root = createRoot(document.getElementById('app'));
+      const cap = ${JSON.stringify(cap)};
+      const key = cap.matchKey;
+      const id = 'char_325_bison';
+      const slot = { char_id: id, name: '拜松', tier: 2, chess_id: 'chess_char_2_01_a', is_banned: false };
+      const empty = { seat: 1, shop_level: 2, squad: [] };
+      const open = { ...cap, lineups: { 1: { ...empty, squad: [slot] } } };
+      const full = { ...open, deck_pool: { is_single: true, operators: [
+        { ...slot, total_copies: 12, remaining: 9, taken_total: 3, taken_by: {1:3} }
+      ] } };
+      writePinnedWishlistPreset({chars:[id],traps:[],autoApply:true});
+      const render = async (capture, expected, saved) => {
+        await act(async () => root.render(<Probe capture={capture}/>));
+        const actual = document.querySelector('output').textContent;
+        const stored = readPersistedWishlist(key, true).chars.join(',');
+        if (actual !== expected || stored !== expected || hasPersistedWishlist(key) !== saved)
+          throw Error('Hook=' + actual + ', stored=' + stored + ', expected=' + expected + ', saved=' + saved);
+      };
+      await render(null, '', false);
+      await render(cap, '', false);
+      await render({...cap,lineups:{1:empty}}, '', false);
+      await render(open, id, true);
+      await render(full, id, true);
+      await act(async () => writePersistedWishlist(key, {chars:[],traps:[]}));
+      await render({...full,deck_pool:{...full.deck_pool}}, '', true);
+      await act(async () => root.unmount());
+    };
+  `;
+  const bundle = buildSync({
+    stdin: { contents: probe, loader: 'tsx', resolveDir: import.meta.dirname },
+    bundle: true, write: false, format: 'iife', jsx: 'automatic', loader: { '.css': 'empty', '.webp': 'dataurl' },
+    define: { 'process.env.NODE_ENV': '"development"', 'import.meta.env': '{}' },
+  });
+  createRequire(import.meta.url)('../../tests/activity-center-ui.test.cjs')(t, bundle.outputFiles[0].text);
+});
+
 test('手机常驻预选：新局按有效牌库挂入，取消只影响本局，旧壳描框名单保持为空', async () => {
   const { default: MobileDeckPool, toggleMobileDeckWish, readMobileDeckPool } = await import('./MobileDeckPool');
   const { buildAndroidShopTargetsPayload, seedMobileWishlist } = await import('./MobileShopTargetSheet');
@@ -730,6 +802,47 @@ test('终局保留战报数据，但不将上局禁选和抽屉末回合回填�
     assert.doesNotMatch(render(next), /上局已结束/);
   }
   assert.equal(JSON.stringify(cap), before);
+});
+
+test('局域网副屏概览在 R15 首击前后不借用 R14 累计干员', () => {
+  const row = (name: string, char_id: string, damage: number) => ({
+    phase: 'boss', boss_duration: 1, boss_timeline: [[1, damage]],
+    boss_official: [{ identifier: 4000, operator_name: name, char_id, player: 1, damage }],
+  });
+  const cap = buildTestCaptureState();
+  const defeated = { ...cap.boss!, hp: 0, hpPct: 0, maxHp: 977996, teamDamage: 977996,
+    players: [{ ...cap.boss!.players[0], damage: 977996, sharePct: 100 }] };
+  const render = (round: number, current: { phase: string }, boss = defeated) => renderToStaticMarkup(createElement(MobileSecondScreen, {
+    lan: { status: 'connected', payload: { hostKind: 'android', status: 'running', reportEnded: false,
+      mobileCapture: { ...cap, matchSerial: 810, round, phase: round === 14 ? 'boss' : current.phase, boss },
+      report: {
+      capture: { match: 810, round, self: 1, phase: round === 14 ? 'boss' : current.phase }, players: { 1: '一席', 2: '二席' },
+      battle_config: { mode_id: 'mode_multi_hard' }, defeated_boss_rounds: [14],
+      rounds: { 14: row('空弦', 'char_332_archet', 977996), 15: current },
+    } } } as never, onDisconnect: () => {},
+  })).split('<div class="ms-tab-pane" hidden');
+  const prep = { phase: 'special_prep' };
+  assert.match(render(14, prep)[0], /实时伤害排行.*空弦/);
+  const [overview, ...history] = render(15, prep);
+  assert.doesNotMatch(overview, /实时伤害排行|HP 0%|97\.8万/);
+  assert.match(history.join(''), /97\.8万/);
+  const unnamed = (damage: number) => ({ phase: 'boss', boss_duration: 1, boss_damage: { 1: damage } });
+  for (const damage of [0, 1500]) {
+    assert.doesNotMatch(render(15, unnamed(damage))[0], /HP 0%|97\.8万|空弦/);
+  }
+  const fresh = { ...defeated, teamDamage: 1500, hp: 98500, maxHp: 100000, hpPct: 98,
+    players: [{ ...defeated.players[0], damage: 1500 }] };
+  assert.match(render(15, unnamed(1500), fresh)[0], /HP 98%.*1,500/);
+  const [first] = render(15, row('蓝毒', 'char_129_bluep', 1500));
+  assert.match(first, /实时伤害排行.*蓝毒/);
+  assert.doesNotMatch(first, /97\.8万|空弦/);
+  const six = { ...unnamed(1500), boss_official: [10, 20, 30, 40, 50, 1350].map((damage, i) => ({
+    identifier: 4000 + i, char_id: `char_fixture_${i}`, operator_name: `干员${i}`, player: 1, damage,
+  })) };
+  const ranked = render(15, six)[0].split('实时伤害排行').at(-1)!;
+  assert.match(ranked, /#1<\/small>.*?干员5.*?1,350/);
+  assert.doesNotMatch(ranked, /干员0/);
+  assert.match(render(14, prep)[0], /实时伤害排行.*空弦/);
 });
 
 test('MobileSeatCards and MobileSecondScreen render 4-state prep badges only in live prep and exit on combat/ended', () => {

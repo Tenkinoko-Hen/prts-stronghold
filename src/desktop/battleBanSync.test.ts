@@ -14,6 +14,7 @@ import {
   deriveBanScanDisplay,
   evaluateOcrSyncTransition,
   isUnverifiedAutoScanningState,
+  mergeSessionBans,
   normalizeBanSignature,
   readLightBattleSyncMeta,
   reconcileLiveGuideRound,
@@ -51,6 +52,34 @@ test('同局禁选的缺项、局部回填、明确零禁选和未知字段分�
   assert.equal(resolvePacketSyncSnapshot({ report, status: 'listening', reportRun: 2, reportEnded: true }).matchKey, '');
 });
 
+test('单人攻略同步：同局缺牌池帧不能复活公共池误禁，换局或退出才清空证据', () => {
+  const names = new Set<string>();
+  let previous = '';
+  let fields = {};
+  const accept = (match: number, withPool = false, reportEnded = false) => {
+    const report = {
+      capture: { match, round: 5, self: 1 }, players: { 1: '' }, rounds: { 5: { phase: 'prep' } },
+      battle_config: { mode_id: 'mode_single_7', raw_banned_units: [220, '砾'] },
+      ...(withPool ? { deck_pool: { operators: [
+        { char_id: 'char_325_bison', name: '拜松', tier: 1, total_copies: 12, remaining: 9, taken_total: 3 },
+      ] } } : {}),
+    };
+    const decision = resolvePacketSyncSnapshot({ report, status: 'listening', reportRun: 2, reportEnded });
+    const changed = !!previous && !samePacketSession(previous, decision.matchKey);
+    previous = decision.matchKey;
+    const next = mergeSessionBans(fields, names, decision, decision.hasLivePacketMatch, changed);
+    fields = next;
+    return next.operators;
+  };
+  assert.deepEqual(accept(56), ['拜松', '砾']);
+  assert.deepEqual(accept(56, true), ['砾']);
+  assert.deepEqual(accept(56), ['砾']);
+  assert.deepEqual(accept(57), ['拜松', '砾']);
+  assert.deepEqual(accept(57, true), ['砾']);
+  assert.equal(accept(57, false, true), undefined);
+  assert.equal(names.size, 0);
+});
+
 test('同局补包保留人工增删，恢复可信空结果可清空两类，恢复不触发换阵', () => {
   const guide: CurrentGuideSyncState = {
     stage: 'detail', currentRound: 6, matchSyncId: '3:0', matchSyncSource: 'packet',
@@ -86,7 +115,9 @@ test('同一识别请求的通知与回执只消费一次，重置、抢占与�
 });
 
 // 离屏真实 React。仅注入合成协议和 OCR 桥，不访问系统剪贴板、游戏窗口或真实战报。
-test('禁选接收器在窗口、剪贴板、快捷键、回填和换局竞态下保持同一生效结果，旧壳 HUD 和保存同步', () => {
+test('禁选接收器在窗口、剪贴板、快捷键、回填和换局竞态下保持同一生效结果，旧壳 HUD 和保存同步 [electron]', {
+  skip: process.env.PRTS_ELECTRON_TESTS !== '1' && 'electron (run npm run test:electron)',
+}, () => {
   const renderer = String.raw`
     import React, { act } from 'react';
     import { createRoot } from 'react-dom/client';
@@ -240,6 +271,14 @@ test('禁选接收器在窗口、剪贴板、快捷键、回填和换局竞态�
       await render(combat);
       await render({...draft,reportRun:2});
       check(history.at(-1).newMatch && guide.stage==='picker','draft after worker restart');
+
+      const solo=packet(56,5,{mode_id:'mode_single_7',raw_banned_units:[220,'砾']});
+      await render(solo);
+      check(ops()==='拜松/砾','initial grouped bans');
+      await render({...solo,report:{...solo.report,deck_pool:{operators:[
+        {char_id:'char_325_bison',name:'拜松',tier:2,total_copies:12,remaining:9,taken_total:3}
+      ]}}});
+      check(ops()==='砾','public pool evidence did not clear stale guide ban');
 
       let pushHud;
       const hud={open:true,locked:false,status:'listening',guide:{round:1},report:combat.report};

@@ -435,7 +435,9 @@ test('报名资格和未分码 403 保留登录及其他奖品，账号级 403 �
   assert.deepEqual(feed.snapshot().activities, []);
 });
 
-test('双中心真实 Hook：切号和联网、15m/5m 冷却、禁用静默、错峰开奖与挂起恢复', t => {
+test('双中心真实 Hook：切号和联网、15m/5m 冷却、禁用静默、错峰开奖与挂起恢复 [electron]', {
+  skip: process.env.PRTS_ELECTRON_TESTS !== '1' && 'electron (run npm run test:electron)',
+}, t => {
   const probe = String.raw`
     import React, { act, useState, useCallback } from 'react';
     import { createRoot } from 'react-dom/client';

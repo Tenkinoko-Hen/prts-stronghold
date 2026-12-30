@@ -605,10 +605,10 @@ final class BattleCaptureState {
             interrupted = !raw.isEmpty();
         }
 
-        void observe(long time, long total, boolean authoritative) {
+        void observe(long time, long total, boolean confirmed) {
             if (interrupted) {
                 long[] last = raw.get(raw.size() - 1);
-                if (!authoritative || time <= last[0] || total < last[1]) return;
+                if (!confirmed || time <= last[0] || total < last[1]) return;
                 if (time - last[0] > 10) gaps.add(time);
                 interrupted = false;
             }
@@ -744,7 +744,7 @@ final class BattleCaptureState {
             return Math.max(1.0, (endSeq() - originSeq()) / 10.0);
         }
 
-        void noteProgress(long now, boolean ranked, boolean authoritative) {
+        void noteProgress(long now, boolean ranked, int downlinkSeq) {
             long rank = 0, sent = 0, runtime = 0;
             for (int i = 2; i < official.size(); i += 3) rank += official.get(i);
             for (int damage : uplink.values()) sent += damage;
@@ -753,6 +753,10 @@ final class BattleCaptureState {
             long total = Math.max(Math.max(rank, sent), Math.max(runtime, dealt));
             List<long[]> raw = timeline.raw;
             timeline.align(originSeq() * 10L, killSeq * 10L);
+            // 已知血池只认当步余血；局部榜和未来 341 都不能改写恢复点。
+            boolean confirmed = downlinkSeq > 0 && downlinkSeq <= 36000 && (killSeq == 0 || downlinkSeq <= killSeq)
+                && (bossMaxHp > 0 ? !ranked : ranked);
+            if (confirmed) total = ranked ? rank : dealt;
             if (killSeq > 0 && maxStepSeq > killSeq) {
                 if (ranked && (rankOrder >> 32) > killSeq) {
                     // 结算榜仅补正累计值，不参与击破前的峰值竞争。
@@ -764,10 +768,10 @@ final class BattleCaptureState {
             }
             if (total <= 0 || (killSeq > 0 && !raw.isEmpty() && total <= raw.get(raw.size() - 1)[1])) return;
             if (bossCombatStartMs == 0) bossCombatStartMs = now;
-            int step = killSeq > 0 ? killSeq : maxStepSeq;
+            int step = confirmed ? downlinkSeq : killSeq > 0 ? killSeq : maxStepSeq;
             long end = bossCombatEndMs > 0 ? bossCombatEndMs : now;
             long time = step > 0 ? step * 10L : Math.round(Math.max(0L, end - bossCombatStartMs) / 10.0);
-            timeline.observe(time, total, authoritative && (!ranked || rank > 0));
+            timeline.observe(time, total, confirmed);
         }
 
         void putTimeline(JSONObject row) throws org.json.JSONException {
@@ -2663,6 +2667,31 @@ final class BattleCaptureState {
         return bannedFallback;
     }
 
+    private static boolean isSoloMode(String mode) {
+        return mode.startsWith("mode_single_") || "mode_solo_stage".equals(mode) || "mode_training_2".equals(mode);
+    }
+
+    private static List<String> cardCovenants(int ident, StrongholdWireDecoder.SquadSlot own) {
+        List<String> covenants = new ArrayList<>();
+        if (own != null) for (String id : own.bonds) {
+            String name = StrongholdEnemyCatalog.covenantName(id);
+            if (name != null && !covenants.contains(name)) covenants.add(name);
+        }
+        return covenants.isEmpty() ? StrongholdEnemyCatalog.covenantsForIdent(ident) : Collections.unmodifiableList(covenants);
+    }
+
+    private static boolean explicitlyBlocked(StrongholdWireDecoder.SquadSlot own, List<String> covenants) {
+        return (own != null && own.isBanned) || (!covenants.isEmpty() && bannedCovenants.containsAll(covenants));
+    }
+
+    // 单人牌库由本席开放槽和已购棋子构成；仅有目录条目不能证明本局可抽。
+    private static boolean soloDrawable(int ident, String name, Set<String> seenCards) {
+        String charId = StrongholdEnemyCatalog.charIdForIdent(ident);
+        StrongholdWireDecoder.SquadSlot own = matchOwnSquadSlot(selfSeat, charId,
+            StrongholdEnemyCatalog.chessIdForIdent(ident), name);
+        return (own != null || seenCards.contains(charId)) && !explicitlyBlocked(own, cardCovenants(ident, own));
+    }
+
     // Resolve the few actual cards on shelf/roster updates, never in the draw loop.
     private static ShopGoodSnapshot shopGood(int slot, int price, int ident) {
         String[] meta = resolvePieceMeta(selfSeat, ident, true);
@@ -2671,16 +2700,15 @@ final class BattleCaptureState {
             || !StrongholdEnemyCatalog.trapIdForIdent(ident).isEmpty();
         if (equip) return new ShopGoodSnapshot(slot, price, ident, false, meta[1], meta[0], meta[2], true);
         StrongholdWireDecoder.SquadSlot own = matchOwnSquadSlot(selfSeat, meta[1], meta[0], meta[2]);
-        List<String> covenants = new ArrayList<>();
-        if (own != null) for (String id : own.bonds) {
-            String name = StrongholdEnemyCatalog.covenantName(id);
-            if (name != null && !covenants.contains(name)) covenants.add(name);
-        }
-        if (covenants.isEmpty()) covenants.addAll(StrongholdEnemyCatalog.covenantsForIdent(ident));
+        List<String> covenants = cardCovenants(ident, own);
         boolean unavailable = own != null && own.isBanned;
-        for (List<Integer> ids : rawBans.values()) if (ids.contains(ident)) { unavailable = true; break; }
+        if (isSoloMode(modeId)) {
+            unavailable = explicitlyBlocked(own, covenants);
+        } else {
+            for (List<Integer> ids : rawBans.values()) if (ids.contains(ident)) { unavailable = true; break; }
+        }
         return new ShopGoodSnapshot(slot, price, ident, false, meta[1], meta[0], meta[2], false,
-            Collections.unmodifiableList(covenants), unavailable);
+            covenants, unavailable);
     }
 
     private static void refreshShopGoods() {
@@ -3161,7 +3189,7 @@ final class BattleCaptureState {
                             if (bossCombatEndMs == 0) bossCombatEndMs = now;
                         }
                         bossFrames.liveHp = defeatedBossRounds.contains(bossRoundNumber) ? 0 : hp;
-                        bossFrames.noteProgress(now, false, bossMaxHp > 0);
+                        bossFrames.noteProgress(now, false, step.seq);
                         changed = true;
                     }
                     if (group == 1 || group == 2) {
@@ -3187,11 +3215,11 @@ final class BattleCaptureState {
                     }
                     bossFrames.official = p;
                     bossFrames.rankOrder = order;
-                    bossFrames.noteProgress(now, true, true);
+                    bossFrames.noteProgress(now, true, step.seq);
                     changed = true;
                 }
             }
-            if (uplink && stepHadDamage) bossFrames.noteProgress(now, false, false);
+            if (uplink && stepHadDamage) bossFrames.noteProgress(now, false, 0);
             if (!uplink && step.seq > 0 && step.seq <= 36000 && !stepHadDamage
                     && (stepProvedZeroDamage
                         || (bossFrames.combatStartSeq == 0 && step.seq <= 30)
@@ -3206,8 +3234,7 @@ final class BattleCaptureState {
         positions.putAll(ev.positions);
         posMeta.putAll(ev.posMeta);
         // 仅已确认的单人模式可回退到 1P；多人局首个 306 可能来自队友。
-        if (selfSeat == 0 && ev.pieceIds.containsKey(1) && (modeId.startsWith("mode_single_")
-                || "mode_solo_stage".equals(modeId) || "mode_training_2".equals(modeId))) {
+        if (selfSeat == 0 && ev.pieceIds.containsKey(1) && isSoloMode(modeId)) {
             assignSelfSeat(1);
         }
         boolean changed = false;
@@ -3534,7 +3561,7 @@ final class BattleCaptureState {
                 changed = true;
             }
             bossLastMs = now;
-            if (bossRoundNumber > 0 && currentRound == bossRoundNumber) bossFrames.noteProgress(now, false, true);
+            if (bossRoundNumber > 0 && currentRound == bossRoundNumber) bossFrames.noteProgress(now, false, 0);
             long curSec = (bossLastMs - bossStartMs) / 1000L;
             if (curSec != prevSec) changed = true;
         }
@@ -4395,11 +4422,22 @@ final class BattleCaptureState {
             obj.put("banned_bonds", new JSONArray(bannedIds));
             List<String> operators = new ArrayList<>();
             JSONArray units = new JSONArray();
+            boolean solo = isSoloMode(modeId);
+            Set<String> seenCards = new HashSet<>();
+            if (solo && !rawBans.isEmpty()) {
+                for (ShopGoodSnapshot good : selfShopGoods) if (!good.isEquip) seenCards.add(good.charId);
+                for (int ident : pieceHistoryBySeat.getOrDefault(selfSeat, Collections.emptyMap()).values()) {
+                    seenCards.add(StrongholdEnemyCatalog.charIdForIdent(ident));
+                }
+                seenCards.remove("");
+            }
             for (Map.Entry<String, List<Integer>> row : rawBans.entrySet()) {
                 units.put(new JSONObject().put("bond_id", row.getKey()).put("chess_identifiers", new JSONArray(row.getValue())));
                 for (int id : row.getValue()) {
                     String name = StrongholdEnemyCatalog.nameForIdent(id);
-                    if (name != null && !name.isEmpty() && !operators.contains(name)) operators.add(name);
+                    if (!name.isEmpty() && !operators.contains(name) && !(solo && soloDrawable(id, name, seenCards))) {
+                        operators.add(name);
+                    }
                 }
             }
             obj.put("rawBannedUnits", units);

@@ -7,6 +7,10 @@ const { setTimeout: wait } = require('node:timers/promises');
 
 if (!process.versions.electron) {
   function runElectron(t, probe) {
+    if (probe && process.env.PRTS_ELECTRON_TESTS !== '1') {
+      t.skip('electron (run npm run test:electron)');
+      return;
+    }
     const work = path.resolve(__dirname, '../work');
     fs.mkdirSync(work, { recursive: true });
     const dir = fs.mkdtempSync(path.join(work, 'ann-'));

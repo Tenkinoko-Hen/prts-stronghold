@@ -1,6 +1,7 @@
 // 青逝痕 Tenkinoko 制作
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { extractRawBannedOperators } from './battleReportData';
+import { extractRawBannedOperators, soloDrawEvidence } from './battleReportData';
+import { isSoloMode, readDeckPool, readSeatLineups } from './combatTelemetry';
 import {
   matchesConfirmedBans, mergePacketBanFields, OcrReceiptGuard, reportBanFields,
   sameCovenantSet, sameOperatorSet, samePacketSession, type PacketBanFields,
@@ -20,6 +21,7 @@ export interface LightBattleSyncMeta {
   mode: string;
   bannedCovenants: string[];
   bannedOperators: string[];
+  drawableNames?: Set<string>;
   hasMatchActivity: boolean;
 }
 
@@ -101,6 +103,7 @@ export interface PacketSyncDecision {
   liveRoundConfirmed: boolean;
   shouldPauseAutoPoll: boolean;
   banFields?: PacketBanFields;
+  drawableNames?: Set<string>;
 }
 
 const asObject = (value: unknown): Record<string, unknown> | null =>
@@ -129,6 +132,9 @@ export function readLightBattleSyncMeta(rawReport: unknown): LightBattleSyncMeta
   const mode = typeof config?.mode_id === 'string' ? config.mode_id.slice(0, 200) : '';
   const bannedCovenants = mapBannedBondsToCovenants(config?.banned_bonds);
   const { bannedOperators, bannedCharIds } = extractRawBannedOperators(root, selfSeat);
+  const drawableNames = (isSoloMode(mode) || (!mode && root.deck_pool))
+    ? soloDrawEvidence({ mode, self: selfSeat, bannedCovenants, deckPool: readDeckPool(root.deck_pool),
+        lineups: readSeatLineups(root.lineups, current) })?.names : undefined;
 
   let latestRound: number | null = null;
   let latestRoundSettled = false;
@@ -185,7 +191,8 @@ export function readLightBattleSyncMeta(rawReport: unknown): LightBattleSyncMeta
     ...(matchEnded ? { matchEnded: true } : {}),
     mode,
     bannedCovenants,
-    bannedOperators,
+    bannedOperators: drawableNames ? bannedOperators.filter(name => !drawableNames.has(normalizeOperatorName(name))) : bannedOperators,
+    ...(drawableNames?.size ? { drawableNames } : {}),
     hasMatchActivity,
   };
 }
@@ -247,7 +254,19 @@ export function resolvePacketSyncSnapshot(
     liveRoundConfirmed: isLiveMatch ? liveRoundConfirmed : false,
     shouldPauseAutoPoll,
     ...(isLiveMatch ? { banFields } : {}),
+    ...(isLiveMatch && meta?.drawableNames ? { drawableNames: meta.drawableNames } : {}),
   };
+}
+
+export function mergeSessionBans(previous: PacketBanFields, drawableNames: Set<string>,
+  decision: PacketSyncDecision, active: boolean, changed: boolean) {
+  if (changed || !active) drawableNames.clear();
+  if (!active) return {};
+  decision.drawableNames?.forEach(name => drawableNames.add(name));
+  const fields = mergePacketBanFields(changed ? {} : previous, decision.banFields ?? {});
+  if (!drawableNames.size || !fields.operators?.length) return fields;
+  const operators = fields.operators.filter(name => !drawableNames.has(normalizeOperatorName(name)));
+  return operators.length === fields.operators.length ? fields : { ...fields, operators };
 }
 
 export type OcrVisualStage = 'none' | 'detected' | 'scanning';
@@ -979,6 +998,7 @@ export function useBattleBanSync(
   const resetEpochRef = useRef(0);
   const guardRef = useRef(new OcrReceiptGuard());
   const packetFieldsRef = useRef<PacketBanFields>({});
+  const drawableNamesRef = useRef(new Set<string>());
   const restoredRef = useRef<BanSyncPayload | null>(null);
   const previewRef = useRef<CovenantOcrState | null>(null);
   const enteredAfterExitRef = useRef(false);
@@ -1039,7 +1059,6 @@ export function useBattleBanSync(
       if (changed) lastStableOcrRef.current = null;
     }
     if (changed) {
-      packetFieldsRef.current = {};
       restoredRef.current = null;
       appliedOcrRef.current = appliedPacketRef.current = '';
       prevSyncSourceRef.current = null;
@@ -1059,9 +1078,8 @@ export function useBattleBanSync(
       void ocrApi?.setAutoPoll(!shouldPauseAutoPoll).catch(() => {});
     }
 
-    const fields = packetFieldsRef.current = active
-      ? mergePacketBanFields(packetFieldsRef.current, decision.banFields ?? {})
-      : packetFieldsRef.current;
+    const fields = mergeSessionBans(packetFieldsRef.current, drawableNamesRef.current, decision, active, changed);
+    packetFieldsRef.current = fields;
     const packetConfirmsBans = active && (fields.covenants !== undefined || fields.operators !== undefined);
     // Keep a legitimate scan for a missing category. Never infer a zero from
     // the round number, a driver's presence, or a temporarily missing field.
@@ -1406,6 +1424,7 @@ export function useBattleBanSync(
     restoredRef.current = previewRef.current = null;
     lastStableOcrRef.current = null;
     packetFieldsRef.current = {};
+    drawableNamesRef.current.clear();
     enteredAfterExitRef.current = false;
     lastRoundRef.current = null;
     clearChoreographyTimers();

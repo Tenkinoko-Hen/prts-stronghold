@@ -15,6 +15,10 @@ const list = (...announcements: Announcement[]) => Response.json({ announcements
 const noop = () => {};
 
 function runProbe(t: TestContext, probe: string) {
+  if (process.env.PRTS_ELECTRON_TESTS !== '1') {
+    t.skip('electron (run npm run test:electron)');
+    return;
+  }
   const bundle = buildSync({
     stdin: { contents: probe, loader: 'tsx', resolveDir: import.meta.dirname },
     bundle: true, write: false, format: 'iife', jsx: 'automatic', loader: { '.css': 'empty' },
@@ -23,7 +27,9 @@ function runProbe(t: TestContext, probe: string) {
   createRequire(import.meta.url)('../../tests/announcement-center-ui.test.cjs')(t, bundle.outputFiles[0].text);
 }
 
-test('广场公告真实 Hook：活动仅展示外链，更新可下载，跨标签切号、清空和会话过期只请求公告', t => {
+test('广场公告真实 Hook：活动仅展示外链，更新可下载，跨标签切号、清空和会话过期只请求公告 [electron]', {
+  skip: process.env.PRTS_ELECTRON_TESTS !== '1' && 'electron (run npm run test:electron)',
+}, t => {
   runProbe(t, String.raw`
     import { act, useState } from 'react';
     import { createRoot } from 'react-dom/client';
@@ -77,7 +83,9 @@ test('广场公告真实 Hook：活动仅展示外链，更新可下载，跨标
   `);
 });
 
-test('客户端公告真实 Hook：切窗静默、前台 15 分钟、开窗成功后 5 分钟，手动刷新和恢复联网立即生效', t => {
+test('客户端公告真实 Hook：切窗静默、前台 15 分钟、开窗成功后 5 分钟，手动刷新和恢复联网立即生效 [electron]', {
+  skip: process.env.PRTS_ELECTRON_TESTS !== '1' && 'electron (run npm run test:electron)',
+}, t => {
   runProbe(t, String.raw`
     import { act, useState } from 'react';
     import { createRoot } from 'react-dom/client';

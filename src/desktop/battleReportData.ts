@@ -4,6 +4,10 @@ import reportEnemyNames from '../mobile/reportEnemyNames.json';
 import { getActiveSeasonCatalog } from '../data/seasonCatalog';
 import strongholdChessCatalogJson from '../data/strongholdChessCatalog.json';
 import {
+  bossHits,
+  explicitlyOpen,
+  hasDrawEvidence,
+  isSoloDeck,
   isSoloMode,
   readBossRoundCurves,
   readCombatTelemetry,
@@ -436,30 +440,6 @@ export function groupEnemyOutcomes(enemies: EnemyOutcome[]): EnemyOutcome[] {
     }
   }
   return [...byId.values()].sort((a, b) => b.count - a.count || a.id.localeCompare(b.id));
-}
-
-function bossHits(value: unknown, official: boolean): BossHit[] {
-  return array(value).flatMap(value => {
-    const row = object(value);
-    const player = seat(row?.player);
-    const rawIdentifier = row?.[official ? 'identifier' : 'attacker'];
-    const identifier = official
-      ? number(rawIdentifier)
-      : (typeof rawIdentifier === 'number' && Number.isFinite(rawIdentifier) && rawIdentifier >= -1 ? rawIdentifier : null);
-    const damage = number(row?.damage);
-    if (player === null || identifier === null || damage === null) return [];
-    const isEnv = !official && identifier === -1;
-    const charId = text(row?.char_id) || (isEnv ? '__env__' : '');
-    const operatorName = text(row?.operator_name) || (isEnv ? '灼燃/策略效果' : '');
-    return [{
-      seat: player,
-      identifier,
-      source: official ? null : number(row?.source),
-      damage,
-      ...(charId ? { charId } : {}),
-      ...(operatorName ? { operatorName } : {}),
-    }];
-  });
 }
 
 function readSeatIntMap(value: unknown): Partial<Record<ReportSeat, number>> | undefined {
@@ -1000,6 +980,7 @@ export function readBattleReport(input: unknown, options?: ReadBattleReportOptio
     }
   }
   const deckPool = readDeckPool(root.deck_pool);
+  if (deckPool) deckPool.isSingle = isSoloDeck(mode, deckPool);
   const telemetry = readCombatTelemetry(root.telemetry) ?? readBossRoundCurves(rounds, mode);
   const selfOperatorPeaks: SelfOperatorPeak[] = array(root.self_operator_peaks ?? root.selfOperatorPeaks).flatMap(item => {
     const row = object(item);
@@ -1170,7 +1151,45 @@ export function readBattleReport(input: unknown, options?: ReadBattleReportOptio
     deckPool,
     telemetry,
   }, options);
-  return root.deck_pool == null ? withFallbackDeckPool(report, players) : report;
+  return reconcileSoloBans(root.deck_pool == null ? withFallbackDeckPool(report, players) : report);
+}
+
+function allBondsBanned(name: string, bonds: string[], banned: string[]) {
+  const actual = bonds.length ? bonds : getActiveSeasonCatalog().operatorByName.get(name)?.covenants;
+  return !!actual?.length && actual.every(c => banned.includes(c));
+}
+
+// 300 分组禁选可能包含本局仍能抽到的公共池干员。单帧与同局补包使用同一份证据。
+export function soloDrawEvidence(report: Pick<BattleReport, 'mode' | 'self' | 'deckPool' | 'lineups' | 'bannedCovenants'>) {
+  const pool = report.deckPool;
+  if (!(pool ? isSoloDeck(report.mode, pool) : isSoloMode(report.mode))) return null;
+  const seat = report.self ?? 1;
+  const squad = report.lineups[seat]?.squad ?? [];
+  const blocked = new Set(squad.filter(slot => slot.isBanned).map(slot => slot.charId));
+  const open = new Set<string>();
+  const names = new Set<string>();
+  const add = (op: { charId: string; name: string; covenants: string[] }) => {
+    if (blocked.has(op.charId)) return;
+    const bonds = op.covenants.length ? op.covenants : squad.find(slot => slot.charId === op.charId)?.covenants ?? [];
+    const name = op.name === op.charId ? resolveOperatorNameFromCatalog(op.charId) : op.name;
+    if (allBondsBanned(name, bonds, report.bannedCovenants)) return;
+    open.add(op.charId);
+    names.add(normalizeOperatorName(name) || name);
+  };
+  for (const slot of squad) if (slot[explicitlyOpen]) add(slot);
+  for (const op of pool?.operators ?? []) if (hasDrawEvidence(op, seat)) add(op);
+  return { open, names };
+}
+
+export function reconcileSoloBans(report: BattleReport): BattleReport {
+  if (!report.bannedCharIds.length && !report.bannedOperators.length) return report;
+  const evidence = soloDrawEvidence(report);
+  if (!evidence) return report;
+  const { open, names } = evidence;
+  const bannedCharIds = report.bannedCharIds.filter(id => !open.has(id));
+  const bannedOperators = report.bannedOperators.filter(name => !names.has(normalizeOperatorName(name) || name));
+  return bannedCharIds.length === report.bannedCharIds.length && bannedOperators.length === report.bannedOperators.length
+    ? report : { ...report, bannedCharIds, bannedOperators };
 }
 
 export function withFallbackDeckPool(report: BattleReport, players?: ObjectData): BattleReport {
@@ -1377,8 +1396,8 @@ export function extractRawBannedOperators(
         if (!slot || (slot.is_banned ?? slot.isBanned) !== false) continue;
         const cid = text(slot.char_id ?? slot.charId);
         const covenants = mapBannedBondsToCovenants(slot.bonds);
-        if (covenants.length && covenants.every(c => banned.includes(c))) continue;
         const name = text(slot.name) || resolveOperatorNameFromCatalog(cid);
+        if (allBondsBanned(name, covenants, banned)) continue;
         bannedCharIds.delete(cid);
         bannedOperators.delete(normalizeOperatorName(name) || name);
       }
@@ -2465,6 +2484,11 @@ export function defaultBossRound(report: BattleReport | undefined): number {
     if (row?.bossEnded || row?.phase === 'boss' || report?.current === r) return r;
   }
   return candidates[0] ?? 14;
+}
+
+// 实时界面跟随当前首领轮；历史复盘仍优先打开已有伤害的轮次。
+export function liveBossRound(report: BattleReport, current: number): number {
+  return reportBossRounds(report).includes(current) ? current : defaultBossRound(report);
 }
 
 interface Metric { value: number; quality?: 'partial' | 'estimated' | 'minimum' }

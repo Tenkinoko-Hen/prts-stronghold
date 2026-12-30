@@ -27,6 +27,13 @@ public static class DrawerFrame {
 '@
 `;
 
+function parseFrame(stdout) {
+  const coords = stdout.trim().split(/\s+/).map(Number);
+  const [x, y, r, b, wx, wy, wr, wb] = coords;
+  return coords.length === 8 && coords.every(Number.isSafeInteger)
+    && r > x && b > y && wr > wx && wb > wy ? coords : null;
+}
+
 function measure(win) {
   const handle = win.getNativeWindowHandle();
   const hwnd = handle.length === 8 ? handle.readBigUInt64LE() : handle.readUInt32LE();
@@ -34,10 +41,9 @@ function measure(win) {
   return new Promise(resolve => {
     execFile(exe, ['-NoProfile', '-NonInteractive', '-Command', `${probe}[DrawerFrame]::Read(${hwnd})`],
       { windowsHide: true, timeout: 4000 }, (error, stdout) => {
-        const coords = stdout.trim().split(/\s+/).map(Number);
-        resolve(!error && coords.length === 8 && coords.every(Number.isInteger) ? coords : null);
+        resolve(error ? null : parseFrame(stdout));
       });
   });
 }
 
-module.exports = { measure };
+module.exports = { measure, parseFrame };

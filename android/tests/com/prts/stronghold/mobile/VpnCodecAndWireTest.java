@@ -404,6 +404,56 @@ public final class VpnCodecAndWireTest {
         BattleCaptureState.resetMatch();
     }
 
+    private static void testSoloPublicShop() throws Exception {
+        StrongholdEnemyCatalog.loadStrongholdCatalogJson(new String(Files.readAllBytes(
+            Paths.get("electron/prts_battle_core/stronghold_catalog.json")), StandardCharsets.UTF_8));
+        StrongholdEnemyCatalog.loadOperatorReferenceJson(new String(Files.readAllBytes(
+            Paths.get("src/data/operatorReference.json")), StandardCharsets.UTF_8));
+        java.util.Set<String> empty = Collections.emptySet();
+        for (String mode : new String[]{"mode_single_7", "mode_single_9", "mode_multi_hard"}) {
+            for (int id : new int[]{220, 132}) {
+                String name = id == 220 ? "拜松" : "哈洛德";
+                List<String> bonds = id == 220 ? Arrays.asList("yanShip", "steadShip") : Arrays.asList("victoriaShip", "kjeragShip");
+                for (String state : new String[]{"shelf", "disabled", "allBonds", "open", "owned", "missing"}) {
+                    BattleCaptureState.resetMatch();
+                    BattleCaptureState.setStatus(true, "running", "");
+                    StrongholdWireDecoder.Event event = new StrongholdWireDecoder.Event("phase");
+                    event.messageId = 300; event.selfUid = 1; event.round = 5; event.phase = "prep";
+                    event.modeId = mode; event.stageSeed = 777; event.ownBansReceived = true;
+                    event.bannedUnits.put(bonds.get(0), Collections.singletonList(id));
+                    event.bannedBonds.add(bonds.get(0));
+                    if ("allBonds".equals(state)) event.bannedBonds.add(bonds.get(1));
+                    if ("open".equals(state) || "disabled".equals(state)) {
+                        event.squadSlotsBySeat.put(1, Collections.singletonList(new StrongholdWireDecoder.SquadSlot(
+                            StrongholdEnemyCatalog.chessIdForIdent(id), StrongholdEnemyCatalog.charIdForIdent(id),
+                            "", "", "", "", 0, 1, 1, bonds, "disabled".equals(state))));
+                    }
+                    if ("owned".equals(state)) event.pieceIds.put(1, Collections.singletonMap(99, id + 1));
+                    boolean shelf = Arrays.asList("shelf", "disabled", "allBonds").contains(state);
+                    if (shelf) event.shopGoodsBySeat.put(1, Collections.singletonList(new int[]{0, 1, id, 0}));
+                    BattleCaptureState.accept(event);
+                    boolean blocked = mode.startsWith("mode_multi_") || Arrays.asList("disabled", "allBonds", "missing").contains(state);
+                    String label = mode + "/" + name + "/" + state;
+                    JSONObject json = snapshot();
+                    check(json.getJSONArray("rawBannedUnits").getJSONObject(0).getJSONArray("chess_identifiers").getInt(0) == id,
+                        "retain grouped ban " + label);
+                    check(json.getJSONArray("bannedOperators").similar(blocked ? new JSONArray().put(name) : new JSONArray()),
+                        "effective ban " + label);
+                    if (!shelf) continue;
+                    BattleCaptureState.TelemetrySnapshot snap = BattleCaptureState.buildTelemetrySnapshot();
+                    check(snap.selfShopGoods.get(0).unavailable == blocked, "native shelf " + label);
+                    JSONObject rules = new JSONObject().put("matchSerial", snap.matchId)
+                        .put("bannedCovenants", json.getJSONArray("bannedCovenants"))
+                        .put("bannedOperators", json.getJSONArray("bannedOperators"));
+                    check(OverlayService.computeShopHighlights(snap, Collections.singleton(name), empty, empty, empty,
+                        empty, true, true, true, empty, new OverlayService.ShopRules(rules)).isEmpty() == blocked,
+                        "effective highlights " + label);
+                }
+            }
+        }
+        BattleCaptureState.resetMatch();
+    }
+
     private static void testShopSnapshotDelivery() throws Exception {
         // JVM 的 android.jar 不运行主线程；核实真实入口在节流前已接收该帧，不能只检查手动取出的快照。
         java.lang.reflect.Field frames = OverlayService.class.getDeclaredField("frames");
@@ -2001,6 +2051,7 @@ public final class VpnCodecAndWireTest {
         testDuoSkippedAssistLastHpCostAndMidMatchSelfSeat();
         testPrepTrace(f306);
         testBossHitAttribution();
+        testSoloPublicShop();
         testBossTimelineLimit();
         testBossGap();
         testBossPeakWindow();
@@ -2940,6 +2991,12 @@ public final class VpnCodecAndWireTest {
     private static void testBossGap() throws Exception {
         JSONObject v = new JSONObject(new String(Files.readAllBytes(Paths.get("tests/fixtures/round-ledger-vectors.json")),
             StandardCharsets.UTF_8)).getJSONObject("bossGap");
+        checkBossGap(v, true, false);
+        checkBossGap(v, false, false);
+        checkBossGap(v, true, true);
+    }
+
+    private static void checkBossGap(JSONObject v, boolean history, boolean future) throws Exception {
         int hp = v.getInt("hp");
         BattleCaptureState.resetMatch();
         BattleCaptureState.accept(singleFrame(1, wrapFrame(302, buildMinimalSceneBody(6, 15, 20, null, 0, 0, null, hp, null))));
@@ -2950,19 +3007,37 @@ public final class VpnCodecAndWireTest {
                     hp - p.getInt(1), 100, 1, 4, -1))));
             }
             if ("before".equals(key)) {
-                BattleCaptureState.accept(singleFrame(0, hits341(105, new int[]{555922, 4, 1, 1})));
+                if (history) BattleCaptureState.accept(singleFrame(0, hits341(105, new int[]{555922, 4, 1, 1})));
                 BattleCaptureState.noteGameConnectionClosing();
                 JSONArray up = v.getJSONArray("uplink");
                 BattleCaptureState.accept(singleFrame(0, hits341(up.getInt(0), new int[]{up.getInt(1), 4, 1, 1})));
+                for (String kind : new String[]{"lateRank", history ? "leadingRank" : "partialRank"}) {
+                    JSONArray rank = v.getJSONArray(kind);
+                    BattleCaptureState.accept(singleFrame(1, wrapFrame(348, buildStep348Body(
+                        rank.getInt(0), -1, 100, 1, 4, rank.getInt(1)))));
+                }
+                BattleCaptureState.accept(singleFrame(1, wrapFrame(302,
+                    buildMinimalSceneBody(6, 15, 20, null, 0, 0, null, hp, new int[]{557576}))));
+                check(snapshot().getJSONObject("bossRounds").getJSONObject("15").getJSONArray("boss_timeline").length() == 3,
+                    "late and partial ranks and unclocked runtime cannot certify the uplink");
+                BattleCaptureState.noteGameConnectionClosing();
+                if (future) {
+                    JSONArray hit = v.getJSONArray("futureHit");
+                    BattleCaptureState.accept(singleFrame(0, hits341(hit.getInt(0), new int[]{hit.getInt(1), 4, 1, 1})));
+                }
             }
         }
         JSONObject row = snapshot().getJSONObject("bossRounds").getJSONObject("15");
         check(row.getJSONArray("boss_timeline").length() == 5 && row.getJSONArray("boss_gaps").getDouble(0) == 15.6
-            && row.getJSONObject("boss_uplink").getInt("1") == 557576, "resume skips stale uplink point, not the hit");
+            && row.getJSONArray("boss_timeline").getJSONArray(3).getInt(1) == 886909
+            && row.getJSONObject("boss_uplink").getInt("1") == (history ? 557576 : 1654) + (future ? 340000 : 0),
+            "resume skips stale uplink point, not the hit");
         check(row.getInt("peak_dps") == 69525 && row.getDouble("peak_dps_sec") == 7.5, "gap cannot set a new peak");
-        JSONArray burst = v.getJSONArray("burst");
-        BattleCaptureState.accept(singleFrame(1, wrapFrame(348, buildStep348Body(burst.getInt(0),
-            hp - burst.getInt(1), 100, 1, 4, -1))));
+        for (String kind : new String[]{"afterRank", "burst"}) {
+            JSONArray burst = v.getJSONArray(kind);
+            BattleCaptureState.accept(singleFrame(1, wrapFrame(348, buildStep348Body(burst.getInt(0),
+                hp - burst.getInt(1), 100, 1, 4, -1))));
+        }
         row = snapshot().getJSONObject("bossRounds").getJSONObject("15");
         check(row.getInt("peak_dps") == 100000 && row.getDouble("peak_dps_sec") == 16.6, "full post-gap burst");
         BattleCaptureState.resetMatch();

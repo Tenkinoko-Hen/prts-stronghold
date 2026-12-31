@@ -32,6 +32,7 @@ import {
   operatorRateForCaliber,
   telemetryDamage,
   telemetryDuration,
+  telemetryRates,
   SCOPE_LABELS,
   type CombatTelemetrySnapshot,
   type EquipUnit,
@@ -54,7 +55,7 @@ import {
   PRTS_FONT_SANS,
   type ThemeChartPalette,
 } from './prtsChartKit';
-import { bossRemainderDisplay, bossRemainderTitle, computeTelemetryAllocatedRows } from './bossAttribution';
+import { bossRemainderDisplay, bossRemainderTitle, computeTelemetryAllocatedRows, observedBossHp } from './bossAttribution';
 import { useChartFontScale, useChartHostWidth } from './useChartViewport';
 
 const secFmt = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
@@ -167,6 +168,14 @@ export function buildDpsAreaChartModel(
   recordedPeak?: DpsSeriesPoint,
 ): DpsAreaChartModel {
   const series = normalizeDpsTimeline(timeline, protocol);
+  return dpsAreaChart(series, targetBuckets, recordedPeak);
+}
+
+function dpsAreaChart(
+  series: ReturnType<typeof normalizeDpsTimeline>,
+  targetBuckets?: number,
+  recordedPeak?: DpsSeriesPoint,
+): DpsAreaChartModel {
   const sorted = series.samples;
   if (!sorted.length) {
     return {
@@ -192,6 +201,8 @@ export function buildDpsAreaChartModel(
       t: Math.max(0, p.t),
       dps: Math.max(0, p.dps),
     }));
+    // 旧档的 (0, 0) 是绘图原点，不计入速率样本。
+    if (series.startsAtZero) sustainedPoints.unshift({ t: 0, dps: 0 });
     let minPixelGap = Number.POSITIVE_INFINITY;
     for (let i = 1; i < sustainedPoints.length; i++) {
       const gapPx = ((sustainedPoints[i].t - sustainedPoints[i - 1].t) / maxT) * DPS_CHART_INNER_W;
@@ -1407,7 +1418,7 @@ export function SeatLineupsStrip({ report, lineups, solo, defaultShowMicroBoard 
 }
 
 function hasDpsChart(model: DpsAreaChartModel) {
-  return model.samples.length >= 2 || (model.samples.length === 1 && model.gaps.length > 0);
+  return model.sustainedPoints.length >= 2 || (model.samples.length === 1 && model.gaps.length > 0);
 }
 
 export function buildDpsReadout(
@@ -1418,21 +1429,20 @@ export function buildDpsReadout(
 ) {
   const { protocol, attributed, total } = telemetryDamage(snapshot);
   const teamReference = seatFilter !== 'all';
-  const peak = snapshot?.peakDps !== undefined && snapshot.peakDpsSec !== undefined
-    ? { dps: snapshot.peakDps, t: snapshot.peakDpsSec } : undefined;
-  const model = buildDpsAreaChartModel(snapshot?.timeline ?? [], undefined, protocol, peak);
+  const { series, peak, lastOutput } = telemetryRates(snapshot);
+  const model = dpsAreaChart(series, undefined, peak);
   // 图内只使用绘图快照，不借用累计或个人卡片的均值。
-  const duration = snapshot?.logicSeconds;
+  const duration = snapshot && telemetryDuration(snapshot);
   const chartAvgDps = duration != null && duration > 0 ? total / duration : null;
   if (protocol && duration != null) model.maxT = Math.max(model.maxT, duration);
   const last = model.samples.at(-1);
   const noSamples = !snapshot || protocol ? null : avgDps;
-  const peakDps = last || peak ? model.peakPt.dps : noSamples;
+  const peakDps = peak?.dps ?? noSamples;
   const currentDps = live ? (model.gaps.length && last?.t !== snapshot?.timeline.at(-1)?.t ? null : last?.dps ?? noSamples)
-    : model.samples.reduce<number | null>((rate, p) => p.dps > 0 ? p.dps : rate, null);
+    : lastOutput;
   const title = teamReference ? '全队参考 DPS 走势' : live ? '实时 DPS 走势' : 'DPS 走势';
   return {
-    model, chartAvgDps, title, teamReference, attributed,
+    model, chartAvgDps, duration, title, teamReference, attributed,
     currentDps: teamReference ? null : currentDps,
     peakDps: teamReference ? null : peakDps,
   };
@@ -1542,7 +1552,7 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
   const chartSnap = nestedBoss ? activeSnap.rounds[activeBossRoundNo] ?? null : activeSnap;
   const cumulative = nestedBoss && (roundNumbers.length > 1 || !chartSnap);
   // 旧战报的根时长可能只包含部分回合，必须按实际贡献伤害的回合复核。
-  const durationSec = cumulative ? telemetryDuration(activeSnap) : activeSnap?.logicSeconds ?? null;
+  const durationSec = activeSnap && telemetryDuration(activeSnap);
   const avgDps = durationSec && durationSec > 0 ? effectiveDisplayTotal / durationSec : null;
   const activeBossRow = activeBossRoundNo !== null
     ? report.rounds.find(r => r.number === activeBossRoundNo)
@@ -1560,7 +1570,7 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
   const curveOnly = !visibleOps.length && protocolBoss && hasDpsChart(dps.model);
   const hasDamageSummary = teamDamage && effectiveDisplayTotal > 0;
   const roundPrefix = cumulative ? `R${activeBossRoundNo} ` : '';
-  const roundTime = chartSnap?.logicSeconds != null ? `${secFmt.format(chartSnap.logicSeconds)}s` : '时长未采集';
+  const roundTime = dps.duration != null ? `${secFmt.format(dps.duration)}s` : '时长未采集';
   const chartTitle = protocolBoss ? `${dps.title} · R${activeBossRoundNo} 首领 (${roundTime})` : dps.title;
   const trend = <DpsAreaChart model={dps.model} title={chartTitle} operators={visibleOps} avgDps={dps.chartAvgDps}
     averageLabel={dps.teamReference || cumulative ? '本轮全队均值' : '全程均值'} chart={chart} />;
@@ -1582,15 +1592,14 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
     activeBossRow.bossOfficial.reduce((s, h) => s + h.damage, 0)
     || Object.values(activeBossRow.bossUplink).reduce((s, v) => s + v, 0)
   )) || dps.attributed;
-  const hasLiveBossHp = activeBossRow?.bossLiveHp !== null && activeBossRow?.bossLiveHp !== undefined;
   const displayBossRemainHp = isBossDefeated
     ? 0
-    : hasLiveBossHp
-      ? Math.max(0, activeBossRow!.bossLiveHp!)
+    : activeBossRow?.bossLiveHp != null
+      ? observedBossHp(Math.max(0, activeBossRow.bossLiveHp), displayBossMaxHp, activeBossRow, chartSnap)
       : isProtocolBossBar && serverBossDamageTotal !== null
         ? Math.max(0, displayBossMaxHp - serverBossDamageTotal)
         : (pool?.boss ? pool.boss.hp : (pool?.liveHp ?? 0));
-  const bossBarUnknownRemain = Boolean(isProtocolBossBar && !isBossDefeated && !hasServerBossTotals && !hasLiveBossHp);
+  const bossBarUnknownRemain = Boolean(isProtocolBossBar && !isBossDefeated && !hasServerBossTotals && activeBossRow?.bossLiveHp == null);
   const missingOpeningRoster = !hasOpeningSquadRoster(report) && !report.mode;
   const earliestObservedRound = report.rounds.length ? Math.min(...report.rounds.map(r => r.number)) : null;
   const visibleBySeat = new Map<number, number>();

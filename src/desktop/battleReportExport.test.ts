@@ -23,6 +23,30 @@ const css = readFileSync(new URL('./battleReportDocument.css', import.meta.url),
 const summary = (raw: unknown, live = true) => summarizeBattleReport(entry, readBattleReport(raw), live, date);
 const values = (r: ReturnType<typeof summary>) => [r.gross, r.helps, r.net].map(exportCount);
 
+test('R14 仅结算与旧零秒档导出缺失速率，断档前有效峰值仍可复核', () => {
+  const raw = { capture: { match: 1, round: 14, self: 1, phase: 'end' }, players: { 1: '' },
+    battle_config: { mode_id: 'mode_single_7' }, rounds: { 14: { phase: 'end', boss_ended: true, boss_damage: { 1: 192039 } } } };
+  const report = readBattleReport({ ...raw, telemetry: { source: 'protocol_wire', scope: 'solo_stronghold',
+    team_total_damage: 192039, timeline: [] } });
+  const html = () => renderBattleReportHtml(summarizeBattleReport(entry, report, false, date), css);
+  for (const legacy of [false, true]) {
+    if (legacy) Object.assign(report.telemetry!, { logicSeconds: 1, peakDps: 192039, peakDpsSec: 0,
+      timeline: [{ t: 0, total: 192039, dps: 192039 }] });
+    const doc = html();
+    assert.match(doc, /累计总伤 19\.2万 · 全程平均 DPS —/);
+    assert.match(doc, /交战时长 —|时长未采集/);
+    assert.match(doc, /峰值 DPS —/);
+    assert.match(doc, /末段输出 DPS —/);
+    assert.doesNotMatch(doc, /19\.2万\/s/);
+  }
+  Object.assign(report.telemetry!, { logicSeconds: 50.4, peakDps: 19716, peakDpsSec: 1,
+    timeline: [{ t: 1, total: 19716, dps: 19716 }, { t: 50.4, total: 102933, dps: 1684.6 }] });
+  const resumed = html();
+  assert.match(resumed, /累计总伤 19\.2万/);
+  assert.match(resumed, /峰值 DPS 2万\/s/);
+  assert.doesNotMatch(resumed, /19\.2万\/s/);
+});
+
 test('nine played rounds, pre-assist leaks, confirmed net, MVP and all three R9 links agree', () => {
   const result = summary(demoReport('settled'));
   assert.deepEqual(result.rounds.map(r => r.number), [1, 2, 3, 4, 5, 6, 7, 8, 9]);

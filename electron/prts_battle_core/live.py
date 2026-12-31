@@ -139,7 +139,8 @@ class BattleCheckpoint:
     @classmethod
     def _restore_boss(cls, model, data):
         row = model.rounds[model.current_round]
-        if (row.phase != 'boss' or not isinstance(data, dict) or not isinstance(data['raw'], list)
+        if (row.phase not in ('boss', 'settle') or not model.is_boss_round(model.current_round)
+                or not isinstance(data, dict) or not isinstance(data['raw'], list)
                 or type(data['ended']) is not bool
                 or not isinstance(data['official'], list)):
             raise ValueError('invalid boss checkpoint')
@@ -190,7 +191,7 @@ class BattleCheckpoint:
 
     def __init__(self, path):
         self.path = Path(path)
-        self.key = self.pending = self.up_seq = None
+        self.key = self.pending = self.up_seq = self.down_seq = None
         self.write_stage = None
         self.next_write = 0
         self.dirty = False
@@ -217,13 +218,15 @@ class BattleCheckpoint:
                 model.stage_id = stage
                 model.set_players(dict(players))
             number = data['round']
+            self.down_seq = data.get('down_seq')
             if (data['v'] != 1 or not 0 <= time() - data['saved'] <= self.TTL
                     or type(seat) is not int or seat not in range(1, 5)
                     or type(number) is not int or number not in range(1, 16)
                     or not isinstance(data['phase'], str) or data['phase'] in ('end', 'ended', 'loading')
                     or not isinstance(data['config'], dict) or not isinstance(data['config']['mode_id'], str)
                     or not isinstance(data['squads'], dict) or not isinstance(data['plan'], list)
-                    or data['up_seq'] is not None and (type(data['up_seq']) is not int or not 0 <= data['up_seq'] < 2**32)):
+                    or any(seq is not None and (type(seq) is not int or not 0 <= seq < 2**32)
+                           for seq in (data['up_seq'], self.down_seq))):
                 raise ValueError('inactive checkpoint')
             model.battle_config = data['config']
             for s, slots in data['squads'].items():
@@ -253,14 +256,14 @@ class BattleCheckpoint:
                 raise ValueError('inconsistent checkpoint')
             model.ledger.snapshot(model.battle_config['mode_id'])
             self.up_seq = data['up_seq']
-            self.pending = (data['saved'], match, model)
+            self.pending = (data['saved'], match, model, {})
         except FileNotFoundError:
             pass
         except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError, OverflowError):
             self.clear()
 
     def clear(self):
-        self.key = self.pending = self.up_seq = None
+        self.key = self.pending = self.up_seq = self.down_seq = None
         self.write_stage = None
         self.dirty = False
         try:
@@ -268,9 +271,14 @@ class BattleCheckpoint:
         except OSError:
             print('PRTS_CHECKPOINT_CLEAR_FAILED', file=sys.stderr, flush=True)
 
-    def observe_segment(self, key, conn, segment, direction):
+    def observe_segment(self, key, conn, segment, direction) -> bool:
         if key != self.key:
-            return
+            return True
+        if self.down_seq is not None and direction == 'down' and segment.payload and not segment.syn:
+            # 首段倒退时不能初始化重组流，也不能让旧终局清掉仍有效的候选。
+            if ((segment.seq - self.down_seq) & 0xffffffff) >= 0x80000000:
+                return False
+            self.down_seq = None
         if segment.fin or segment.rst or segment.syn:
             self.clear()
         elif self.up_seq is not None and direction == 'up' and segment.payload:
@@ -278,18 +286,33 @@ class BattleCheckpoint:
             if segment.npcap and conn.streams['up'].next_seq is None and self.up_seq == segment.seq:
                 conn.decoder._streams['up'].aligned = True
             self.up_seq = None
+        return True
+
+    @staticmethod
+    def _merge_boss_totals(target, totals):
+        for player, damage in totals.items():
+            if player in range(1, 5) and damage > target.get(player, 0):
+                target[player] = damage
 
     def resume(self, key, conn, mid, event):
         if not self.pending:
             return False
-        saved, match, model = self.pending
+        saved, match, model, runtime = self.pending
         seat = model.ledger.seat
+        row = model.rounds[model.current_round]
+        phase = row.phase
+        boss = phase in ('boss', 'settle') and model.is_boss_round(model.current_round)
+        boss_end = mid == 302 and boss and event.get('round') == model.current_round
         if (key != self.key or not conn.npcap or not 0 <= time() - saved <= self.TTL
-                or mid == 300 or event.get('phase') in ('end', 'loading')
+                or mid == 300 or event.get('phase') == 'loading'
+                or (event.get('phase') == 'end' and not boss_end)
                 or event.get('player_status', {}).get(seat, {}).get('connection') == 3):
             self.clear()
             return False
-        phase = model.rounds[model.current_round].phase
+        if mid == 310 and boss:
+            # 310 没有轮号，只在候选中暂存累计；不认领连接、不启动计时。
+            self._merge_boss_totals(runtime, event['runtime'])
+            return False
         boss_step = mid in (344, 348) and phase == 'boss' and any(
             op in (8, 9, 20) for _, actions in event['steps'] for op, _ in actions)
         if mid == 341 and phase == 'boss' and event['uid'] == seat:
@@ -323,6 +346,11 @@ class BattleCheckpoint:
             if backwards or rolled_back or reset_opening:
                 self.clear()
                 return False
+            if boss:
+                self._merge_boss_totals(row.boss_totals, runtime)
+                incoming_row = conn.model.rounds.get(number)
+                if incoming_row:
+                    self._merge_boss_totals(row.boss_totals, incoming_row.boss_totals)
         self.pending = None
         model.ledger.unassigned = conn.model.ledger.unassigned
         model.ledger.stream = conn.generation
@@ -333,6 +361,25 @@ class BattleCheckpoint:
             conn.boss_round = model.current_round
         return True
 
+    @staticmethod
+    def _checkpoint_stage(conn):
+        model = conn.model
+        if (not conn.in_progress() or conn.phase_broken or conn.match_key is not None and not conn.match_key[1]
+                or conn.player not in range(1, 5) or model.ledger.closed):
+            return None
+        # 下行缺口只撤销实时阶段，检查点仍可沿用本局最后一次有效观测。
+        number = max(model.current_round, max(model.rounds, default=0))
+        if number not in range(1, 16):
+            return None
+        row = model.rounds.get(number)
+        if model.current_round == number:
+            for stage in (conn.last_phase, conn.provisional_phase):
+                if stage and stage[0] == number:
+                    return None if stage[1] in ('end', 'ended', 'loading') else stage
+        if not row or row.phase in ('end', 'ended', 'loading') or (row.phase == 'boss' and row.boss_ended):
+            return None
+        return number, row.phase
+
     def sync(self, current, *, force=False):
         if self.pending:
             if time() - self.pending[0] > self.TTL:
@@ -342,17 +389,13 @@ class BattleCheckpoint:
             return
         key, conn = current
         model = conn.model
-        if (not conn.in_progress() or conn.match_key is not None and not conn.match_key[1]
-                or conn.player not in range(1, 5) or model.ledger.closed or model.current_round not in range(1, 16)):
+        stage = self._checkpoint_stage(conn)
+        if stage is None:
             if self.key:
                 self.clear()
             return
         if not force and not self.dirty:
             return
-        phase = conn.last_phase
-        if not phase or phase[0] != model.current_round:
-            phase = conn.provisional_phase
-        stage = (model.current_round, phase[1] if phase and phase[0] == model.current_round else '')
         now = monotonic()
         if not force and stage == self.write_stage and now < self.next_write:
             return
@@ -361,6 +404,7 @@ class BattleCheckpoint:
         self.dirty = False
         up = conn.decoder._streams['up']
         stream = conn.streams['up']
+        down_seq = conn.streams['down'].next_seq
         aligned = up.aligned and not up.pending and not stream.pending
         # 错过开场 300 时只存已确认的本席，不伪造种子或跨连接身份。
         match = (*conn.match_key[:3], conn.player) if conn.match_key is not None else None
@@ -378,8 +422,12 @@ class BattleCheckpoint:
                     piece_history=model.seat_piece_history, equip_owners=equip_owners, boards=boards,
                     plan=[[*k, row] for k, row in model.spawn_plan.items()],
                     up_seq=stream.next_seq % (1 << 32) if aligned else self.up_seq)
-        if data['phase'] == 'boss':
-            data['boss'] = self._boss_checkpoint(model.rounds[model.current_round])
+        if down_seq is not None:
+            data['down_seq'] = down_seq & 0xffffffff
+        elif self.down_seq is not None and key == self.key:
+            data['down_seq'] = self.down_seq
+        if stage[1] in ('boss', 'settle') and model.is_boss_round(stage[0]):
+            data['boss'] = self._boss_checkpoint(model.rounds[stage[0]])
         tmp = self.path.with_suffix(f'.{os.getpid()}.tmp')
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)

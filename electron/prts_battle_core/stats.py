@@ -1154,7 +1154,9 @@ class MatchStats:
 
     def interrupt_boss_timeline(self) -> None:
         row = self.rounds.get(self.current_round)
-        if row and row.phase == 'boss':
+        if row is None and self.rounds:
+            row = self.rounds[max(self.rounds)]
+        if row and row.phase == 'boss' and not row.boss_ended:
             row.boss_timeline.interrupt()
 
     def _note_boss_progress(self, data: RoundStats, *, ranked=False, downlink_seq=0) -> None:
@@ -2082,11 +2084,16 @@ class MatchStats:
             return
         target.update(clean)
         data.boss_round_basis = "inferred" if inferred and data.boss_round_basis != "confirmed" else "confirmed"
-        if not at_settlement:
+        if at_settlement:
+            # 结算没有战斗步，只可补正连续段的末点，不启动计时或跨缺口补曲线。
+            timeline = data.boss_timeline
+            if timeline.points and not timeline.interrupted:
+                timeline.settle(timeline.raw[-1][0], sum(target.values()))
+        else:
             for player, damage in clean.items():
                 if damage > 0:
                     data.boss_ratios.pop(player, None)
-        self._note_boss_progress(data)
+            self._note_boss_progress(data)
         self.set_players(dict.fromkeys(clean, ""))
 
     def set_boss_hp(self, round_number: int, hp: int | None) -> None:
@@ -2881,9 +2888,8 @@ class MatchStats:
                     result["boss_duration"] = round(max(1.0, step_duration), 2)
             elif data.boss_combat_started_at is not None:
                 end_ts = data.boss_combat_ended_at if data.boss_combat_ended_at is not None else (data.boss_last_at or data.boss_combat_started_at)
-                result["boss_duration"] = round(max(1.0, end_ts - data.boss_combat_started_at), 2)
-            elif data.boss_started_at is not None and data.boss_last_at is not None:
-                result["boss_duration"] = round(max(1.0, data.boss_last_at - data.boss_started_at), 2)
+                if end_ts > data.boss_combat_started_at:
+                    result["boss_duration"] = round(max(1.0, end_ts - data.boss_combat_started_at), 2)
             data.align_boss_timeline()
             result.update(data.boss_timeline.snapshot())
             damage, usable_settlement = boss_player_damage(result)

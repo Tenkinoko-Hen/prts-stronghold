@@ -612,7 +612,8 @@ final class BattleCaptureState {
                 if (time - last[0] > 10) gaps.add(time);
                 interrupted = false;
             }
-            if (!raw.isEmpty() && time / 10 <= raw.get(raw.size() - 1)[0] / 10) {
+            long lastTime = raw.isEmpty() ? -1 : raw.get(raw.size() - 1)[0];
+            if (lastTime >= 0 && !(lastTime == 0 && time > 0) && time / 10 <= lastTime / 10) {
                 long[] last = raw.get(raw.size() - 1);
                 if (total <= last[1]) return;
                 time = last[0];
@@ -643,9 +644,10 @@ final class BattleCaptureState {
 
         void sample(long time, long total, boolean settlement) {
             boolean gap = gaps.contains(time);
-            if (origin > 0) time = Math.max(10, time - origin);
+            if (origin > 0 && time > 0) time = Math.max(10, time - origin);
             if (gap) segmentStart = time;
-            boolean replace = !points.isEmpty() && time / 10 == points.get(points.size() - 1)[0] / 10;
+            long lastTime = points.isEmpty() ? -1 : points.get(points.size() - 1)[0];
+            boolean replace = lastTime >= 0 && !(lastTime == 0 && time > 0) && time / 10 == lastTime / 10;
             if (replace) {
                 long[] previous = points.get(points.size() - 1);
                 time = previous[0];
@@ -655,9 +657,9 @@ final class BattleCaptureState {
             // 首秒不放大；其后在左沿两端的原始桶之间插值。
             int index = replace ? points.size() - 1 : points.size();
             int left = index - 1;
-            while (left >= 0 && points.get(left)[0] > time - 100) left--;
+            while (left >= 0 && points.get(left)[0] > Math.max(0, time - 100)) left--;
             long[] a = left < 0 ? ZERO : points.get(left), b = left + 1 < index ? points.get(left + 1) : point;
-            long value = time - 100 >= segmentStart ? rate(point, a, b) : -1;
+            long value = time > 0 && time - 100 >= segmentStart ? rate(point, a, b) : -1;
             if (value > peak) {
                 if (settlement) return;
                 peak = value;
@@ -776,7 +778,7 @@ final class BattleCaptureState {
 
         void putTimeline(JSONObject row) throws org.json.JSONException {
             timeline.align(originSeq() * 10L, killSeq * 10L);
-            if (timeline.points.isEmpty()) return;
+            if (timeline.points.isEmpty() || timeline.points.get(timeline.points.size() - 1)[0] == 0) return;
             JSONArray result = new JSONArray();
             JSONArray gaps = new JSONArray();
             for (long[] point : timeline.points) {
@@ -2185,7 +2187,8 @@ final class BattleCaptureState {
 
             bossGroups.putAll(ev.bossGroups);
             if (ev.round >= 1 && ev.round <= 15) {
-                boolean bossScene = "boss".equals(ev.phase) || (ev.bossHp > 0 && ("settle".equals(ev.phase) || "end".equals(ev.phase)));
+                boolean bossScene = "boss".equals(ev.phase) || (("settle".equals(ev.phase) || "end".equals(ev.phase))
+                    && (ev.bossHp > 0 || ev.defeatedBossRounds.contains(ev.round)));
                 if (bossScene && ev.round != bossRoundNumber) {
                     if (bossRoundNumber > 0) previousBossReports.put(bossRoundNumber, bossReport());
                     bossFrames = new BossFrames();
@@ -2193,8 +2196,7 @@ final class BattleCaptureState {
                     bossDefeated = false;
                     bossMilestonePctBySeat.clear();
                     bossHp = -1;
-                    bossStartMs = now;
-                    bossLastMs = now;
+                    bossStartMs = bossLastMs = 0;
                     bossCombatStartMs = 0;
                     bossCombatEndMs = 0;
                     bossMaxHp = 0;
@@ -2278,8 +2280,7 @@ final class BattleCaptureState {
             if (ev.bossHp >= 0) {
                 bossHp = ev.bossHp;
                 if (bossHp > bossMaxHp) bossMaxHp = bossHp;
-                if (bossHp > 0 && bossStartMs == 0) bossStartMs = now;
-                bossLastMs = now;
+                if ("boss".equals(ev.phase)) bossLastMs = now;
                 int br = ev.round > 0 ? ev.round : Math.max(14, currentRound);
                 String bEid = EnemyPortraitAtlas.resolveBossEnemyId(resolveActiveBossIdRaw(br >= 15));
                 appendLog("boss:" + br, now, br, "boss", 0, 0, bEid, 1, "首领战开始");
@@ -3550,7 +3551,8 @@ final class BattleCaptureState {
                 anyDmg = true;
             }
         }
-        if (anyDmg) {
+        // 结算累计没有新的战斗步，不启动计时，也不覆盖断档前的采样。
+        if (anyDmg && !"settle".equals(phase) && !"end".equals(phase)) {
             long prevSec = bossStartMs > 0 ? (bossLastMs - bossStartMs) / 1000L : -1L;
             if (bossStartMs == 0) {
                 bossStartMs = now;
@@ -3857,21 +3859,22 @@ final class BattleCaptureState {
         } else if (bossCombatStartMs > 0) {
             long endMs = bossCombatEndMs > 0 ? bossCombatEndMs : bossLastMs;
             long elapsedMs = endMs >= bossCombatStartMs ? (endMs - bossCombatStartMs) : 0L;
-            elapsedSec = Math.max(1, (int) Math.round(elapsedMs / 1000.0));
+            elapsedSec = elapsedMs > 0 ? Math.max(1, (int) Math.round(elapsedMs / 1000.0)) : 0;
         } else {
-            long elapsedMs = (bossStartMs > 0 && bossLastMs >= bossStartMs) ? (bossLastMs - bossStartMs) : 0;
-            elapsedSec = teamDmg > 0 ? Math.max(1, (int) Math.round(elapsedMs / 1000.0)) : 0;
+            elapsedSec = 0;
         }
-        int dpsDiv = Math.max(1, elapsedSec);
         int attributed = teamDmg;
-        if (bossFrames.liveHp != null && bossMaxHp > 0) teamDmg = bossMaxHp - bossFrames.liveHp;
+        if (bossFrames.liveHp != null && bossMaxHp > 0) {
+            int dealt = bossMaxHp - bossFrames.liveHp;
+            teamDmg = "settle".equals(phase) || "end".equals(phase) ? Math.max(dealt, attributed) : dealt;
+        }
         if (bossDefeated && bossMaxHp > 0) teamDmg = Math.max(teamDmg, bossMaxHp);
-        int teamDps = teamDmg > 0 ? Math.round((float) teamDmg / dpsDiv) : 0;
+        int teamDps = teamDmg > 0 && elapsedSec > 0 ? Math.round((float) teamDmg / elapsedSec) : 0;
 
         int effMaxHp = bossMaxHp;
         int effectiveBossHp = bossDefeated ? 0 : bossFrames.liveHp != null ? bossFrames.liveHp : bossHp;
-        if (!bossDefeated && bossFrames.liveHp == null && effMaxHp > 0 && teamDmg > 0 && bossHp >= effMaxHp)
-            effectiveBossHp = Math.max(0, effMaxHp - teamDmg);
+        if (effMaxHp > 0 && teamDmg > 0)
+            effectiveBossHp = Math.min(effectiveBossHp, Math.max(0, effMaxHp - teamDmg));
         int hpPct = bossDefeated ? 0 : (effMaxHp > 0 && effectiveBossHp >= 0)
             ? Math.max(0, Math.min(100, Math.round(effectiveBossHp * 100f / effMaxHp))) : -1;
 
@@ -3884,7 +3887,7 @@ final class BattleCaptureState {
         for (int i = 0; i < rawSeats.size(); i++) {
             int s = rawSeats.get(i)[0];
             int d = rawSeats.get(i)[1];
-            int dps = d > 0 ? Math.round((float) d / dpsDiv) : 0;
+            int dps = d > 0 && elapsedSec > 0 ? Math.round((float) d / elapsedSec) : 0;
             int bossHpPct = effMaxHp > 0 ? (int)Math.min(100, Math.max(0, Math.floor(((float)d / (float)effMaxHp) * 100.0f))) : 0;
             bossHpPct = Math.max(bossHpPct, rawSeats.get(i)[2]);
             int share = effMaxHp > 0 ? bossHpPct : attributed > 0 ? (int)((long)d * 100 / attributed) : 0;

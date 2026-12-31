@@ -2,7 +2,7 @@
 import { groupEnemyOutcomes, hasBossDamage, REPORT_SEATS, reportLeader, roundMetrics, roundUncoveredTotal,
   type BattleReport, type BattleRound, type EnemyOutcome } from './battleReportData';
 import { isSkippedAssistInferred, laneKinds, roundOutcome, sumMetrics, type LaneMetric } from './battleRoundOutcome';
-import { formatDamageShare, formatTelemetryRate, formatTelemetryTotal, isSoloMode, isSoloStageMode, telemetryDamage, telemetryDuration } from './combatTelemetry';
+import { formatDamageShare, formatTelemetryRate, formatTelemetryTotal, isSoloMode, isSoloStageMode, telemetryDamage, telemetryDuration, telemetryRates } from './combatTelemetry';
 import {
   BOSS_TOP_OPERATORS_LIMIT,
   bossSeatAbsence,
@@ -509,9 +509,17 @@ export function summarizeBattleReport(
   const telemetryShareDenom = damage.shareDenom;
   const telemetryCoopBossFullDenom = report.telemetry?.scope === 'coop_boss' && damage.unattributed > 0;
   const duration = report.telemetry && telemetryDuration(report.telemetry);
-  const telemetrySummary = damage.protocol && damage.total > 0
-    ? [`累计总伤 ${formatTelemetryTotal(damage.total)}`, `全程平均 DPS ${formatTelemetryRate(duration ? damage.total / duration : null)}`,
-        damage.detail].filter(Boolean).join(' · ') : '';
+  let telemetrySummary = '';
+  if (report.telemetry && damage.protocol && damage.total > 0) {
+    const rounds = Object.entries(report.telemetry.rounds);
+    const { peak, lastOutput } = telemetryRates(rounds.at(-1)?.[1] ?? report.telemetry);
+    const prefix = rounds.length > 1 ? `R${rounds.at(-1)![0]} ` : '';
+    telemetrySummary = [`累计总伤 ${formatTelemetryTotal(damage.total)}`,
+      `全程平均 DPS ${formatTelemetryRate(duration ? damage.total / duration : null)}`, damage.detail,
+      `交战时长 ${duration ? `${ratio.format(duration)}s` : '—'}`,
+      `${prefix}峰值 DPS ${formatTelemetryRate(peak?.dps)}`, `${prefix}末段输出 DPS ${formatTelemetryRate(lastOutput)}`,
+    ].filter(Boolean).join(' · ');
+  }
   const telemetryOperators = allTeleOps.slice(0, 16).map(op => {
     const effectiveShare = telemetryShareDenom > 0
       ? op.totalDamage / telemetryShareDenom

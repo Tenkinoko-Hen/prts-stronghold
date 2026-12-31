@@ -463,6 +463,17 @@ export interface BossHpBarLayout {
   headerRightText: string;
 }
 
+// 断档后最后一帧余血可能早于结算。仅使用本轮累计，不用跨轮根快照覆盖战斗中的实测值。
+export function observedBossHp(live: number, max: number | null, round: BattleRound, snap: CombatTelemetrySnapshot | null) {
+  if (max === null || max <= 0) return live;
+  const seats = Object.values(round.bossDamage).reduce((sum, damage) => sum + damage, 0);
+  const settled = round.bossEnded || round.phase === 'settle' || round.phase === 'end' || round.bossStatus === 'settlement';
+  const total = Math.max(seats, settled && snap?.coverage === 'protocol' ? snap.teamTotalDamage : 0);
+  // 战斗中席位累计可能含溢出伤害，不能据此推翻仍有余血的 348。
+  if (!settled && total >= max) return Math.min(live, max);
+  return Math.min(live, Math.max(0, max - total));
+}
+
 export function computeBossAttribution(input: BossAttributionInput): BossAttributionResult {
   const { report } = input;
   const solo = input.solo ?? isSoloMode(report?.mode);
@@ -802,9 +813,9 @@ export function computeBossAttribution(input: BossAttributionInput): BossAttribu
         ? Math.max(bossMaxHp, baseObservedSum, dealtHpRaw ?? 0)
         : (dealtHpRaw !== null ? Math.max(dealtHpRaw, baseObservedSum) : null);
     }
-  } else if (liveHpRaw !== null && liveHpRaw >= 0) {
+  } else if (round && liveHpRaw !== null && liveHpRaw >= 0) {
     hasAuthoritativeBossHp = true;
-    bossRemainHp = bossMaxHp !== null ? Math.min(bossMaxHp, liveHpRaw) : liveHpRaw;
+    bossRemainHp = observedBossHp(liveHpRaw, bossMaxHp, round, roundTele);
     authoritativeDealtHp = bossMaxHp !== null
       ? Math.max(0, bossMaxHp - bossRemainHp)
       : (dealtHpRaw !== null ? dealtHpRaw : null);

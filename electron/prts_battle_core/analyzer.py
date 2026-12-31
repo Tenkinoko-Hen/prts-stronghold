@@ -121,9 +121,10 @@ class Analyzer:
         if fresh_syn:
             conn.initial_syn = segment.seq
         if self.checkpoint:
+            if not self.checkpoint.observe_segment(key, conn, segment, direction):
+                return
             if segment.payload:
                 conn.npcap = segment.npcap
-            self.checkpoint.observe_segment(key, conn, segment, direction)
         ack_sequence = getattr(segment, 'ack_sequence', None)
         if ack_sequence is not None and not (segment.syn or segment.rst):
             conn.streams['down' if direction == 'up' else 'up'].acknowledge(ack_sequence)

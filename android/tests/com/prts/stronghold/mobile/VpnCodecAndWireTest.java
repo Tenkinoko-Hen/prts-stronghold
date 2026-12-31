@@ -579,6 +579,10 @@ public final class VpnCodecAndWireTest {
     }
 
     static byte[] buildConnection310(int seat, int conn, int hp) throws Exception {
+        return buildConnection310(seat, conn, hp, 0);
+    }
+
+    static byte[] buildConnection310(int seat, int conn, int hp, int damage) throws Exception {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         DataOutputStream out = new DataOutputStream(bytes);
         out.writeShort(1);
@@ -588,7 +592,8 @@ public final class VpnCodecAndWireTest {
         out.writeByte(4);
         out.writeShort(hp);
         out.writeByte(2);
-        out.write(new byte[7]);
+        out.write(new byte[3]);
+        out.writeInt(damage);
         return wrapFrame(310, bytes.toByteArray());
     }
 
@@ -1491,8 +1496,8 @@ public final class VpnCodecAndWireTest {
         }
         BattleCaptureState.BossSnapshot bossSnap = BattleCaptureState.buildBossSnapshot();
         check("enemy_9013_acstmk".equals(bossSnap.bossEnemyId) && "蒸汽骑士".equals(bossSnap.bossName), "boss identity resolved");
-        check(bossSnap.teamDamage == 302000 && bossSnap.teamDps > 0 && bossSnap.hpPct > 0 && bossSnap.hpPct < 100,
-            "boss team dmg/dps/hpPct valid: dmg=" + bossSnap.teamDamage + " hpPct=" + bossSnap.hpPct);
+        check(bossSnap.teamDamage == 302000 && bossSnap.teamDps == 0 && bossSnap.elapsedSec == 0
+            && bossSnap.hpPct > 0 && bossSnap.hpPct < 100, "settlement has damage and HP but no measured duration");
         check(bossSnap.players.size() == 4 && bossSnap.players.get(0).seat == 2 && bossSnap.players.get(0).rank == 1
             && bossSnap.players.get(1).seat == 1 && bossSnap.players.get(1).isSelf && bossSnap.players.get(1).rank == 2
             && bossSnap.players.get(3).seat == 4 && bossSnap.players.get(3).rank == 4,
@@ -2054,6 +2059,8 @@ public final class VpnCodecAndWireTest {
         testSoloPublicShop();
         testBossTimelineLimit();
         testBossGap();
+        testBossSettlementWithoutWindow();
+        testBossRuntimeBaseline();
         testBossPeakWindow();
         testDefeatedBossZeroSeq();
         testMixedBossDamageSources();
@@ -2988,6 +2995,91 @@ public final class VpnCodecAndWireTest {
         check(snapshot().getJSONObject("bossRounds").length() == 0, "reset clears active and archived hits");
     }
 
+    private static void testBossSettlementWithoutWindow() throws Exception {
+        for (int state : new int[]{7, 8}) {
+            byte[] settlement = wrapFrame(302, buildMinimalSceneBody(state, 14, 20, null, 0, 0, null, 400000, new int[]{192039}));
+            BattleCaptureState.resetMatch();
+            BattleCaptureState.accept(singleFrame(1, settlement), 1000, 1000);
+            JSONObject row = snapshot().getJSONObject("bossRounds").getJSONObject("14");
+            BattleCaptureState.BossSnapshot only = BattleCaptureState.buildBossSnapshot();
+            check(only.teamDamage == 192039 && only.elapsedSec == 0 && only.teamDps == 0
+                && only.players.get(0).dps == 0, "single settlement is not a one-second window");
+            check(row.getJSONObject("boss_damage").getInt("1") == 192039 && row.isNull("boss_duration")
+                && !row.has("boss_timeline") && !row.has("peak_dps") && !row.has("peak_dps_sec"),
+                "settlement exports only the cumulative damage");
+
+            BattleCaptureState.resetMatch();
+            byte[] zero = wrapFrame(302, buildMinimalSceneBody(6, 14, 20, null, 0, 0, null, 400000, new int[]{0}));
+            BattleCaptureState.accept(singleFrame(1, zero), 1000, 1000);
+            BattleCaptureState.accept(singleFrame(1, zero), 1300, 1300);
+            BattleCaptureState.accept(singleFrame(1, settlement), 2000, 2000);
+            row = snapshot().getJSONObject("bossRounds").getJSONObject("14");
+            only = BattleCaptureState.buildBossSnapshot();
+            check(only.teamDamage == 192039 && only.elapsedSec == 0 && only.teamDps == 0
+                && only.players.get(0).dps == 0 && row.isNull("boss_duration")
+                && !row.has("boss_timeline") && !row.has("peak_dps"), "zero damage scenes are not a combat clock");
+
+            BattleCaptureState.resetMatch();
+            BattleCaptureState.accept(singleFrame(1, wrapFrame(302,
+                buildMinimalSceneBody(6, 14, 20, null, 0, 0, null, 400000, null))));
+            for (int[] p : new int[][]{{10, 19716}, {504, 102933}}) {
+                BattleCaptureState.accept(singleFrame(1, wrapFrame(348,
+                    buildStep348Body(p[0], 400000 - p[1], 100, 1, 4, -1))));
+            }
+            BattleCaptureState.noteGameConnectionClosing();
+            BattleCaptureState.accept(singleFrame(1, settlement));
+            JSONObject result = snapshot();
+            row = result.getJSONObject("bossRounds").getJSONObject("14");
+            check(row.getInt("peak_dps") == 19716 && row.getDouble("peak_dps_sec") == 1
+                && row.getJSONArray("boss_timeline").similar(new JSONArray("[[1,19716],[50.4,102933]]")),
+                "interrupted combat keeps earlier peak and samples");
+            check(result.getJSONObject("boss").getInt("teamDamage") == 192039
+                && row.getJSONObject("boss_damage").getInt("1") == 192039, "settlement supersedes pre-gap damage");
+            check(result.getJSONObject("boss").getInt("hp") == 207961
+                && BattleCaptureState.buildBossSnapshot().hpPct == 52, "settlement caps stale pre-gap HP");
+        }
+        BattleCaptureState.resetMatch();
+        byte[] end = wrapFrame(302, buildSceneBody(8, 14, 20, null, 0, 0, null, 0, new int[]{192039}, false, 14));
+        BattleCaptureState.accept(singleFrame(1, end), 1000, 1000);
+        JSONObject noPool = snapshot().getJSONObject("bossRounds").getJSONObject("14");
+        check(noPool.getJSONObject("boss_damage").getInt("1") == 192039 && noPool.isNull("boss_duration")
+            && !noPool.has("boss_timeline") && !noPool.has("peak_dps"), "same-round defeat identifies a settlement without a HP pool");
+        BattleCaptureState.resetMatch();
+        byte[] other = wrapFrame(302, buildSceneBody(8, 15, 20, null, 0, 0, null, 0, new int[]{192039}, false, 14));
+        BattleCaptureState.accept(singleFrame(1, other), 1000, 1000);
+        check(!snapshot().getJSONObject("bossRounds").has("15"), "an earlier defeat cannot identify this round");
+
+        BattleCaptureState.resetMatch();
+        byte[] runtime = wrapFrame(302, buildMinimalSceneBody(6, 14, 20, null, 0, 0, null, 400000, new int[]{100}));
+        BattleCaptureState.accept(singleFrame(1, runtime), 1000, 1000);
+        check(!snapshot().getJSONObject("bossRounds").getJSONObject("14").has("boss_timeline")
+            && BattleCaptureState.buildBossSnapshot().elapsedSec == 0, "no rate from an instantaneous runtime update");
+        BattleCaptureState.accept(singleFrame(1, runtime), 3000, 3000);
+        check(BattleCaptureState.buildBossSnapshot().teamDps == 50, "two timed runtime updates establish a duration");
+        BattleCaptureState.resetMatch();
+    }
+
+    private static void testBossRuntimeBaseline() throws Exception {
+        for (int[] vector : new int[][]{{3000, 3, 1}, {3000, 0, 0}, {300, 3, 3}}) {
+            BattleCaptureState.resetMatch();
+            byte[] scene = wrapFrame(302, buildMinimalSceneBody(6, 14, 20, null, 0, 0, null, 400000, null));
+            BattleCaptureState.accept(singleFrame(1, scene), 1000, 1000);
+            BattleCaptureState.accept(singleFrame(1, buildConnection310(1, 1, 10, 192039)), 1000, 1000);
+            JSONObject row = snapshot().getJSONObject("bossRounds").getJSONObject("14");
+            check(!row.has("boss_timeline") && !row.has("peak_dps") && row.isNull("boss_duration"),
+                "one 310 does not supply a rate");
+            int now = 1000 + vector[0];
+            BattleCaptureState.accept(singleFrame(1, buildConnection310(1, 1, 10, 192039 + vector[1])), now, now);
+            row = snapshot().getJSONObject("bossRounds").getJSONObject("14");
+            JSONArray points = row.getJSONArray("boss_timeline");
+            check(points.length() == 2 && points.getJSONArray(0).getDouble(0) == 0
+                && points.getJSONArray(0).getInt(1) == 192039 && points.getJSONArray(1).getInt(1) == 192039 + vector[1]
+                && row.getInt("peak_dps") == vector[2] && row.getDouble("peak_dps_sec") == vector[0] / 1000.0,
+                "310 peak only includes damage since the first observation");
+        }
+        BattleCaptureState.resetMatch();
+    }
+
     private static void testBossGap() throws Exception {
         JSONObject v = new JSONObject(new String(Files.readAllBytes(Paths.get("tests/fixtures/round-ledger-vectors.json")),
             StandardCharsets.UTF_8)).getJSONObject("bossGap");
@@ -3136,10 +3228,9 @@ public final class VpnCodecAndWireTest {
         BattleCaptureState.accept(singleFrame(1, wrapFrame(348, buildStep348Body(0, 1000, 0, -1, 0, -1))),
                 1_800_000_000_250L);
         JSONObject round = snapshot().getJSONObject("bossRounds").getJSONObject("14");
-        JSONArray point = round.getJSONArray("boss_timeline").getJSONArray(0);
-        check(round.getInt("boss_live_hp") == 0 && point.getInt(1) == 1000
-                && point.getDouble(0) >= 0 && point.getDouble(0) < 10,
-                "defeated R14 reconnect with seq=0 uses combat time, not Unix time: " + point);
+        check(round.getInt("boss_live_hp") == 0 && round.getInt("boss_dealt_hp") == 1000
+                && round.isNull("boss_duration") && !round.has("boss_timeline") && !round.has("peak_dps"),
+                "defeated R14 reconnect with seq=0 confirms damage but has no combat clock");
     }
 
     private static void checkBossSeatOne(int damage, boolean lowerBound, String source) throws Exception {

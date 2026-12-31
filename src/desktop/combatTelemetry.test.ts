@@ -1885,6 +1885,94 @@ async function renderBossHud(report: ReturnType<typeof bossWire> | object, round
   }
 }
 
+test('R14 单点结算与已存零秒伪峰：保留总伤，不推算时长和速率', async () => {
+  const raw = { capture: { match: 1, round: 14, self: 1, phase: 'settle' }, players: { 1: '' },
+    battle_config: { mode_id: 'mode_single_7' },
+    rounds: { 14: { phase: 'settle', boss_ended: true, boss_damage: { 1: 192039 } } } };
+  const frame = { scope: 'solo_stronghold', source: 'protocol_wire', coverage: 'protocol',
+    team_total_damage: 192039, logic_seconds: null, timeline: [] };
+  const point = { t: 0, total: 192039, dps: 192039 };
+  const old = { ...frame, logic_seconds: 1, peak_dps: 192039, peak_dps_sec: 0, timeline: [point] };
+  for (const telemetry of [undefined, { ...frame, rounds: { 14: frame } }, { ...old, rounds: { 14: old } }]) {
+    const input = { ...raw, telemetry };
+    const report = readBattleReport(input);
+    const snap = report.telemetry!.rounds[14];
+    assert.equal(snap.teamTotalDamage, 192039);
+    assert.equal(snap.logicSeconds, null);
+    assert.equal(snap.peakDps, undefined);
+    if (telemetry?.timeline.length) assert.equal(snap.timeline[0].dps, null);
+    const stats = renderToStaticMarkup(createElement(BattleReportTelemetry, { report }));
+    for (const view of [stats, await renderBossHud(input, 14), renderToStaticMarkup(createElement(BossDamage,
+      { report, number: 14, onRound() {}, onPreview() {}, reference: null }))]) {
+      assert.ok(view.includes('19.2万'), 'R14 结算累计');
+      assert.doesNotMatch(view, /19\.2万\/s/);
+    }
+    assert.match(stats, /交战时长<\/small><strong>—/);
+    assert.match(stats, /全程平均 DPS<\/small><strong>—/);
+    assert.match(stats, /末段输出 DPS<\/small><strong>—/);
+    assert.match(stats, /峰值 DPS[^<]*<\/small><strong class="is-cyan">—/);
+  }
+  // 已保存的历史记录直接使用 camelCase 快照，不再经过协议解析。
+  const saved = readBattleReport({ ...raw, telemetry: frame });
+  Object.assign(saved.telemetry!, { timeline: [point], logicSeconds: 1, peakDps: 192039, peakDpsSec: 0 });
+  const readout = buildDpsReadout(saved.telemetry, 'all', false, null);
+  assert.deepEqual([readout.model.samples, readout.peakDps, readout.currentDps, readout.chartAvgDps], [[], null, null, null]);
+  const html = renderToStaticMarkup(createElement(BattleReportTelemetry, { report: saved }));
+  assert.match(html, /交战时长<\/small><strong>—/);
+  assert.doesNotMatch(html, /19\.2万\/s/);
+});
+
+test('R14 重开后直接结算：全队累计更新，保留断档前的有效峰值', async () => {
+  const input = { ...bossWire(14), capture: { match: 1, round: 14, phase: 'settle', self: 1 }, telemetry: undefined,
+    rounds: { 14: { phase: 'settle', boss_ended: true, boss_duration: 50.4, boss_damage: { 1: 192039 },
+      boss_timeline: [[1, 19716], [50.4, 102933]], peak_dps: 19716, peak_dps_sec: 1 } } };
+  const report = readBattleReport(input);
+  const readout = buildDpsReadout(report.telemetry!.rounds[14], 'all', false, null);
+  assert.deepEqual([readout.peakDps, readout.model.peakPt.t], [19716, 1]);
+  const stats = renderToStaticMarkup(createElement(BattleReportTelemetry, { report }));
+  assert.match(stats, /峰值 DPS[^<]*<\/small><strong class="is-cyan">2万\/s/);
+  for (const view of [stats, await renderBossHud(input, 14)]) {
+    assert.ok(view.includes('19.2万'));
+    assert.doesNotMatch(view, /19\.2万\/s/);
+  }
+});
+
+test('310 的零时累计只作窗口基线，首秒及稀疏采样都只算增量', () => {
+  for (const [seconds, delta, rate] of [[3, 3, 1], [3, 0, 0], [0.3, 3, 3]]) {
+    const report = readBattleReport({ capture: { match: 1, round: 14, self: 1 }, players: { 1: '' }, rounds: { 14: {
+      phase: 'boss', boss_duration: Math.max(1, seconds), boss_timeline: [[0, 192039], [seconds, 192039 + delta]],
+    } } });
+    const snap = report.telemetry!.rounds[14];
+    assert.deepEqual(snap.timeline.map(p => p.dps), [null, rate]);
+    const dps = buildDpsReadout(snap, 'all', false, null);
+    assert.deepEqual(dps.model.samples.map(p => p.t), [seconds]);
+    assert.equal(dps.peakDps, rate);
+  }
+});
+
+test('R14 断档结算：HUD、首领、伤害统计和导出共用本轮余血上限', () => {
+  for (const live of [297000, 200000]) {
+    const remain = live === 297000 ? 207961 : 200000;
+    const frame = { scope: 'solo_stronghold', coverage: 'protocol', source: 'protocol_wire',
+      team_total_damage: 192039, logic_seconds: 50.4,
+      enemy_pool: { live_hp: live, live_max_hp: 400000, boss: { hp: live, max_hp: 400000 } } };
+    const report = readBattleReport({ capture: { match: 1, round: 14, phase: 'settle', self: 1 }, players: { 1: '' },
+      battle_config: { mode_id: 'mode_single_7' }, telemetry: { ...frame, rounds: { 14: frame } },
+      rounds: { 14: { phase: 'settle', boss_status: 'settlement', boss_ended: true, boss_hp: 400000,
+        boss_live_hp: live, boss_dealt_hp: 400000 - live, boss_damage: { 1: 192039 } } } });
+    const hud = buildHudBossTeamData({ parsed: report, bossRound: report.rounds[0], bossPool: null,
+      bossLeader: null, soloMode: true, selfSeat: 1, bossElapsedSec: 50.4 });
+    assert.deepEqual([hud.bossHp, hud.hpPct], [remain, live === 297000 ? 52 : 50]);
+    const boss = renderToStaticMarkup(createElement(BossDamage, { report, number: 14, onRound() {}, onPreview() {}, reference: null }));
+    assert.ok(boss.includes(`首领剩余</small><b class="is-alert">${formatTelemetryTotal(remain)}`));
+    assert.ok(boss.includes(live === 297000 ? '已削血 48% · 剩余 52%' : '已削血 50% · 剩余 50%'));
+    const stats = renderToStaticMarkup(createElement(BattleReportTelemetry, { report }));
+    assert.ok(stats.includes(`剩余生命 <b>${formatTelemetryTotal(remain)}</b>`));
+    const summary = summarizeBattleReport({ label: '', seenAt: 0 }, report, false, new Date());
+    assert.equal(summary.bosses[0].bossRemainHp, remain);
+  }
+});
+
 test('同源四视图：R15 断档保留队伍分母和独立余量扇区，R14 无差额', async () => {
   for (const n of [15, 14]) {
     const raw = bossWire(n);

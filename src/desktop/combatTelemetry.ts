@@ -187,11 +187,12 @@ export function normalizeDpsTimeline(timeline: readonly TimelinePoint[], protoco
   const gaps = sorted.flatMap((p, i) => p.gap && i ? [{ from: sorted[i - 1].t, to: p.t }] : []);
   const samples = (windowed ? sampleProtocolDps(sorted) : sorted)
     .filter((p): p is TimelinePoint & { dps: number } => p.dps !== null);
-  return { samples, windowed, gaps };
+  const startsAtZero = windowed && sorted[0].t === 0 && sorted[0].total === 0;
+  return { samples, windowed, gaps, startsAtZero };
 }
 
 function sampleProtocolDps(sorted: Pick<TimelinePoint, 't' | 'total' | 'gap'>[]) {
-  // 与协议侧 PulseWindow 一致：从 (0, 0) 起算，窗左沿只前移，缺采样时线性插值。
+  // 零时累计仅作基线；缺采样时按窗口左沿线性插值。
   let left = { t: 0, total: 0 };
   let next = 0;
   let resumed: number | undefined;
@@ -201,15 +202,12 @@ function sampleProtocolDps(sorted: Pick<TimelinePoint, 't' | 'total' | 'gap'>[])
       left = p;
       next = i + 1;
     }
-    if (resumed !== undefined && p.t < resumed + 1) return { ...p, dps: null };
-    const start = p.t - 1;
-    let base = 0;
-    if (start >= 0) {
-      while (sorted[next].t <= start) left = sorted[next++];
-      const right = sorted[next];
-      base = left.total + (right.total - left.total) * ((start - left.t) / (right.t - left.t));
-    }
-    return { ...p, dps: Math.round((p.total - base) * 10) / 10 };
+    if (p.t <= 0 || (resumed !== undefined && p.t < resumed + 1)) return { ...p, dps: null };
+    const start = Math.max(0, p.t - 1);
+    while (sorted[next].t <= start) left = sorted[next++];
+    const right = sorted[next];
+    const base = left.total + (right.total - left.total) * ((start - left.t) / (right.t - left.t));
+    return { ...p, dps: Math.round(Math.max(0, p.total - base) * 10) / 10 };
   });
 }
 
@@ -275,6 +273,23 @@ export interface CombatTelemetrySnapshot {
   peakDps?: number;
   peakDpsSec?: number;
   rounds: Record<number, CombatTelemetrySnapshot>;
+}
+
+// 旧协议档将仅有的零秒累计点存成了 1s 时长和同值峰值，历史记录也可能绕过原始帧解析。
+function protocolSeconds(seconds: number | null, timeline: TimelinePoint[]) {
+  return seconds === 1 && timeline.length === 1 && timeline[0].t <= 0 && timeline[0].total > 0 ? null : seconds;
+}
+
+export function telemetryRates(snapshot: CombatTelemetrySnapshot | null) {
+  const protocol = snapshot?.coverage === 'protocol' || snapshot?.source === 'protocol_wire';
+  const series = normalizeDpsTimeline(snapshot?.timeline ?? [], protocol);
+  const recorded = snapshot?.peakDps !== undefined && snapshot.peakDpsSec !== undefined
+    && (!protocol || snapshot.peakDpsSec > 0 || snapshot.peakDps === 0)
+    ? { t: snapshot.peakDpsSec, dps: snapshot.peakDps } : undefined;
+  const peak = recorded ?? (series.samples.length
+    ? series.samples.reduce((best, p) => p.dps > best.dps ? p : best) : undefined);
+  const lastOutput = series.samples.reduce<number | null>((rate, p) => p.dps > 0 ? p.dps : rate, null);
+  return { series, peak, lastOutput };
 }
 
 type Obj = Record<string, unknown>;
@@ -431,7 +446,7 @@ export function readCombatTelemetry(raw: unknown, allowNested = true, protocolPa
     const dps = asNum(pt?.dps);
     const total = asNum(pt?.total);
     if (t === null || total === null || (dps === null && !(protocol && pt?.dps === null))) return [];
-    return [{ t, dps, total, ...(pt?.gap === true ? { gap: true } : {}) }];
+    return [{ t, dps: protocol && t <= 0 ? null : dps, total, ...(pt?.gap === true ? { gap: true } : {}) }];
   });
   const roundsObj = allowNested ? asObj(obj.rounds) : null;
   const rounds: Record<number, CombatTelemetrySnapshot> = {};
@@ -451,7 +466,8 @@ export function readCombatTelemetry(raw: unknown, allowNested = true, protocolPa
     return null;
   }
   const retained = asNum(obj.retained_round);
-  const logicSeconds = asNum(obj.logic_seconds);
+  const seconds = asNum(obj.logic_seconds);
+  const logicSeconds = protocol ? protocolSeconds(seconds, timeline) : seconds;
   const peakDps = asNum(obj.peak_dps);
   const peakDpsSec = asNum(obj.peak_dps_sec);
   return {
@@ -470,6 +486,7 @@ export function readCombatTelemetry(raw: unknown, allowNested = true, protocolPa
     enemyPool,
     timeline,
     ...(peakDps !== null && Number.isInteger(peakDps) && peakDpsSec !== null
+      && (!protocol || peakDpsSec > 0 || peakDps === 0)
       && (logicSeconds === null || peakDpsSec <= logicSeconds) ? { peakDps, peakDpsSec } : {}),
     rounds,
   };
@@ -568,7 +585,9 @@ export function readBossRoundCurves(rows: Obj, mode: string): CombatTelemetrySna
   for (const [key, value] of Object.entries(rows)) {
     const row = asObj(value);
     const number = asRoundNo(Number(key));
-    if (!number || !row || (!Array.isArray(row.boss_timeline) && row.phase !== 'boss' && !asNum(row.boss_hp) && !asNum(row.boss_duration))) continue;
+    if (!number || !row) continue;
+    const settled = Object.values(readSeatCountMap(row.boss_damage)).reduce((s, v) => s + v, 0);
+    if (!settled && !Array.isArray(row.boss_timeline) && row.phase !== 'boss' && !asNum(row.boss_hp) && !asNum(row.boss_duration)) continue;
     const gaps = new Set(asArr(row.boss_gaps));
     const points = asArr(row.boss_timeline).flatMap(point => {
       if (!Array.isArray(point)) return [];
@@ -576,14 +595,14 @@ export function readBossRoundCurves(rows: Obj, mode: string): CombatTelemetrySna
       return t === null || total === null ? [] : [{ t, total, ...(gaps.has(t) ? { gap: true } : {}) }];
     });
     const timeline = sampleProtocolDps(points.sort((a, b) => a.t - b.t));
-    const operators = protocolOperators(row, asNum(row.boss_duration));
-    const total = Math.max(asNum(row.boss_dealt_hp) ?? 0, timeline.at(-1)?.total ?? 0,
-      Object.values(readSeatCountMap(row.boss_damage)).reduce((s, v) => s + v, 0),
+    const seconds = protocolSeconds(asNum(row.boss_duration), timeline);
+    const operators = protocolOperators(row, seconds);
+    const total = Math.max(asNum(row.boss_dealt_hp) ?? 0, timeline.at(-1)?.total ?? 0, settled,
       Object.values(readSeatCountMap(row.boss_uplink)).reduce((s, v) => s + v, 0),
       operators.reduce((s, op) => s + op.total_damage, 0));
     const snap = readCombatTelemetry({
       scope: isSoloMode(mode) ? 'solo_stronghold' : 'coop_boss', source: 'protocol_wire', coverage: 'protocol',
-      logic_seconds: row.boss_duration, team_total_damage: total,
+      logic_seconds: seconds, team_total_damage: total,
       operators: operators.map(op => ({ ...op, share_ratio: op.total_damage / total })),
       peak_dps: row.peak_dps, peak_dps_sec: row.peak_dps_sec, timeline,
     }, false);
@@ -1015,12 +1034,14 @@ export function telemetryDamage(snapshot: CombatTelemetrySnapshot | null) {
 
 export function telemetryDuration(snapshot: CombatTelemetrySnapshot) {
   const rounds = Object.values(snapshot.rounds);
-  if (snapshot.coverage !== 'protocol' || !rounds.length) return snapshot.logicSeconds;
+  if (snapshot.coverage !== 'protocol') return snapshot.logicSeconds;
+  if (!rounds.length) return protocolSeconds(snapshot.logicSeconds, snapshot.timeline);
   let seconds = 0;
   for (const round of rounds) {
     if (!round.teamTotalDamage && !round.operators.some(op => op.totalDamage > 0)) continue;
-    if (!round.logicSeconds) return null;
-    seconds += round.logicSeconds;
+    const duration = protocolSeconds(round.logicSeconds, round.timeline);
+    if (!duration) return null;
+    seconds += duration;
   }
   return seconds || null;
 }

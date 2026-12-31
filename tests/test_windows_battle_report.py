@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from itertools import chain
 from pathlib import Path
 from threading import Event
 from unittest.mock import patch
@@ -1631,6 +1632,24 @@ class AnalyzerTests(unittest.TestCase):
 
 
 class RealtimeFrameTests(unittest.TestCase):
+    def test_zero_time_boss_observation_is_not_a_rate(self):
+        from electron.prts_battle_core.combat_meter import BossTimeline, build_protocol_telemetry
+
+        match = MatchStats()
+        with patch('electron.prts_battle_core.stats.monotonic', side_effect=[10, 10, 12]):
+            match.set_phase(14, 'boss')
+            match.set_boss_totals(14, {1: 100})
+            row = match.snapshot()['rounds'][14]
+            self.assertNotIn('boss_duration', row)
+            self.assertNotIn('boss_timeline', row)
+            match.set_boss_totals(14, {1: 300})
+        self.assertEqual(2, match.snapshot()['rounds'][14]['boss_duration'])
+        timeline = BossTimeline()
+        timeline.observe(0, 192039)
+        self.assertEqual({}, timeline.snapshot())
+        old = {'boss_timeline': [[0, 192039]]}
+        self.assertIsNone(build_protocol_telemetry({'rounds': {14: old}})['timeline'][0]['dps'])
+
     def test_runtime_only_timeline_and_earliest_kill(self):
         from electron.prts_battle_core.combat_meter import build_protocol_telemetry
 
@@ -1977,6 +1996,54 @@ class BossCaptureTests(unittest.TestCase):
     def down(self, payload):
         self.analyzer.accept(segment(OLD[::-1], self.seq, payload), 'down')
         self.seq += len(payload)
+
+    def test_runtime_310_uses_initial_total_as_baseline_only(self):
+        from electron.prts_battle_core.combat_meter import build_protocol_telemetry
+
+        for seconds, delta, rate in ((3, 3, 1), (3, 0, 0), (0.3, 3, 3)):
+            with self.subTest(seconds=seconds, delta=delta), patch('electron.prts_battle_core.stats.monotonic') as clock:
+                a = Analyzer()
+                clock.return_value = 10
+                start = boss_scene_frame(14, 6, hp=400000) + frame(310, runtime_body({1: 192039}))
+                a.accept(segment(OLD[::-1], 1, start), 'down')
+                self.assertFalse({'boss_timeline', 'peak_dps', 'boss_duration'} & a.snapshot()['rounds'][14].keys())
+                clock.return_value += seconds
+                a.accept(segment(OLD[::-1], 1 + len(start), frame(310, runtime_body({1: 192039 + delta}))), 'down')
+                report = a.snapshot()
+                row = report['rounds'][14]
+                self.assertEqual([[0, 192039], [seconds, 192039 + delta]], row['boss_timeline'])
+                self.assertEqual((rate, seconds), (row['peak_dps'], row['peak_dps_sec']))
+                self.assertEqual([None, rate], [p['dps'] for p in build_protocol_telemetry(report)['timeline']])
+
+    def test_zero_damage_scenes_before_settlement_are_not_combat_time(self):
+        from electron.prts_battle_core.combat_meter import build_protocol_telemetry
+
+        with patch('electron.prts_battle_core.stats.monotonic') as clock:
+            for now, state, damage in ((10, 6, 0), (10.3, 6, 0), (11, 7, 192039)):
+                clock.return_value = now
+                self.down(boss_scene_frame(14, state, totals={1: damage}, hp=400000))
+        self.assertIsNone(self.analyzer.current[1].model.rounds[14].boss_combat_started_at)
+        report = self.analyzer.snapshot()
+        self.assertFalse({'boss_duration', 'boss_timeline', 'peak_dps'} & report['rounds'][14].keys())
+        tele = build_protocol_telemetry(report)
+        self.assertEqual((192039, None, []), (tele['team_total_damage'], tele['logic_seconds'], tele['timeline']))
+
+    def test_boss_settlement_only_keeps_total_without_clock_or_peak(self):
+        from electron.prts_battle_core.combat_meter import build_protocol_telemetry
+
+        for state, fields in ((7, {'hp': 400000}), (8, {'records': (14,)})):
+            with self.subTest(state=state):
+                a = Analyzer()
+                a.accept(segment(OLD[::-1], 1, boss_scene_frame(14, state, totals={1: 192039}, **fields)), 'down')
+                report = a.snapshot()
+                row = report['rounds'][14]
+                self.assertEqual({1: 192039}, row['boss_damage'])
+                self.assertIsNone(a.current[1].model.rounds[14].boss_combat_started_at)
+                self.assertFalse({'boss_duration', 'boss_timeline', 'peak_dps', 'peak_dps_sec'} & row.keys())
+                tele = build_protocol_telemetry(report)
+                for snap in (tele, tele['rounds']['14']):
+                    self.assertEqual((192039, None, []), (snap['team_total_damage'], snap['logic_seconds'], snap['timeline']))
+                    self.assertNotIn('peak_dps', snap)
 
     def test_end_scene_only_records_boss_totals_and_survives_reset_summary(self):
         # The previous known round is R8; the first R14 event is a final scene.
@@ -2346,6 +2413,9 @@ class BossCaptureTests(unittest.TestCase):
 def checkpoint_replay(path, stage):
     packets = json.loads((Path(__file__).parent / 'fixtures/round-ledger-vectors.json').read_text(encoding='utf8'))['frames']
     seq = {'up': 1, 'down': 1}
+    if stage in ('mid-after', 'finish'):
+        saved = json.loads(Path(path).read_bytes())
+        seq = {'up': saved['up_seq'], 'down': saved['down_seq']}
     results = []
 
     def send(direction, payload):
@@ -2369,8 +2439,6 @@ def checkpoint_replay(path, stage):
             send('down', frame(302, opening))
             rolls = (1, 2)
         else:
-            if Path(path).exists():
-                seq['up'] = json.loads(Path(path).read_bytes())['up_seq']
             rolls = (3,)
         for spent in rolls:
             play('refresh')
@@ -2399,7 +2467,6 @@ def checkpoint_replay(path, stage):
         for name in ('r4Open', 'r4Buy', 'r4Bought'):
             play(name)
     else:
-        seq['up'] = json.loads(Path(path).read_bytes())['up_seq']
         for name in ('refresh', 'r4Refresh', 'r4Buy2', 'r4Bought2', 'r4Bought2', 'refresh', 'r4Refresh2'):
             play(name)
         if stage == 'finish':
@@ -2408,6 +2475,10 @@ def checkpoint_replay(path, stage):
                 if number >= 14:
                     send('up', preview_frame(f'boss_{number}', number))
             send('down', boss_scene_frame(15, 8))
+    return collect_checkpoint_reports(path, results)
+
+
+def collect_checkpoint_reports(path, results):
     out = io.StringIO()
     with redirect_stdout(out), redirect_stderr(io.StringIO()):
         collect_reports(results, Event(), lambda _: None, checkpoint_path=path)
@@ -2457,7 +2528,7 @@ class LiveCaptureTests(unittest.TestCase):
 
         frames = json.loads((Path(__file__).parent / 'fixtures/round-ledger-vectors.json').read_bytes())['frames']
         a = Analyzer(checkpoint=BattleCheckpoint(path))
-        seq = {'up': 1, 'down': 1}
+        seq = {'up': 1, 'down': a.checkpoint.down_seq if a.checkpoint.down_seq is not None else 1}
         for step in steps:
             if isinstance(step, tuple):
                 direction, payload = step
@@ -2563,6 +2634,9 @@ class LiveCaptureTests(unittest.TestCase):
             self.assertEqual([None, 17], [b['inst'] for b in restored.row['econ']['bounties']])
             for corrupt in (lambda d: d['match_key'][2][0].__setitem__(1, []),
                             lambda d: d['flow'][0].__setitem__(0, []),
+                            lambda d: d.update(down_seq=True),
+                            lambda d: d.update(down_seq=-1),
+                            lambda d: d.update(down_seq=2**32),
                             lambda d: d['ledger']['shop'].pop('coin'),
                             lambda d: d['ledger']['shop'].__setitem__('refresh_seq', True),
                             lambda d: d['ledger']['rows'][0].pop('tx'),
@@ -2642,6 +2716,160 @@ class LiveCaptureTests(unittest.TestCase):
         ops = build_protocol_telemetry(match.snapshot())['operators']
         self.assertEqual({'inst_73', 'inst_166', 'inst_213', 'inst_290', 'slot_9999'}, {op['char_id'] for op in ops})
         self.assertIn(('inst_73', '干员 #73'), [(op['char_id'], op['name']) for op in ops])
+
+    def test_checkpoint_r14_downlink_gaps_flush_and_resume_steps_or_same_round_terminal(self):
+        from electron.prts_battle_core.live import BattleCheckpoint
+
+        frames = json.loads((Path(__file__).parent / 'fixtures/round-ledger-vectors.json').read_bytes())['frames']
+        counts = [2, 0, 2, 4, 5, 5, 6, 3, 3, 7, 3, 9, 12, 11]
+
+        def hp(seq, total):
+            return frame(348, struct.pack('!iiHB', seq, 0, 1, 8) + wire_ints((400000 - total, 1, seq)))
+
+        def packet(direction, payload, seq=1, ack=None):
+            key = OLD if direction == 'up' else OLD[::-1]
+            return Segment(0, *key, payload, seq, False, True, False, False, ack_sequence=ack, npcap=True), direction
+
+        def before_exit():
+            seq = {'up': 1, 'down': 367}
+
+            def send(name):
+                if isinstance(name, bytes):
+                    direction, payload = 'down', name
+                else:
+                    spec = frames[name]
+                    direction, payload = spec['direction'], frame(spec['id'], base64.b64decode(spec['body']))
+                result = packet(direction, payload, seq[direction])
+                seq[direction] += len(payload)
+                return result
+
+            clock.return_value = 10
+            yield send('special')
+            for number, count in enumerate(counts, 1):
+                body = bytearray(base64.b64decode(frames['r4Open']['body']))
+                body[2] = body[22] = number
+                yield send(frame(302, body))
+                for _ in range(count):
+                    yield send('lock')
+                    yield send('locked')
+            yield send(boss_scene_frame(14, 6, hp=400000))
+            clock.return_value = 12
+            yield send(hp(10, 19716))
+            self.assertEqual([100, 19716], json.loads(path.read_bytes())['boss']['raw'][-1])
+            for now, step, total in ((15, 150, 60000), (18, 490, 102475)):
+                clock.return_value = now
+                seq['down'] += 40
+                yield send(hp(step, total))
+                yield packet('up', b'', seq['up'], seq['down'])
+                yield None  # collect_reports -> resume_acknowledged_gaps
+                self.assertTrue(path.exists())
+                saved = json.loads(path.read_bytes())
+                self.assertEqual((14, 'boss', [step * 10, total]),
+                                 (saved['round'], saved['phase'], saved['boss']['raw'][-1]))
+            clock.return_value = 18.1
+            yield send(hp(504, 102933))
+            self.assertEqual(490, json.loads(path.read_bytes())['boss']['boss_max_step_seq'])
+
+        with tempfile.TemporaryDirectory() as temp, patch('electron.prts_battle_core.live.monotonic') as clock:
+            path = Path(temp) / 'active-battle.json'
+            before = collect_checkpoint_reports(path, before_exit())[-1]
+            self.assertEqual(0, before['capture']['round'])
+            saved = path.read_bytes()
+            self.assertEqual([1500, 4900], json.loads(saved)['boss']['gaps'])
+            self.assertEqual([5040, 102933], json.loads(saved)['boss']['raw'][-1])
+            down = json.loads(saved)['down_seq']
+            self.assertEqual(2955, down)
+            old_end = boss_scene_frame(14, 8, totals={1: 300000})
+            self.assertEqual([], collect_checkpoint_reports(path, [packet('down', old_end, 1167)]))
+            self.assertEqual(saved, path.read_bytes())
+            after = collect_checkpoint_reports(path, [packet('down', old_end, 1167), packet('down', hp(600, 175000), down)])
+            self.assertEqual(before['capture']['continuity'], after[-1]['capture']['continuity'])
+            self.assertEqual(175000, after[-1]['telemetry']['rounds']['14']['team_total_damage'])
+            self.assertEqual(14, len(after[-1]['round_ledger']['rounds']))
+            self.assertEqual(down + len(hp(600, 175000)), json.loads(path.read_bytes())['down_seq'])
+
+            runtime = frame(310, runtime_body({1: 192039}))
+            path.write_bytes(saved)
+            other = self.replay(path, runtime, boss_scene_frame(15, 3))
+            self.assertFalse(other.current[1].model.rounds[14].boss_totals)
+            for state in (7, 8):
+                path.write_bytes(saved)
+                terminal = boss_scene_frame(14, state, totals={1: 0})
+                result = collect_checkpoint_reports(path, [packet('down', runtime, down),
+                                                          packet('down', terminal, down + len(runtime))])[-1]
+                self.assertEqual(before['capture']['continuity'], result['capture']['continuity'])
+                self.assertEqual({'1': 192039}, result['rounds']['14']['boss_totals'])
+                tele = result['telemetry']['rounds']['14']
+                self.assertEqual((192039, 19716, 1), (tele['team_total_damage'], tele['peak_dps'], tele['peak_dps_sec']))
+                self.assertEqual(207961, tele['enemy_pool']['boss']['hp'])
+                self.assertEqual(before['telemetry']['timeline'], tele['timeline'])
+
+            path.write_bytes(saved)
+            settle = boss_scene_frame(14, 7, totals={1: 192039})
+            collect_checkpoint_reports(path, [packet('down', settle, down)])
+            self.assertEqual('settle', json.loads(path.read_bytes())['phase'])
+            end = boss_scene_frame(14, 8, totals={1: 0})
+            final = collect_checkpoint_reports(path, [packet('down', end, down + len(settle))])[-1]
+            self.assertEqual(before['capture']['continuity'], final['capture']['continuity'])
+            self.assertEqual([r[10] for r in before['round_ledger']['rounds']], [r[10] for r in final['round_ledger']['rounds']])
+            tele = final['telemetry']['rounds']['14']
+            self.assertEqual((192039, 19716, 1), (tele['team_total_damage'], tele['peak_dps'], tele['peak_dps_sec']))
+            self.assertFalse(path.exists())
+
+            late = frame(306, base64.b64decode(frames['r4Baseline']['body']))
+            collect_checkpoint_reports(path, chain(before_exit(), [packet('down', late, down)]))
+            restored = BattleCheckpoint(path).pending[2]
+            self.assertEqual((14, 'boss', 14), (restored.current_round, restored.rounds[14].phase, restored.ledger.row['r']))
+            for rejected in (boss_scene_frame(15, 8), boss_scene_frame(0, 1)):
+                path.write_bytes(saved)
+                other = self.replay(path, rejected)
+                self.assertFalse(path.exists())
+                self.assertFalse(other.current and other.current[1].match_key)
+            for first, direction, payload in (
+                ('348', 'down', hp(600, 175000)), ('341', *boss_hits(600, [1000])),
+                ('settle', 'down', boss_scene_frame(14, 7, totals={1: 192039})),
+                ('end', 'down', boss_scene_frame(14, 8, totals={1: 192039})),
+            ):
+                with self.subTest(first=first):
+                    path.write_bytes(saved)
+                    report = collect_checkpoint_reports(path, [packet(direction, payload, down if direction == 'down' else 1)])[-1]
+                    self.assertEqual(before['capture']['continuity'], report['capture']['continuity'])
+                    self.assertEqual((1, 'mode_single_7', False), (report['capture']['self'],
+                                     report['battle_config']['mode_id'], report['round_ledger']['mid_join']))
+                    rows = report['round_ledger']['rounds']
+                    self.assertEqual(list(range(1, 15)), [r[0] for r in rows])
+                    self.assertEqual(counts, [sum(t[0] != 12 for t in r[10]) for r in rows])
+                    self.assertEqual([r[10] for r in before['round_ledger']['rounds']], [r[10] for r in rows])
+                    tele = report['telemetry']['rounds']['14']
+                    self.assertEqual((19716, 1), (tele['peak_dps'], tele['peak_dps_sec']))
+                    if first in ('settle', 'end'):
+                        self.assertEqual(192039, tele['team_total_damage'])
+                        self.assertEqual(before['telemetry']['timeline'], tele['timeline'])
+                    elif first == '348':
+                        self.assertIsNone(tele['timeline'][-1]['dps'])
+                        self.assertEqual(175000, tele['timeline'][-1]['total'])
+                    else:
+                        self.assertEqual({'1': 1000}, report['rounds']['14']['boss_uplink'])
+                    self.assertEqual(first != 'end', path.exists())
+                    if first == '341':
+                        self.assertEqual(down, json.loads(path.read_bytes())['down_seq'])
+
+    def test_checkpoint_gap_never_revives_broken_or_finished_boss(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'active-battle.json'
+            for reason in ('broken', 'killed', 'loading', 'end', 'ended'):
+                with self.subTest(reason=reason):
+                    a = self.replay(path, 'special', boss_scene_frame(14, 6, hp=400000))
+                    a.checkpoint.sync(a.current)
+                    self.assertTrue(path.exists())
+                    conn = a.current[1]
+                    a._invalidate_phase(conn, broken=reason == 'broken')
+                    if reason == 'killed':
+                        conn.model.finish_boss_round(14)
+                    elif reason != 'broken':
+                        conn.model.rounds[14].phase = reason
+                    a.checkpoint.sync(a.current, force=True)
+                    self.assertFalse(path.exists())
 
     def test_boss_restart_waits_for_authoritative_baseline_and_full_second(self):
         from copy import deepcopy
@@ -2772,29 +3000,40 @@ class LiveCaptureTests(unittest.TestCase):
             path = Path(temp) / 'active-battle.json'
             checkpoint_replay(path, 'before')
             saved = path.read_bytes()
+            down = json.loads(saved)['down_seq']
+            for previous in (None, 0xfffffffe):
+                data = json.loads(saved)
+                if previous is None:
+                    del data['down_seq']
+                else:
+                    data['down_seq'] = previous
+                path.write_text(json.dumps(data), encoding='utf8')
+                a = Analyzer(checkpoint=BattleCheckpoint(path))
+                a.accept(Segment(0, *OLD[::-1], boss_scene_frame(4, 3), 1, False, True, False, False, npcap=True), 'down')
+                self.assertIsNotNone(a.current[1].match_key)
             for offset in (0, 8):
                 path.write_bytes(saved)
                 a = Analyzer(checkpoint=BattleCheckpoint(path))
                 frames = json.loads((Path(__file__).parent / 'fixtures/round-ledger-vectors.json').read_bytes())['frames']
                 baseline = frame(306, base64.b64decode(frames['r4Baseline']['body']))
-                a.accept(Segment(0, *OLD[::-1], baseline, 1, False, True, False, False, npcap=True), 'down')
+                a.accept(Segment(0, *OLD[::-1], baseline, down, False, True, False, False, npcap=True), 'down')
                 a.checkpoint.sync(a.current, force=True)
                 self.assertEqual(json.loads(saved)['up_seq'], json.loads(path.read_bytes())['up_seq'])
                 a = Analyzer(checkpoint=BattleCheckpoint(path))
                 a.accept(Segment(0, *OLD, frame(315, b''), json.loads(saved)['up_seq'] + offset,
                                  False, True, False, False, npcap=True), 'up')
                 after = frame(306, base64.b64decode(frames['r4Refresh']['body']))
-                a.accept(Segment(0, *OLD[::-1], after, 1 + len(baseline), False, True, False, False, npcap=True), 'down')
+                a.accept(Segment(0, *OLD[::-1], after, down + len(baseline), False, True, False, False, npcap=True), 'down')
                 self.assertEqual(1 if offset else 2, len(a.snapshot()['round_ledger']['rounds'][3][10]))
             leave = frame(310, struct.pack('!HBBBBhBBBBi', 1, 1, 0, 3, 2, 20, 0, 0, 0, 0, 0))
             for name, key, payload in [('other', NEW, boss_scene_frame(4, 3)),
                     ('new', OLD, roster_frame(1, {1: ''}, seed=987)), ('R1', OLD, boss_scene_frame(1, 3)),
-                    ('end', OLD, boss_scene_frame(15, 8)), ('leave', OLD, leave),
+                    ('end', OLD, boss_scene_frame(15, 8)), ('prep-end', OLD, boss_scene_frame(4, 8)), ('leave', OLD, leave),
                     ('FIN', OLD, b''), ('RST', OLD, b''), ('SYN', OLD, b''), ('raw', OLD, boss_scene_frame(4, 3))]:
                 with self.subTest(reason=name):
                     path.write_bytes(saved)
                     a = Analyzer(checkpoint=BattleCheckpoint(path))
-                    a.accept(Segment(0, *key[::-1], payload, 1, name == 'SYN', True, name == 'FIN', name == 'RST',
+                    a.accept(Segment(0, *key[::-1], payload, down, name == 'SYN', True, name == 'FIN', name == 'RST',
                                      npcap=name != 'raw'), 'down')
                     self.assertFalse(path.exists())
                     self.assertFalse(a.current and a.current[1].model.spawn_plan)
@@ -2812,9 +3051,9 @@ class LiveCaptureTests(unittest.TestCase):
                 cp = BattleCheckpoint(path)
                 a = Analyzer(checkpoint=cp)
                 first = boss_scene_frame(4, 3)
-                a.accept(Segment(0, *OLD[::-1], first, 1, False, True, False, False, npcap=True), 'down')
+                a.accept(Segment(0, *OLD[::-1], first, down, False, True, False, False, npcap=True), 'down')
                 self.assertIsNotNone(a.current[1].match_key)
-                a.accept(Segment(0, *OLD[::-1], payload, 1 + len(first), False, True,
+                a.accept(Segment(0, *OLD[::-1], payload, down + len(first), False, True,
                                  name == 'FIN', name == 'RST', npcap=True), 'down')
                 cp.sync(a.current, force=True)
                 self.assertFalse(path.exists(), name)

@@ -59,7 +59,7 @@ class BossTimeline:
         self._append(time, total)
 
     def _append(self, time, total):
-        if self.raw and time // 10 <= self.raw[-1][0] // 10:
+        if self.raw and not (self.raw[-1][0] == 0 < time) and time // 10 <= self.raw[-1][0] // 10:
             time, previous = self.raw[-1]
             if total <= previous:
                 return
@@ -120,11 +120,11 @@ class BossTimeline:
     def _sample(self, time, total, *, settlement=False):
         points = self.points
         gap = time in self.gaps
-        if self.origin:
+        if self.origin and time > 0:
             time = max(10, time - self.origin)
         if gap:
             self.segment_start = time
-        replace = points and time // 10 == points[-1][0] // 10
+        replace = points and not (points[-1][0] == 0 < time) and time // 10 == points[-1][0] // 10
         if replace:
             time, previous = points[-1]
             total = max(previous, total)
@@ -132,12 +132,13 @@ class BossTimeline:
         # 只回看最近一秒及其左邻点。首秒用整秒作分母，缺点时在左沿线性插值。
         index = len(points) - 1 if replace else len(points)
         left = index - 1
-        while left >= 0 and points[left][0] > time - 100:
+        # 首个 310 可能已累计大量伤害，零时点只作左沿，不参与峰值竞争。
+        while left >= 0 and points[left][0] > max(0, time - 100):
             left -= 1
         a = points[left] if left >= 0 else (0, 0)
         b = points[left + 1] if left + 1 < index else point
         complete = self.segment_start is None or time - 100 >= self.segment_start
-        rate = self._rate(point, a, b) if complete else -1
+        rate = self._rate(point, a, b) if time > 0 and complete else -1
         if rate > self.peak:
             if settlement:
                 return
@@ -162,12 +163,15 @@ class BossTimeline:
             self._sample(time, total, settlement=True)
 
     def snapshot(self):
-        if not self.points:
+        if not self.points or self.points[-1][0] == 0:
             return {}
         gaps = [max(10, t - self.origin) / 100 if self.origin else t / 100 for t in sorted(self.gaps)]
-        return dict(boss_timeline=[[t / 100, d] for t, d in self.points],
-                    **({'boss_gaps': gaps} if gaps else {}),
-                    peak_dps=(self.peak + 5) // 10, peak_dps_sec=self.peak_time / 100)
+        result = dict(boss_timeline=[[t / 100, d] for t, d in self.points])
+        if gaps:
+            result['boss_gaps'] = gaps
+        if self.peak >= 0:
+            result.update(peak_dps=(self.peak + 5) // 10, peak_dps_sec=self.peak_time / 100)
+        return result
 
 
 @dataclass
@@ -761,8 +765,9 @@ def build_protocol_telemetry(match_snapshot: Mapping) -> dict | None:
         dur_sec = float(duration) if isinstance(duration, (int, float)) and isfinite(duration) and duration > 0 else None
         raw_tl = row.get("boss_timeline") or ()
 
-        # 每轮独立从零累计；不足一秒按整秒计，避免首个 100ms 包被放大十倍。
+        # 每轮独立累计；不足一秒按整秒计，零时累计不计入窗口增量。
         round_tl: list[dict] = []
+        baseline = 0.0
         window = PulseWindow(1.0)
         window.observe(0.0, 0.0)
         gaps = set(row.get("boss_gaps", ()))
@@ -770,14 +775,16 @@ def build_protocol_telemetry(match_snapshot: Mapping) -> dict | None:
         for pt in raw_tl:
             if isinstance(pt, (list, tuple)) and len(pt) >= 2:
                 t, v = float(pt[0]), float(pt[1])
+                if t == 0:
+                    baseline = v
                 if t in gaps:
                     window = PulseWindow(1.0)
                     resumed = t
                 window.observe(t, v)
-                if resumed is not None and t < resumed + 1:
+                if t <= 0 or (resumed is not None and t < resumed + 1):
                     round_tl.append({"t": t, "dps": None, "total": v, **({"gap": True} if t == resumed else {})})
                     continue
-                dps = v if t < 1.0 else window.rate_at(t)
+                dps = max(0.0, v - baseline) if t < 1.0 else window.rate_at(t)
                 # 非负速率按前端 Math.round 取一位，避免 Python 半偶舍入造成跨端差异。
                 round_tl.append({"t": t, "dps": int(dps * 10 + 0.5) / 10, "total": v})
         # Merge official ranked rows (op=20) with uplink hits (341 op=3) per round without
@@ -915,7 +922,9 @@ def build_protocol_telemetry(match_snapshot: Mapping) -> dict | None:
         r_boss_hp = row.get("boss_hp")
         if not isinstance(r_boss_hp, (float, int)) or r_boss_hp <= 0:
             r_boss_hp = None
-        if round_ops or r_boss_hp or round_tl or (round_snaps and row.get("phase") == "boss"):
+        r_srv = row.get("boss_damage") or row.get("boss_settlement") or row.get("boss_totals") or {}
+        r_srv_total = float(sum(v for v in r_srv.values() if isinstance(v, (int, float)) and v > 0)) if isinstance(r_srv, Mapping) else 0.0
+        if round_ops or r_boss_hp or round_tl or r_srv_total or (round_snaps and row.get("phase") == "boss"):
             latest_curve = {"timeline": round_tl}
             if "peak_dps" in row and "peak_dps_sec" in row:
                 latest_curve.update(peak_dps=row["peak_dps"], peak_dps_sec=row["peak_dps_sec"])
@@ -924,8 +933,6 @@ def build_protocol_telemetry(match_snapshot: Mapping) -> dict | None:
             for r in r_list:
                 r["share_ratio"] = round(r["total_damage"] / r_total, 4) if r_total > 0 else 0.0
             r_pool = None
-            r_srv = row.get("boss_damage") or row.get("boss_settlement") or row.get("boss_totals") or {}
-            r_srv_total = float(sum(v for v in r_srv.values() if isinstance(v, (int, float)) and v > 0)) if isinstance(r_srv, Mapping) else 0.0
             r_uplink = row.get("boss_uplink") or {}
             r_uplink_total = float(sum(v for v in r_uplink.values() if isinstance(v, (int, float)) and v > 0)) if isinstance(r_uplink, Mapping) else 0.0
             r_eff = max(r_total, r_srv_total, r_uplink_total, float(row.get("boss_dealt_hp") or 0),
@@ -933,7 +940,9 @@ def build_protocol_telemetry(match_snapshot: Mapping) -> dict | None:
             if r_boss_hp:
                 r_defeated = round_no in defeated_rounds
                 live_hp = row.get("boss_live_hp")
-                r_remain = float(live_hp) if live_hp is not None else max(0.0, r_boss_hp - r_eff)
+                r_remain = max(0.0, r_boss_hp - r_eff)
+                if live_hp is not None:
+                    r_remain = min(float(live_hp), r_remain)
                 if r_defeated:
                     r_remain = 0.0
                 r_pool = {

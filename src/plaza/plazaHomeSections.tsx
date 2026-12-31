@@ -846,7 +846,7 @@ export const PlazaDownloadSection = memo(function PlazaDownloadSection({ onCopie
     <section id="download" className="wp-download-sec wp-reveal" aria-label="客户端与群文件下载">
       <div className="wp-dl-baseline">
         <span className="wp-dl-baseline-dot" aria-hidden="true" />
-        <strong>Windows v3.25.1 / Android v3.25.0 · Windows 已修复 Mirror酱 下载跳转异常 · 当前数据：序列 I</strong>
+        <strong>v3.25.2 四端元旦大更新 · 调度推演 / 休整资金账本 / 首领 DPS 统一 · 当前数据：序列 I</strong>
       </div>
 
       <DownloadChannelGrid variant="home" onCopied={onCopied} />

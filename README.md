@@ -1,7 +1,7 @@
 <a href="https://github.com/Tenkinoko-Hen/prts-stronghold/releases/latest"><img src=".github/readme/hero.jpg" alt="PRTS Stronghold · 卫戍协议战术终端（可露希尔主题）：《明日方舟》卫戍协议 PC / Android / 网页三端战术助手" width="100%"></a>
 
 <p align="center">
-  <a href="https://github.com/Tenkinoko-Hen/prts-stronghold/releases/latest"><img src=".github/readme/button-release.png" alt="下载 Windows v3.25.1" height="36"></a>
+  <a href="https://github.com/Tenkinoko-Hen/prts-stronghold/releases/latest"><img src=".github/readme/button-release.png" alt="下载最新版 v3.25.2" height="36"></a>
   <a href="https://mirrorchyan.com/zh/projects?rid=prts-stronghold&source=prts_stronghold_readme"><img src=".github/readme/button-mirror.png" alt="Mirror酱原生高速下载与更新" height="36"></a>
   <a href="https://plaza.prts325.top"><img src=".github/readme/button-plaza.png" alt="在线网页广场 plaza.prts325.top" height="36"></a>
   <a href="https://doc.prts325.top"><img src=".github/readme/button-docs.png" alt="独立使用手册 doc.prts325.top" height="36"></a>
@@ -10,7 +10,7 @@
   <a href="#社区交流"><img src=".github/readme/button-qq.png" alt="QQ 交流群 1042680905" height="36"></a>
   <a href="https://afdian.com/a/PRTS325"><img src=".github/readme/button-afdian.png" alt="爱发电公益支持" height="36"></a>
   <br>
-  <sub>当前正式版：<b>Windows v3.25.1 / Android v3.25.0</b> ｜ <a href="https://github.com/Tenkinoko-Hen/prts-stronghold/releases/tag/v3.25.0"><b>下载 Android APK</b></a> ｜ 使用手册 → <a href="https://doc.prts325.top"><b>doc.prts325.top</b></a> ｜ <a href="https://plaza.prts325.top"><b>网页广场 plaza.prts325.top</b></a> ｜ <a href="https://mirrorchyan.com/zh/projects?rid=prts-stronghold&source=prts_stronghold_readme"><b>Mirror酱</b></a> · <a href="https://pan.quark.cn/s/1a3556488849"><b>夸克网盘免登录</b></a></sub>
+  <sub>当前正式版：<b>v3.25.2（Windows / Android 四端同步）</b> ｜ 使用手册 → <a href="https://doc.prts325.top"><b>doc.prts325.top</b></a> ｜ <a href="https://plaza.prts325.top"><b>网页广场 plaza.prts325.top</b></a> ｜ <a href="https://mirrorchyan.com/zh/projects?rid=prts-stronghold&source=prts_stronghold_readme"><b>Mirror酱</b></a> · <a href="https://pan.quark.cn/s/1a3556488849"><b>夸克网盘免登录</b></a></sub>
 </p>
 
 <p align="center">
@@ -41,11 +41,11 @@
 </tr>
 <tr>
 <td><img src=".github/readme/chip-pc.png" alt="PC 便携" width="112"></td>
-<td>在 <a href="https://mirrorchyan.com/zh/projects?rid=prts-stronghold&source=prts_stronghold_readme"><b>Mirror酱</b></a>、<a href="https://github.com/Tenkinoko-Hen/prts-stronghold/releases/latest"><b>Releases</b></a> 或 <a href="https://pan.quark.cn/s/1a3556488849"><b>夸克网盘</b></a> 选择以下文件，不要下载 Source code。<br><b>PC 完整版（推荐）</b> <code>PRTS-Stronghold-Full-3.25.1-Win64.exe</code><br><b>纯净战报版 Lite</b> <code>PRTS-Stronghold-Lite-3.25.1-Win64.exe</code><br>放到非 C 盘目录双击运行，首次使用实时战报按引导安装 Npcap 1.80。老用户退出程序后，在原目录替换旧 EXE，保留 <code>PRTS-Data/</code> 即可沿用战报与收藏。<br><b>应用内整包更新</b>：填入 Mirror酱 CDK 可一键高速更新，新版启动后可选择安全清理旧便携 EXE；没有 CDK 可直接前往夸克网盘、GitHub 或 QQ 群下载。</td>
+<td>在 <a href="https://mirrorchyan.com/zh/projects?rid=prts-stronghold&source=prts_stronghold_readme"><b>Mirror酱</b></a>、<a href="https://github.com/Tenkinoko-Hen/prts-stronghold/releases/latest"><b>Releases</b></a> 或 <a href="https://pan.quark.cn/s/1a3556488849"><b>夸克网盘</b></a> 选择以下文件，不要下载 Source code。<br><b>PC 完整版（推荐）</b> <code>PRTS-Stronghold-Full-3.25.2-Win64.exe</code><br><b>纯净战报版 Lite</b> <code>PRTS-Stronghold-Lite-3.25.2-Win64.exe</code><br>放到非 C 盘目录双击运行，首次使用实时战报按引导安装 Npcap 1.80。老用户退出程序后，在原目录替换旧 EXE，保留 <code>PRTS-Data/</code> 即可沿用战报与收藏。<br><b>应用内整包更新</b>：填入 Mirror酱 CDK 可一键高速更新，新版启动后可选择安全清理旧便携 EXE；没有 CDK 可直接前往夸克网盘、GitHub 或 QQ 群下载。</td>
 </tr>
 <tr>
 <td><img src=".github/readme/chip-android.png" alt="安卓端" width="112"></td>
-<td><b>安卓换签提醒：v3.25.0 更换了正式签名证书。使用 v3.2.5 及更早版本的用户，请先在应用内导出重要战报（没有导出按钮的场次请截图留存），确认已保存到应用外，再卸载旧版并安装 v3.25.0。</b> 长图或文档仅供留存，无法恢复应用内全部记录。后续同签名版本可直接原位覆盖安装。<br><br><a href="https://github.com/Tenkinoko-Hen/prts-stronghold/releases/tag/v3.25.0"><b>在 GitHub 下载 Android v3.25.0</b></a>（v3.25.1 仅提供 Windows 版）<br><b>Android 完整版</b> <code>PRTS-Stronghold-Full-3.25.0-Android.apk</code><br><b>纯净战报版 Lite</b> <code>PRTS-Stronghold-Lite-3.25.0-Android.apk</code><br>两版均免 Root，可同机共存。首次使用可在首页打开「运行权限与环境体检」。</td>
+<td><b>安卓升级须知：v3.25.0 起已启用正式签名证书。<code>v3.25.0</code> 用户可直接原位无损覆盖升级至 <code>v3.25.2</code>；仍停留在 <code>v3.25.0</code> 之前（换签前旧版）的用户，请先在应用内导出重要战报（没有导出按钮的场次请截图留存），确认已保存到应用外，再卸载旧版并安装 <code>v3.25.2</code>。</b> 长图或文档仅供留存，无法恢复应用内全部记录。<br><br><a href="https://github.com/Tenkinoko-Hen/prts-stronghold/releases/tag/v3.25.2"><b>在 GitHub 下载 Android v3.25.2</b></a><br><b>Android 完整版</b> <code>PRTS-Stronghold-Full-3.25.2-Android.apk</code><br><b>纯净战报版 Lite</b> <code>PRTS-Stronghold-Lite-3.25.2-Android.apk</code><br>两版均免 Root，可同机共存。首次使用可在首页打开「运行权限与环境体检」。</td>
 </tr>
 <tr>
 <td><img src=".github/readme/chip-update.png" alt="Mirror酱与双源热更" width="112"></td>
@@ -59,7 +59,13 @@
 
 > [!NOTE]
 > **核心升级一览**
-> - **v3.25.1（Windows 定向修复）**：修复 Mirror酱 下载时的 302 跳转异常。升级后在程序内填入 CDK 即可一键高速更新，避免因重复请求消耗下载次数。Android 不受影响，最新正式版仍为 v3.25.0。
+> - **v3.25.2（四端与网页广场元旦大更新）**：
+>   - **Windows 完整版**：新增「调度推演」道具智能辅助（主窗「趣味工具」+ 局内 HUD 独立一级「调度」页签）；离线「叠层 · 阿戈尔计算器」接入策略家与逐回合技能并兼容旧分享码。
+>   - **四端战报与首领统计**：新增逐回合休整资金账本与下轮资金预测（「至少 XX」）；重构首领 1 秒滑动窗峰值 DPS 采样，统一战报面板、伤害统计、HUD 与离线导出在单/双首领场次的总伤与占比口径；支持同局重开续接、大库轻量索引与分批秒开，加固退出/切档原子刷盘。
+>   - **描框、单人体验与底座加固**：PC / Android 提前升本按实盘本数自动放行商店描框；修正单人公共池干员误判受限，牌库页支持常驻心仪预选；Windows 新增渲染兼容模式、优化混合 DPI 抽屉与雷电 14 / MuMu 识别及 Npcap 先下后装；Android 原生首页补齐公告/活动入口与统一更新面板，加固外部 VPN 冲突保护与切后台防误清历史。
+>   - **网页广场**：`plaza.prts325.top`「最稳推荐」剔除受限阵容并统一双序列空态，修正环境周报极速模式通关口径。
+>   - **升级须知**：Windows 支持 Mirror酱 CDK 一键高速覆盖（保留 `PRTS-Data/`）；Android `v3.25.0` 同签可直接覆盖升级，`v3.25.0` 之前旧版请先导出备份再卸载重装。
+> - **v3.25.1（Windows 定向修复）**：修复 Mirror酱 下载时的 302 跳转异常。
 >
 > **v3.25.0 四端更新**
 > - **PC 与 Android 完整版：折叠 HUD 也能看盟约。** 顶栏显示策略家头像，用金框和金色数字标出刚需盟约。PC 悬停查看完整简卡；安卓点按芯片展开原生简卡，点外部自动收起且不拦截操作。「阵容 ▾」仍可直达抽屉，横屏按可用宽度排列，竖屏保留头像、主刚需和 `+N`。
@@ -233,13 +239,13 @@ npm run build
 
 # 2. Windows x64 便携包（先构建纯标准库 Python 战报 Worker，再打便携 EXE 与 .sha256）
 pwsh -File scripts/build-windows-worker.ps1 -Product stronghold
-pwsh -File scripts/build-windows.ps1 -Product stronghold -Version 3.25.1
+pwsh -File scripts/build-windows.ps1 -Product stronghold -Version 3.25.2
 pwsh -File scripts/build-windows-worker.ps1 -Product telemetry
-pwsh -File scripts/build-windows.ps1 -Product telemetry -Version 3.25.1
+pwsh -File scripts/build-windows.ps1 -Product telemetry -Version 3.25.2
 
 # 3. Android APK（需 JDK 17、Android SDK Platform 36 与 Build Tools 35.0.0）
-pwsh -File scripts/build-android.ps1 -Product stronghold -Version 3.25.0 -VersionCode 39
-pwsh -File scripts/build-android.ps1 -Product telemetry -Version 3.25.0 -VersionCode 18
+pwsh -File scripts/build-android.ps1 -Product stronghold -Version 3.25.2 -VersionCode 41
+pwsh -File scripts/build-android.ps1 -Product telemetry -Version 3.25.2 -VersionCode 19
 
 # 4. 一键清理构建与热更临时产物（防止磁盘堆积）
 npm run clean:work

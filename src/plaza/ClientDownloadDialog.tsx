@@ -167,7 +167,7 @@ export function DownloadChannelGrid({
             <strong>GitHub Releases</strong>
           </div>
           <p className="wp-dl-channel-desc">
-            Windows v3.25.1 与 Android v3.25.0 分别下载。各发布页均附更新日志与 SHA-256 校验值，国内直连可能较慢。
+            Windows 与 Android 四端均已同步至 v3.25.2。各发布页均附更新日志与 SHA-256 校验值，国内直连可能较慢。
           </p>
           <div className="wp-dl-channel-actions">
             <a
@@ -218,13 +218,13 @@ export function ClientDownloadDialog({
         <div className="wp-dl-notice" role="note">
           <div className="wp-dl-notice-head">
             <Info size={16} />
-            <strong>Windows v3.25.1 / Android v3.25.0 升级须知</strong>
+            <strong>v3.25.2 四端元旦大更新升级须知</strong>
           </div>
           <p>
-            <strong>安卓换签：</strong>v3.25.0 更换了正式签名证书。使用 v3.2.5 及更早版本的用户，请<strong>先在应用内导出重要战报或截图留存，确认已保存到应用外，再卸载旧版并安装 v3.25.0</strong>。长图和文档无法恢复应用内全部记录。后续同签名版本可直接覆盖安装。
+            <strong>Windows 完整版 / Lite：</strong>有 Mirror酱 CDK 可在软件内一键高速覆盖升级（支持安全清理旧便携 EXE）；也可下载新包退出旧程序后原目录替换，保留 <code>PRTS-Data/</code> 即可沿用战报与收藏。
           </p>
           <p>
-            <strong>Windows 定向修复：</strong>v3.25.1 修复了 Mirror酱 下载时的 302 跳转异常。退出程序后，在原目录替换旧 EXE，保留 PRTS-Data 文件夹即可沿用战报与收藏。新版中填入 CDK 可一键高速更新，避免重复消耗下载次数。
+            <strong>Android 完整版 / Lite：</strong>v3.25.0 用户签名一致，可直接原位覆盖升级；若仍停留在 v3.25.0 之前（换签前旧版），请<strong>先在应用内导出重要战报或截图留存，确认已保存到应用外，再卸载旧版并安装 v3.25.2</strong>。
           </p>
         </div>
 

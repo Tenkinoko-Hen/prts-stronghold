@@ -55,7 +55,7 @@ import {
   PRTS_FONT_SANS,
   type ThemeChartPalette,
 } from './prtsChartKit';
-import { bossRemainderDisplay, bossRemainderTitle, computeTelemetryAllocatedRows, observedBossHp } from './bossAttribution';
+import { bossRemainderDisplay, bossRemainderTitle, computeTelemetryAllocatedRows, observedBossHp, reconciledTelemetryDamage } from './bossAttribution';
 import { useChartFontScale, useChartHostWidth } from './useChartViewport';
 
 const secFmt = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
@@ -1426,8 +1426,10 @@ export function buildDpsReadout(
   seatFilter: number | 'all',
   live: boolean,
   avgDps: number | null,
+  reconciledTotal?: number,
 ) {
-  const { protocol, attributed, total } = telemetryDamage(snapshot);
+  const { protocol, attributed, total: rawTotal } = telemetryDamage(snapshot);
+  const total = reconciledTotal !== undefined ? Math.max(rawTotal, reconciledTotal) : rawTotal;
   const teamReference = seatFilter !== 'all';
   const { series, peak, lastOutput } = telemetryRates(snapshot);
   const model = dpsAreaChart(series, undefined, peak);
@@ -1531,7 +1533,7 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
     (s, op) => s + (metric === 'healing' ? op.healing : op.totalDamage),
     0,
   );
-  const damage = telemetryDamage(activeSnap);
+  const damage = reconciledTelemetryDamage(report, activeSnap, selectedRound);
   const teamDamage = metric === 'damage' && seatFilter === 'all' && damage.protocol;
   const seatTotal = metric === 'damage' && seatFilter !== 'all' && damage.protocol
     ? report.rounds.reduce((sum, r) => {
@@ -1566,7 +1568,10 @@ export function BattleReportTelemetry({ report, live }: { report?: BattleReport;
     && !isArchivedBattleReport(report) && report.livePhase !== 'end'
     && !isBossDefeated && !activeBossRow?.bossEnded
     && (!protocolBoss || (report.current === activeBossRoundNo && report.livePhase === 'boss'));
-  const dps = buildDpsReadout(chartSnap, seatFilter, liveDps, avgDps);
+  const chartDamageTotal = chartSnap && activeBossRoundNo !== null
+    ? reconciledTelemetryDamage(report, chartSnap, activeBossRoundNo).total
+    : undefined;
+  const dps = buildDpsReadout(chartSnap, seatFilter, liveDps, avgDps, chartDamageTotal);
   const curveOnly = !visibleOps.length && protocolBoss && hasDpsChart(dps.model);
   const hasDamageSummary = teamDamage && effectiveDisplayTotal > 0;
   const roundPrefix = cumulative ? `R${activeBossRoundNo} ` : '';

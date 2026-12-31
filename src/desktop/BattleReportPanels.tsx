@@ -17,6 +17,7 @@ import {
 } from './battleReportData';
 import {
   BOSS_TOP_OPERATORS_LIMIT,
+  bossDisplayTotalDamage,
   bossRemainderDisplay,
   bossRemainderTitle,
   bossSeatAbsence,
@@ -416,9 +417,7 @@ export function BossDamage({ report, seat: perspective = report?.self, number, o
     damage: row.directDamage,
   }));
   const attributedTotalDamage = attr.attributedTotalDamage;
-  const teamTotalDamage = attr.hasServerTotals
-    ? attributedTotalDamage
-    : attr.hasProportionalSplit ? attr.estimatedTeamTotalDamage : attr.teamTotalDamage;
+  const teamTotalDamage = bossDisplayTotalDamage(attr);
   const unattributedHp = attr.remainingUnattributedHp;
   const bossRemainHp = attr.bossRemainHp;
   const bossDamagePct = attr.bossDealtPct;

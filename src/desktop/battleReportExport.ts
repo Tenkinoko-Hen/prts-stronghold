@@ -2,13 +2,15 @@
 import { groupEnemyOutcomes, hasBossDamage, REPORT_SEATS, reportLeader, roundMetrics, roundUncoveredTotal,
   type BattleReport, type BattleRound, type EnemyOutcome } from './battleReportData';
 import { isSkippedAssistInferred, laneKinds, roundOutcome, sumMetrics, type LaneMetric } from './battleRoundOutcome';
-import { formatDamageShare, formatTelemetryRate, formatTelemetryTotal, isSoloMode, isSoloStageMode, telemetryDamage, telemetryDuration, telemetryRates } from './combatTelemetry';
+import { formatDamageShare, formatTelemetryRate, formatTelemetryTotal, isSoloMode, isSoloStageMode, telemetryDuration, telemetryRates } from './combatTelemetry';
 import {
   BOSS_TOP_OPERATORS_LIMIT,
+  bossDisplayTotalDamage,
   bossSeatAbsence,
   buildBossHpBarLayout,
   computeBossAttribution,
   formatHalfFieldReconciliationLabel,
+  reconciledTelemetryDamage,
 } from './bossAttribution';
 import { formatCovenantChipLabel, formatCovenantChipTitle, visibleSeatCovenants } from './covenantBonds';
 import { formatModuleBadgeLabel, resolveUniequipModule } from '../data/uniequipModuleMap';
@@ -313,8 +315,9 @@ function describeBoss(row: BattleRound, report: BattleReport) {
     .filter(s => !s.absence)
     .map(s => s.damage);
   const seatTotal = sumMetrics(activeSeatDamages);
-  const total: LaneMetric = !attr.hasServerTotals && !attr.hasProportionalSplit && attr.teamTotalDamage > 0
-    ? { value: attr.teamTotalDamage, quality: seatTotal?.quality ?? (attr.allSeatsExact ? undefined : 'partial') }
+  const bossTotal = bossDisplayTotalDamage(attr);
+  const total: LaneMetric = bossTotal > (seatTotal?.value ?? 0)
+    ? { value: bossTotal, quality: seatTotal?.quality ?? (attr.allSeatsExact ? undefined : 'partial') }
     : seatTotal;
   const operators = opList.slice(0, BOSS_TOP_OPERATORS_LIMIT).map(op => {
     const share = op.share * 100;
@@ -501,7 +504,7 @@ export function summarizeBattleReport(
   const midstream = report.telemetry?.coverage === 'midstream';
   const allTeleOps = [...(report.telemetry?.operators ?? [])]
     .sort((a, b) => b.totalDamage - a.totalDamage || b.healing - a.healing);
-  const damage = telemetryDamage(report.telemetry);
+  const damage = reconciledTelemetryDamage(report, report.telemetry, 'live');
   const telemetryStageDeviceDamage = damage.devices;
   const telemetryStageDeviceText = telemetryStageDeviceDamage > 0
     ? formatTelemetryTotal(telemetryStageDeviceDamage, midstream)

@@ -2081,15 +2081,94 @@ test('Android 分轮原始采样与 PC 对齐；无具名行仍可导出协议�
     assert.deepEqual(values(root.rounds[n]), values(pc));
     assert.equal(root.rounds[n].peakDps, pc.peakDps);
   }
-  const html = () => renderBattleReportHtml(summarizeBattleReport({ label: '', seenAt: 0 }, report, false, new Date()), '');
+  const html = (target = report) => renderBattleReportHtml(summarizeBattleReport({ label: '', seenAt: 0 }, target, false, new Date()), '');
   assert.match(html(), /累计总伤 254\.5万 · 全程平均 DPS 4\.6万\/s · 已归属干员 246\.1万 · 未归属\/断档 8\.5万/);
   const gap = readBattleReport({ ...input, rounds: { 15: { phase: 'settle', boss_ended: true, boss_duration: 3.2,
     boss_timeline: [[0.3, 3000], [3, 90000], [3.2, 100000]], boss_gaps: [3] } } });
   assert.match(renderToStaticMarkup(createElement(BattleReportTelemetry, { report: gap })), /数据缺口.*0\.3.*3s/);
-  report.telemetry = gap.telemetry;
-  assert.match(html(), /累计总伤 10万 · 全程平均 DPS 3\.1万\/s/);
-  report.telemetry = readCombatTelemetry({ coverage: 'protocol', team_total_damage: 400000, logic_seconds: 20 });
-  assert.match(html(), /累计总伤 40万 · 全程平均 DPS 2万\/s/);
+  assert.match(html(gap), /累计总伤 10万 · 全程平均 DPS 3\.1万\/s/);
+  const standalone = { ...report, rounds: [], bossRounds: [],
+    telemetry: readCombatTelemetry({ coverage: 'protocol', team_total_damage: 400000, logic_seconds: 20 }) };
+  assert.match(html(standalone), /累计总伤 40万 · 全程平均 DPS 2万\/s/);
+});
+
+test('D-ALL 历史双首领与单首领旧档：Boss 分轮、伤害统计累计与导出总伤严格同口径', () => {
+  // 样本 1：双首领旧档（R14 仅观测 2,689,115 / 遥测 2,686,600；R15 结算 5,544,553 / 遥测 5,541,112）
+  const dbl = readBattleReport({
+    capture: { match: 601, round: 15, self: 1, phase: 'end' },
+    players: { 1: '测试玩家' },
+    battle_config: { mode_id: 'mode_single_7' },
+    defeated_boss_rounds: [14, 15],
+    rounds: {
+      14: { phase: 'settle', boss_ended: true, boss_uplink: { 1: 2_689_115 }, boss_duration: 43.7 },
+      15: { phase: 'settle', boss_ended: true, boss_status: 'settlement', boss_damage: { 1: 5_544_553 }, boss_duration: 80.0 },
+    },
+    telemetry: {
+      scope: 'solo_stronghold', source: 'protocol_wire', coverage: 'protocol',
+      logic_seconds: 123.7, team_total_damage: 8_227_712,
+      operators: [
+        { seat: 1, char_id: 'char_a', name: '主力甲', total_damage: 8_146_999, on_field: true },
+      ],
+      rounds: {
+        14: {
+          scope: 'solo_stronghold', source: 'protocol_wire', coverage: 'protocol',
+          logic_seconds: 43.7, team_total_damage: 2_686_600,
+          operators: [{ seat: 1, char_id: 'char_a', name: '主力甲', total_damage: 2_644_513, on_field: true }],
+          timeline: [[1, 50_000], [43.7, 2_686_600]],
+        },
+        15: {
+          scope: 'solo_stronghold', source: 'protocol_wire', coverage: 'protocol',
+          logic_seconds: 80.0, team_total_damage: 5_541_112,
+          operators: [{ seat: 1, char_id: 'char_a', name: '主力甲', total_damage: 5_502_486, on_field: true }],
+          timeline: [[1, 100_000], [80.0, 5_541_112]],
+        },
+      },
+    },
+  });
+  const dblSummary = summarizeBattleReport({ label: '双首领', seenAt: 0 }, dbl, false, new Date());
+  assert.deepEqual(dblSummary.bosses.map(b => b.total?.value), [2_689_115, 5_544_553]);
+  assert.match(dblSummary.telemetrySummary, /累计总伤 823\.4万 .*已归属干员 814\.7万 · 未归属\/断档 8\.7万/);
+  const dblStats = renderToStaticMarkup(createElement(BattleReportTelemetry, { report: dbl }));
+  assert.match(dblStats, /累计总伤<\/small><strong>823\.4万/);
+  assert.match(dblStats, /已归属干员 814\.7万 · 未归属\/断档 8\.7万/);
+  assert.match(renderBattleReportHtml(dblSummary, ''), /累计总伤 823\.4万/);
+
+  // 样本 2：单首领旧档（结算 2,333,523，具名合计 2,338,811，遥测 2,333,100）
+  const sgl = readBattleReport({
+    capture: { match: 602, round: 14, self: 1, phase: 'end' },
+    players: { 1: '测试玩家' },
+    battle_config: { mode_id: 'mode_single_7' },
+    defeated_boss_rounds: [14],
+    rounds: {
+      14: { phase: 'settle', boss_ended: true, boss_status: 'settlement', boss_damage: { 1: 2_333_523 }, boss_duration: 98.9 },
+    },
+    telemetry: {
+      scope: 'solo_stronghold', source: 'protocol_wire', coverage: 'protocol',
+      logic_seconds: 98.9, team_total_damage: 2_333_100,
+      operators: [
+        { seat: 1, char_id: 'char_b', name: '主力乙', total_damage: 2_338_811, on_field: true },
+      ],
+      rounds: {
+        14: {
+          scope: 'solo_stronghold', source: 'protocol_wire', coverage: 'protocol',
+          logic_seconds: 98.9, team_total_damage: 2_333_100,
+          operators: [{ seat: 1, char_id: 'char_b', name: '主力乙', total_damage: 2_338_811, on_field: true }],
+          timeline: [[1, 30_000], [98.9, 2_333_100]],
+        },
+      },
+    },
+  });
+  const sglSummary = summarizeBattleReport({ label: '单首领', seenAt: 0 }, sgl, false, new Date());
+  const sglBoss = renderToStaticMarkup(createElement(BossDamage, { report: sgl, number: 14, onRound() {}, onPreview() {}, reference: null }));
+  const sglStats = renderToStaticMarkup(createElement(BattleReportTelemetry, { report: sgl }));
+  const sglHud = buildHudBossTeamData({ parsed: sgl, bossRound: sgl.rounds[0], bossPool: null,
+    bossLeader: null, soloMode: true, selfSeat: 1, bossElapsedSec: 98.9 });
+  assert.equal(sglSummary.bosses[0].total?.value, 2_338_811);
+  assert.equal(sglHud.teamTotal, 2_338_811);
+  assert.match(sglSummary.telemetrySummary, /累计总伤 233\.9万/);
+  assert.match(sglBoss, /累计输出<\/small><b>233\.9万<\/b>/);
+  assert.match(sglStats, /累计总伤<\/small><strong>233\.9万/);
+  assert.match(renderBattleReportHtml(sglSummary, ''), /233\.9万/);
 });
 
 test('双首领累计保留两轮总伤与时长，峰值、曲线、均值线和血池只取 R15', () => {
@@ -2147,14 +2226,24 @@ test('双首领新旧协议档均值线只认绘制轮，缺末轮不借根曲�
 
 test('旧累计战报不能用部分时长除全部伤害，无伤等待轮不使既有时长失效', () => {
   const report = bossDpsFixture();
+  report.defeatedBossRounds = [];
+  for (const r of report.rounds) {
+    r.bossDamage = {};
+    r.bossUplink = {};
+    r.bossDealtHp = null;
+    r.bossHp = null;
+    r.bossLiveHp = null;
+  }
   const tele = report.telemetry!;
   tele.teamTotalDamage = 3000;
   tele.operators.forEach(op => { op.totalDamage = 1500; });
   tele.logicSeconds = 10;
   tele.rounds[14].logicSeconds = 10;
   tele.rounds[14].teamTotalDamage = 1000;
+  tele.rounds[14].operators = [];
   const last = tele.rounds[15];
   last.teamTotalDamage = 2000;
+  last.operators = [];
   const render = () => renderToStaticMarkup(createElement(BattleReportTelemetry, { report, live: true }));
   for (const duration of [null, 0]) {
     last.logicSeconds = duration;

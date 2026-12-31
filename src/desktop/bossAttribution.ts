@@ -1550,6 +1550,59 @@ function netTeamRemainder(rows: BossAllocatedOpRow[], denominator: number, displ
 }
 
 /**
+ * 首领面板、离线导出与伤害统计共用的单轮权威总伤口径：
+ * - 有比例推算时取推算与权威观测较大值；
+ * - 其余情况统一取 computeBossAttribution 的 teamTotalDamage（已对齐服务端结算/观测与具名/遥测总伤）。
+ */
+export function bossDisplayTotalDamage(
+  attr: Pick<BossAttributionResult, 'hasProportionalSplit' | 'estimatedTeamTotalDamage' | 'teamTotalDamage'>,
+): number {
+  return attr.hasProportionalSplit
+    ? Math.max(attr.estimatedTeamTotalDamage, attr.teamTotalDamage)
+    : attr.teamTotalDamage;
+}
+
+/**
+ * 将协议遥测总伤与对应首领轮的权威汇总对齐，消除旧档中 348 末帧遥测略低于 302 结算或具名略高于结算造成的分轮/累计分叉。
+ */
+export function reconciledTelemetryDamage(
+  report: BattleReport | null | undefined,
+  snapshot: CombatTelemetrySnapshot | null,
+  selectedRound: number | 'live' = 'live',
+) {
+  const base = telemetryDamage(snapshot);
+  if (!report || !snapshot || !base.protocol) return base;
+  const rounds = Array.isArray(report.rounds) ? report.rounds : [];
+  const bossRounds = Array.isArray(report.bossRounds) ? report.bossRounds : [];
+  const nested = Object.keys(snapshot.rounds).map(Number).filter(n => Number.isFinite(n) && n > 0);
+  const targetRounds = selectedRound !== 'live'
+    ? rounds.filter(r => r.number === selectedRound)
+    : nested.length > 0
+      ? rounds.filter(r => nested.includes(r.number))
+      : snapshot.retainedRound != null
+        ? rounds.filter(r => r.number === snapshot.retainedRound)
+        : rounds.filter(r => bossRounds.includes(r.number) || hasBossDamage(r));
+  if (!targetRounds.length) return base;
+  let bossRoundTotal = 0;
+  for (const r of targetRounds) {
+    bossRoundTotal += bossDisplayTotalDamage(computeBossAttribution({
+      report,
+      round: r,
+      roundNo: r.number,
+      solo: isSoloMode(report.mode),
+      selfSeat: report.self,
+    }));
+  }
+  const total = Math.max(base.total, bossRoundTotal);
+  if (total === base.total) return base;
+  const unattributed = Math.max(0, total - base.attributed - base.devices);
+  const detail = unattributed > 0
+    ? `已归属干员 ${formatTelemetryTotal(base.attributed)} · 未归属/断档 ${formatTelemetryTotal(unattributed)}`
+    : '';
+  return { ...base, total, unattributed, shareDenom: base.attributed + unattributed, detail };
+}
+
+/**
  * 汇总「伤害统计」页（单回合或全部累计）下各席位的分配伤害 / 其余单卡余量行，与 Boss 伤害面板 100% 同源。
  */
 export function computeTelemetryAllocatedRows(params: {

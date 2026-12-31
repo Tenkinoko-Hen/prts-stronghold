@@ -1,6 +1,7 @@
 // 青逝痕 Tenkinoko 制作
-import { createElement, lazy, type ComponentType } from 'react';
-import { Calculator, HardDrive, Radio } from 'lucide-react';
+import { createElement, lazy, type ComponentProps, type ComponentType } from 'react';
+import { Calculator, HardDrive, Radio, RadioTower } from 'lucide-react';
+import type DispatchAdvisorView from './DispatchAdvisorView';
 import type { TacticalRadioController } from './tacticalRadio';
 
 export type FunToolPlatform = 'desktop' | 'mobile' | 'web';
@@ -10,6 +11,7 @@ export interface FunToolProps {
   active: boolean;
   radio: TacticalRadioController;
   reportError: (error: unknown) => void;
+  dispatchProps?: ComponentProps<typeof DispatchAdvisorView>;
 }
 
 export interface FunToolDefinition {
@@ -53,6 +55,14 @@ export const FUN_TOOLS: readonly FunToolDefinition[] = [
     description: '查看数据目录，迁移本地数据或清理缓存。',
     enabled: true, platforms: ['desktop', 'web'], requiredCapabilities: ['electron-storage'],
     entry: lazyFunTool(() => import('./StorageManagerPanel').then(m => ({ default: m.StorageManagerPanel }))),
+  },
+  {
+    id: 'dispatch', name: '调度推演', icon: RadioTower, order: 25,
+    description: '按本局持有干员、禁选与调度中心等级推演道具结果。',
+    enabled: true, platforms: ['desktop'], keepAliveInBackground: false,
+    entry: lazyFunTool(() => import('./DispatchAdvisorView').then(({ default: Advisor }) => ({
+      default: ({ dispatchProps }) => dispatchProps ? createElement(Advisor, dispatchProps) : null,
+    }))),
   },
   {
     id: 'calculators', name: '叠层 · 阿戈尔计算器', icon: Calculator, order: 30,

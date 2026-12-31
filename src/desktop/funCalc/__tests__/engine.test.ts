@@ -6,9 +6,10 @@ import catalog from '../../../data/funCalcCatalog.json';
 import official from '../../../data/officialBattlefields.json';
 import { compileRule, validateCatalog } from '../../../../scripts/build-fun-calc-catalog.mjs';
 import {
-  aegir, blank, biteGrowth, bondById, bonds, clearBoard, comparePreset, deployable, editPiece, fieldAt,
-  frontPosition, maps, optimize, orbOnly, pack, place, pool, presetGroups, project, rankedBonds, removePiece,
+  aegir, blank, biteGrowth, bondById, bonds, clearBoard, deployable, editPiece, fieldAt,
+  frontPosition, maps, moveToHand, optimize, orbOnly, pack, place, pool, presetGroups, project, rankedBonds, removePiece,
   reservePiece, sample, selectBondSlot, simulate, standing, stateAt, survivalThreshold, transferOptions, units, unpack,
+  setStrategyTarget, strategists, strategistPlan, strategyDelta, strategyTurn,
   type Formation, type Tool,
 } from '../index';
 
@@ -65,7 +66,7 @@ describe('11 阵 × 10 图 × 2 阶段', () => {
   for (const { preset, code, phase, tiles } of cases) test(`${preset.name} ${code}:${phase}`, () => {
     assert.ok(preset.tool !== 'both');
     const s = stateAt(sample(preset.tool, preset.id), code, phase);
-    const sim = simulate(s), set = sim.sets[s.bond];
+    const sim = simulate(s, { ignoreStrategist: true }), set = sim.sets[s.bond];
     assert.deepEqual(fieldAt(code, phase).tiles, tiles);
     assert.equal(tiles.length, 40);
     assert.equal(sim.team.length, preset.slots.length);
@@ -82,11 +83,8 @@ describe('11 阵 × 10 图 × 2 阶段', () => {
     assert.equal(sim.results.reduce((n, u) => n + u.hits, 0), sim.marks.filter(m => !m.cancelled).length);
     assert.equal(sim.results.every(u => Number.isFinite(u.hp)), true);
     assert.equal(sim.marks.filter(m => m.add > 0).length, new Set(sim.marks.map(m => m.to)).size);
-    assert.deepEqual(simulate(unpack(pack(s))).sets[s.bond], set);
-    if (preset.id === 7) {
-      const ref = comparePreset(s, s.bond, set)!;
-      assert.deepEqual([ref.end, ref.last], [124, 620]);
-    }
+    assert.deepEqual(simulate(unpack(pack(s))).sets[s.bond], simulate(s).sets[s.bond]);
+    if (preset.id === 7) assert.deepEqual(project(s), [124, 248, 372, 496, 620]);
   });
 });
 
@@ -108,19 +106,37 @@ test('两个空阵、88 名叠层干员两种品阶和 10 名阿戈尔分池，�
   }
 });
 
-test('双卡独立站位、精锐与触发，同一盟约只记一个人；坚雷逐回合计入对照', () => {
+test('策略家目录使用官方本地图标，空阵和阿戈尔均无策略家，大帝不虚增部署叠层', () => {
+  assert.deepEqual(strategists.map(s => s.name), ['无策略家', '坚雷', '苏苏洛', '铃兰', '但书', '华法琳', '大帝']);
+  assert.deepEqual(strategists.slice(1).map(s => s.image), ['42', '27', '26', '10', '13', '02'].map(n => `/assets/strategies/${n}.png`));
+  for (const item of strategists.slice(1)) assert.ok(statSync(resolve('public', item.image.slice(1))).size > 0);
+  assert.deepEqual(blank('stacks').strategist, strategistPlan());
+  for (const preset of presetGroups.aegir) assert.deepEqual(sample('aegir', preset.id).strategist, strategistPlan());
+  for (const [id, base] of [[5, 107], [6, 381]]) {
+    const s = sample('stacks', id);
+    assert.deepEqual(s.strategist, strategistPlan('band_emperor'));
+    assert.deepEqual(strategyDelta(s), { base, extra: 0 });
+  }
+});
+
+test('双卡独立站位、精锐与触发，同一盟约只记一个人；坚雷逐回合计入主结果', () => {
   const s = sample('stacks', 3), sim = simulate(s);
   assert.equal(s.team.filter(c => c.elite).length, 6);
   assert.equal(piece(s, warfarin).elite, 1);
   assert.equal(piece(s, warfarin + ':2').elite, 0);
   assert.equal(sim.counts.miraShip, 1);
-  assert.equal(sim.sets.skillfulShip.end, 303);
-  assert.equal(sim.sets.skillfulShip.skillTargets[heyak], 26);
-  const ref = comparePreset(s)!;
-  assert.deepEqual([ref.name, ref.end, ref.last], ['坚雷', 437, 881]);
-  assert.equal(simulate({ ...s, round: 1 }).sets.skillfulShip.end, 303);
-  const pepe = comparePreset(sample('stacks', 4))!;
-  assert.deepEqual([pepe.end, pepe.last], [126, 816]);
+  assert.deepEqual(s.strategist, strategistPlan('band_limit', heyak));
+  assert.equal(simulate(s, { ignoreStrategist: true }).sets.skillfulShip.skillTargets[heyak], 26);
+  assert.equal(sim.sets.skillfulShip.skillTargets[heyak], 40);
+  assert.deepEqual(strategyDelta(s), { base: 303, extra: 134 });
+  assert.deepEqual(project(s), [437, 881]);
+  assert.equal(simulate({ ...s, round: 1 }).sets.skillfulShip.end, 314);
+  assert.deepEqual(project({ ...s, strategist: setStrategyTarget(s.strategist, null, 14) }), [303, 747]);
+  assert.deepEqual(project({ ...s, strategist: setStrategyTarget(s.strategist, null, 15) }), [437, 740]);
+  const pepe = sample('stacks', 4);
+  assert.deepEqual(pepe.strategist, strategistPlan('band_limit', 'char_4058_pepe'));
+  assert.deepEqual(strategyDelta(pepe), { base: 86, extra: 40 });
+  assert.deepEqual(project(pepe), [126, 256, 390, 528, 670, 816]);
   const set = simulate(sample('stacks', 6)).sets.kjeragShip;
   assert.equal(set.skillTargets[degen], 29);
   const deploy = set.rows.find(r => r.source === degen)!;
@@ -128,31 +144,32 @@ test('双卡独立站位、精锐与触发，同一盟约只记一个人；坚�
 });
 
 test('双空弦、苏苏洛强制休整、转向寻优与分阶段封顶', () => {
-  const s = sample('stacks', 7, '#10'), base = simulate(s).sets.preciShip;
+  const s = sample('stacks', 7, '#10'), base = simulate(s, { ignoreStrategist: true }).sets.preciShip;
   assert.deepEqual([base.enter, base.rest, base.fight, base.end], [24, 36, 28, 88]);
   assert.deepEqual(base.rows.filter(r => r.phase === 'enter').map(r => r.value), [12, 12]);
   assert.equal(base.rows.reduce((n, r) => n + r.value, 0), 88);
-  assert.deepEqual(project(s), [88, 176, 264, 352, 440]);
-  const ref = comparePreset(s)!;
-  assert.deepEqual([ref.name, ref.end, ref.extra, ref.last], ['苏苏洛', 124, 36, 620]);
+  assert.deepEqual(project({ ...s, strategist: strategistPlan() }), [88, 176, 264, 352, 440]);
+  assert.deepEqual(s.strategist, strategistPlan('band_prepfin', pallas));
+  assert.deepEqual(strategyDelta(s), { base: 88, extra: 36 });
+  assert.equal(simulate(s).sets.preciShip.rows.find(r => r.note.startsWith('苏苏洛 · 强制休整'))!.value, 36);
   const mixed = editPiece(s, archet + ':2', { elite: 0 });
   const mix = simulate(mixed).sets.preciShip;
-  assert.deepEqual([mix.enter, mix.end], [18, 82]);
-  assert.equal(comparePreset(mixed)!.end, 118);
-  assert.equal(comparePreset(editPiece(s, pallas, { d: 3 }))!.extra, 18);
+  assert.deepEqual([mix.enter, mix.end], [18, 118]);
+  assert.equal(strategyDelta(mixed).base, 82);
+  assert.equal(strategyDelta(editPiece(s, pallas, { d: 3 })).extra, 18);
   const away = editPiece(s, archet, { d: 0 });
   const plan = optimize(away);
-  assert.deepEqual([plan.before, plan.best], [82, 88]);
-  assert.equal(simulate(away).sets.preciShip.end, 82);
+  assert.deepEqual([plan.before, plan.best], [118, 124]);
+  assert.equal(simulate(away).sets.preciShip.end, 118);
   s.round = 15;
   s.base.preciShip = 352;
-  assert.deepEqual(project(s), [440]);
+  assert.deepEqual(project(s), [476]);
   s.base.preciShip = 900;
-  assert.equal(comparePreset(s)!.extra, 11);
+  assert.equal(strategyDelta(s).extra, 11);
   s.base.preciShip = 990;
   const capped = simulate(s).sets.preciShip;
   assert.deepEqual([capped.entered, capped.delta], [999, 9]);
-  assert.equal(comparePreset(s), null);
+  assert.equal(strategyDelta(s).extra, 0);
 });
 
 test('18 种转职配方、仅带球与真实装备人数；谢拉格预设撤下搭档或卸装即失效', () => {
@@ -207,8 +224,104 @@ const mirror = 'char_4169_caledo', quercus = 'char_492_quercu', astgenne = 'char
 const reprise = 'char_4031_liesel', lee = 'char_322_lmlee', silent = 'char_1031_slent2', flametail = 'char_420_flamtl';
 const hand = (s: Formation, ...ids: string[]) => ids.reduce(reservePiece, s);
 
+test('但书仅对已激活盟约 +9，R4 解锁；停用推迟冷却，切换目标不重置冷却', () => {
+  const s = board('stacks', qiubai, warfarin);
+  s.strategist = strategistPlan('band_jenga', qiubai);
+  assert.deepEqual(project(s, 'skillfulShip'), [0, 0, 0, 9, 9, 9, 18, 18, 18, 27, 27, 27, 36, 36, 36]);
+  assert.equal(strategyTurn(s.strategist, 1, 3).blocked, 'R4 解锁');
+  s.strategist = setStrategyTarget(s.strategist, null, 4);
+  s.strategist = setStrategyTarget(s.strategist, warfarin, 6);
+  assert.equal(strategyTurn(s.strategist, 1, 6).blocked, '冷却中');
+  assert.deepEqual(project(s, 'skillfulShip'), [0, 0, 0, 0, 9, 9, 9, 18, 18, 18, 27, 27, 27, 36, 36]);
+  s.round = 6;
+  const sim = simulate(s);
+  assert.equal(sim.sets.docShip.rest, 0);
+  assert.deepEqual(sim.sets.skillfulShip.rows, [{ source: warfarin, phase: 'rest', note: '但书 · 条文修正', value: 9 }]);
+  assert.deepEqual(project(s, 'skillfulShip', sim), [9, 9, 9, 18, 18, 18, 27, 27, 27, 36]);
+  const held = reservePiece(s, pallas);
+  held.strategist = setStrategyTarget(strategistPlan('band_jenga'), pallas, 8);
+  assert.deepEqual(project(held, 'skillfulShip'), [0, 0, 9, 9, 9, 9, 9, 9, 9, 9]);
+});
+
+test('铃兰重触整备区获得特质，投资人倍增，逐回合替换与停用分别结算', () => {
+  const grey = 'char_367_swllow';
+  const s = hand(blank('stacks'), grey, qiubai, 'char_4151_tinman', silver, 'char_4228_closur');
+  s.strategist = strategistPlan('band_gain', grey);
+  assert.equal(simulate(s).sets.preciShip.rest, 4);
+  s.base.investShip = 100;
+  s.round = 12;
+  s.strategist = { ...s.strategist, perRound: { 13: qiubai, 14: null } };
+  assert.deepEqual(simulate(s).sets.preciShip.rows, [{ source: grey, phase: 'rest', note: '铃兰 · 御守之力', value: 6 }]);
+  assert.deepEqual(project(s, 'preciShip'), [6, 6, 6, 12]);
+  assert.deepEqual(project(s, 'skillfulShip'), [0, 18, 18, 18]);
+  assert.equal(simulate(editPiece(s, grey, { gained: true })).sets.preciShip.rest, 12);
+});
+
+test('华法琳按在场等阶选唯一代表，商店 3、5 级升级，混合命中明确估算', () => {
+  const s = reservePiece(sample('stacks', 3), pallas);
+  s.strategist = strategistPlan('band_takecare');
+  for (const shop of [1, 2, 3, 4, 5, 6]) {
+    s.events.shop = shop;
+    const amount = Math.ceil(shop / 2);
+    const rows = simulate(s).sets.skillfulShip.rows.filter(r => r.source === 'band_takecare');
+    assert.equal(rows.length, 3);
+    assert.ok(rows.every(r => r.value === amount && r.phase === 'fight'));
+    assert.deepEqual(rows.filter(r => r.note.includes('随机代表')).map(r => r.note), ['开战 · 5 阶 · 随机代表 · 以命中估算']);
+    assert.equal(strategyDelta(s).extra, 3 * amount);
+  }
+  const other = { ...s, bond: 'arcaneShip' };
+  assert.deepEqual(project(s, other.bond), project(other));
+  assert.equal(strategyDelta(other).extra, 6);
+});
+
+test('编队更换、撤下、清场、转入整备区清理无效选择；有效手牌、显式停用和双卡不丢失', () => {
+  const s = sample('stacks');
+  s.strategist = { ...s.strategist, perRound: { 14: warfarin + ':2', 15: null } };
+  assert.deepEqual(removePiece(s, warfarin).strategist, s.strategist);
+  assert.deepEqual(place(s, degen, piece(s, warfarin + ':2').p).strategist.perRound, { 15: null });
+  assert.deepEqual(clearBoard(s).strategist, { id: 'band_limit', target: null, perRound: { 15: null } });
+  assert.deepEqual(moveToHand(s, piece(s, heyak)).strategist, { id: 'band_limit', target: null, perRound: { 14: warfarin + ':2', 15: null } });
+  const other = sample('stacks', 7);
+  const held = moveToHand(other, piece(other, pallas));
+  assert.deepEqual(held.strategist, other.strategist);
+  assert.equal(strategyDelta(held).extra, 0);
+  assert.deepEqual(removePiece(held, pallas).strategist, strategistPlan('band_prepfin'));
+  assert.deepEqual(setStrategyTarget(s.strategist, warfarin + ':2').perRound, { 15: null });
+  assert.deepEqual(setStrategyTarget(s.strategist, heyak, 15).perRound, { 14: warfarin + ':2' });
+  assert.deepEqual(setStrategyTarget(s.strategist, undefined, 15).perRound, { 14: warfarin + ':2' });
+
+  // P1-2 回归：先点「本回合不用」再设默认目标，以及撤下重部署恢复默认，均保留显式 null 跳过
+  const jenga = board('stacks', qiubai, warfarin);
+  jenga.round = 3;
+  jenga.strategist = setStrategyTarget(strategistPlan('band_jenga'), null, 4);
+  assert.deepEqual(jenga.strategist, { id: 'band_jenga', target: null, perRound: { 4: null } });
+  const withDefault = { ...jenga, strategist: setStrategyTarget(jenga.strategist, qiubai) };
+  assert.deepEqual(project(withDefault, 'skillfulShip').slice(0, 4), [0, 0, 9, 9]);
+  const removed = removePiece(withDefault, qiubai);
+  assert.deepEqual(removed.strategist, { id: 'band_jenga', target: null, perRound: { 4: null } });
+  const restored = place(removed, qiubai, 11);
+  restored.strategist = setStrategyTarget(restored.strategist, qiubai);
+  assert.deepEqual(project(restored, 'skillfulShip').slice(0, 4), [0, 0, 9, 9]);
+  const inherited = { ...restored, strategist: setStrategyTarget(restored.strategist, undefined, 4) };
+  assert.deepEqual(inherited.strategist.perRound, {});
+  assert.deepEqual(project(inherited, 'skillfulShip').slice(0, 4), [0, 9, 9, 9]);
+
+  // P1-1 回归：棋子入整备区统一重置默认朝向与解锁，避免 pack/unpack 往返分叉
+  const preset3 = sample('stacks', 3);
+  const w2 = piece(preset3, warfarin + ':2');
+  const pos = w2.p;
+  assert.notEqual(w2.d, 1);
+  const inHand = moveToHand(preset3, w2);
+  assert.equal(inHand.reserve.find(c => c.id === warfarin + ':2')!.d, 1);
+  assert.equal(inHand.reserve.find(c => c.id === warfarin + ':2')!.lock, false);
+  const redeployedDirect = place(inHand, warfarin + ':2', pos);
+  const redeployedUnpacked = place(unpack(pack(inHand)), warfarin + ':2', pos);
+  assert.deepEqual(project(redeployedDirect), project(redeployedUnpacked));
+});
+
 test('整备区镜匠仅精锐为已激活附加盟约各加一层，普通上场有效，转职不增加场上人数', () => {
   const s = reservePiece(sample('stacks', 3), mirror);
+  s.strategist = strategistPlan();
   const normal = simulate(s);
   assert.equal(normal.sets.skillfulShip.end, 303);
   assert.ok(Object.values(normal.sets).every(b => !b.rows.some(r => r.source === mirror)));

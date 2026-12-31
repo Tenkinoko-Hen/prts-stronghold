@@ -7,7 +7,7 @@ import { DesktopDialog } from '../DesktopDialog';
 import type { FunToolProps } from '../funToolsRegistry';
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../../shared/escapeStack';
 import {
-  blank, bondNames, capacity, clearBoard, editPiece, maps, optimize, place, position, removePiece, reservePiece,
+  blank, bondNames, capacity, clearBoard, editPiece, maps, moveToHand, optimize, place, position, removePiece, reservePiece,
   rosterMember, sample, scopeNote, simulate, stateAt, type Formation, type Piece, type Tool,
 } from './index';
 import { Battlefield, MapGallery } from './Battlefield';
@@ -105,11 +105,7 @@ export default function FunCalculatorsPanel({ active }: FunToolProps) {
     if (onBoard) {
       if (onBoard.lock) { setNotice('站位已锁定'); return; }
       if (state.reserve.length >= 9) { setNotice('整备区已满'); return; }
-      const cleared = removePiece(state, id);
-      const reserved = reservePiece(cleared, id);
-      if (reserved === cleared) return;
-      const next = editPiece(reserved, id, { elite: onBoard.elite, bonus: onBoard.bonus, gained: onBoard.gained });
-      apply({ ...next, focus: id }, false);
+      apply(moveToHand(state, onBoard), false);
       return;
     }
     reserve(id);
@@ -221,7 +217,7 @@ export default function FunCalculatorsPanel({ active }: FunToolProps) {
       </section>
       <Settlement key={tool} {...controls} apply={apply} />
     </div>
-    <div className="fc-footer"><span>{scopeNote}</span>
+    <div className="fc-footer"><span>{scopeNote(state)}</span>
       <button aria-label="干员与规则版本" onClick={() => open('内置资料版本', <CatalogInfo />)}><Database size={14} />序列 Ⅰ</button>
     </div>
     {dialog && <DesktopDialog key={dialog.title} title={dialog.title} dialogClassName={`fc-dialog${dialog.wide ? ' fc-wide' : ''}`}

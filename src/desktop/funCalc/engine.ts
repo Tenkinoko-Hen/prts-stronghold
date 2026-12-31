@@ -1,12 +1,11 @@
 import {
   aegir, belongs, bondById, bondIds, byBond, converted, effects, traits, unit,
-  type Direction, type Formation, type Piece, type Reference,
+  type Direction, type Formation, type Piece,
 } from './catalog';
 import { frontPosition, target } from './formations';
-import { presetById } from './presets';
+import { strategistPlan, strategyTurn } from './strategists';
 import { applyRules, limit, type BondSet } from './rules';
 
-export const scopeNote = '理论叠满 · 主结果仅计算基础叠层，不含策略技能加成';
 export interface Bite {
   from: string;
   to: string;
@@ -52,9 +51,10 @@ export function survivalThreshold(u: Combatant, open: number) {
   return Math.max(0, Math.floor((u.damage * u.targeted - u.maxHP) / step + 1e-7) + 1 + open);
 }
 
-// 默认不计策略。对照行显式传入目标和策略，不能改变主结果。
-export function simulate(state: Formation, reference?: Reference) {
-  const { team, sets, counts, add, upgrades } = applyRules(state, reference);
+export function simulate(state: Formation, { ignoreStrategist = false, start = state.round } = {}) {
+  const plan = ignoreStrategist || state.tool === 'aegir' ? strategistPlan() : state.strategist;
+  const strategy = strategyTurn(plan, start, state.round);
+  const { team, sets, counts, add, upgrades } = applyRules(state, strategy);
   const marks = sets.egirShip.on ? resolveBites(team) : [];
   if (marks.length) add(aegir, 'devour', aegir, `战斗开始时吞噬 · ${new Set(marks.map(m => m.to)).size} 人`,
     marks.reduce((sum, m) => sum + m.add, 0));
@@ -112,7 +112,12 @@ export function selectBondSlot(slots: string[], id: string) {
   return slots.includes(id) ? slots : [...slots.slice(0, -1), id];
 }
 
-export function project(state: Formation, bond = state.bond, sim = simulate(state), reference?: Reference) {
+export function project(state: Formation, bond = state.bond, sim = simulate(state)) {
+  const start = state.round;
+  if (state.strategist.id === 'band_takecare' && bond !== state.bond) {
+    state = { ...state, bond };
+    sim = simulate(state);
+  }
   const values = [sim.sets[bond].end];
   const clearGain = (c: Piece) => c.gained ? { ...c, gained: false } : c;
   const team = state.team.map(clearGain), reserve = state.reserve.map(clearGain);
@@ -120,18 +125,16 @@ export function project(state: Formation, bond = state.bond, sim = simulate(stat
     const base = byBond(id => limit(sim.sets[id].end + sim.sets[id].convert));
     const previous = sim.upgrades.char_199_yak ?? state.events.previous;
     state = { ...state, round, base, team, reserve, events: { ...state.events, previous } };
-    sim = simulate(state, reference);
+    sim = simulate(state, { start });
     values.push(sim.sets[bond].end);
   }
   return values;
 }
 
-export function comparePreset(state: Formation, bond = state.bond, base = simulate(state).sets[bond]) {
-  const ref = presetById.get(state.preset)!.reference;
-  if (!ref || !base.on || base.end === 999 || !state.team.some(c => c.id === ref.target)) return null;
-  const sim = simulate(state, ref), end = sim.sets[bond].end;
-  if (end === base.end) return null;
-  return { ...ref, end, extra: end - base.end, last: project(state, bond, sim, ref).at(-1)! };
+export function strategyDelta(state: Formation, sim = simulate(state)) {
+  const end = sim.sets[state.bond].end;
+  const base = simulate(state, { ignoreStrategist: true }).sets[state.bond].end;
+  return { base, extra: end - base };
 }
 
 function directionMatters(c: Piece) {

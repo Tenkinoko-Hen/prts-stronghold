@@ -168,7 +168,7 @@ function Transfer({ state, c, equip, retire }: { state: Formation; c: Piece; equ
     const sim = simulate(editPiece(state, c.id, { bonus: id })), set = sim.sets[id];
     const active = c.bonus === id;
     const desc = held ? '整备区' : c.p === -1 ? '待部署' : set.forced ? '预设激活' : set.on ?
-      `${sim.counts[id]} 人 · +${set.delta} 层` : `差 ${b.activeCount - sim.counts[id]} 人`;
+      `${sim.counts[id]} 人 · ${set.estimated ? '估算 ' : ''}+${set.delta} 层` : `差 ${b.activeCount - sim.counts[id]} 人`;
     return { id, active, ready: set.on || active, desc, name: b.name, item: b.recipe!.name };
   }).sort((a, b) => Number(b.active) - Number(a.active) || Number(b.id === state.bond) - Number(a.id === state.bond));
   const recipes = (items: typeof choices) => <div className="fc-recipes">{items.map(t =>

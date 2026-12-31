@@ -6,10 +6,12 @@ import {
   aegir, belongs, bondById, bondNames, effects, equipped, eventLimits, position, traits,
   type Events, type Formation,
 } from './catalog';
-import { comparePreset, project, rankedBonds, selectBondSlot, standing, survivalThreshold, type Combatant, type Simulation } from './engine';
+import { project, rankedBonds, selectBondSlot, standing, strategyDelta, survivalThreshold, type Combatant, type Simulation } from './engine';
 import { editPiece, removePiece } from './formations';
 import { Avatar, Emblem, IconButton, Stepper, format, operatorName, type Apply, type OpenDialog } from './controls';
 import { BondChoices, Recruit } from './Operators';
+import { strategistInfo } from './strategists';
+import { StrategistControls, StrategyPortrait } from './StrategistControls';
 
 const labels: Record<keyof Events, string> = {
   shop: '调度中心等级', refresh: '主动刷新次数', recruits: '本回合获得人数', spent: '本回合消耗资金',
@@ -53,7 +55,7 @@ function Forecast({ state, sim }: Pick<Props, 'state' | 'sim'>) {
   const ink = contrastInkForHex(getComputedStyle(document.documentElement).getPropertyValue('--bg-canvas'));
   const step = Math.min(72, 450 / values.length);
   return <>
-    <div className="fc-bar"><h3>回合推演</h3><span>第 15 回合 <b>{last}</b> 层</span></div>
+    <div className="fc-bar"><h3>回合推演</h3><span>第 15 回合 {sim.sets[state.bond].estimated && '估算 '}<b>{last}</b> 层</span></div>
     <svg className="fc-forecast" data-theme={theme} viewBox="0 0 450 108" role="img"
       aria-label={values.map((v, i) => `R${state.round + i} ${v} 层`).join('，')}>
       {values.map((value, i) => {
@@ -78,13 +80,15 @@ function Sources({ state, sim, select, open }: Props) {
     <div className="fc-bar"><h3>叠层来源{clipped && '（封顶前）'}</h3><small>{set.rows.length} 项</small></div>
     {set.rows.map(({ source, value, phase, note }, i) => {
       const global = bondById.get(source);
+      const strategy = source === 'band_takecare' && strategistInfo(source);
       const owner = sim.unit(source);
       return <button key={i} className="fc-line fc-source" aria-pressed={source === state.focus}
-        onClick={() => global ? open(`${global.name} · 盟约`, <p>{global.formula}</p>) : select(source)}>
+        onClick={() => strategy ? open(`${strategy.name} · ${strategy.title}`, <p>{strategy.effect}</p>)
+          : global ? open(`${global.name} · 盟约`, <p>{global.formula}</p>) : select(source)}>
         <i style={{ width: `${value / set.rows[0].value * 100}%` }} />
-        {global ? <Emblem id={source} /> : <Avatar id={source} />}
-        <span>{global ? global.name : operatorName(source)}<small>
-          {!global && `${owner ? position(owner.c.p) : '整备区'} · `}{stages[phase]}
+        {strategy ? <StrategyPortrait id={strategy.id} /> : global ? <Emblem id={source} /> : <Avatar id={source} />}
+        <span>{strategy ? strategy.name : global ? global.name : operatorName(source)}<small>
+          {!global && !strategy && `${owner ? position(owner.c.p) : '整备区'} · `}{strategy ? strategy.title : stages[phase]}
         </small></span>
         <span>{note}</span><b>+{value}</b>
       </button>;
@@ -167,7 +171,7 @@ function BondBar({ state, sim, apply, open, close, ranked }: Props & { ranked: s
 export function Settlement(props: Props) {
   const { sim, state, apply, open, close, select } = props;
   const stack = state.tool === 'stacks', id = state.bond, bond = bondById.get(id)!, set = sim.sets[id];
-  const ref = stack && comparePreset(state, id, set);
+  const ref = stack && state.strategist.id && strategyDelta(state, sim);
   const ranked = stack && rankedBonds(sim);
   const egir = effects.egirShip;
   return <section className="fc-results" aria-label={stack ? '叠层结算' : '吞噬结算'}>
@@ -183,7 +187,7 @@ export function Settlement(props: Props) {
     <div className="fc-summary">
       <div className="fc-row">
         <div aria-live="polite">{stack ? <>
-          <small>{bond.name} · 第 {state.round} 回合末{set.forced ? ' · 预设激活' : ''}</small>
+          <small>{bond.name} · 第 {state.round} 回合末{set.forced ? ' · 预设激活' : ''}{set.estimated && ' · 命中估算'}</small>
           <span className="fc-total"><strong>{set.end}</strong> 层 <b>+{set.delta}</b></span>
         </> : <div className="fc-inline">
           <span className="fc-total"><small>开战 · 吞噬前</small><strong>{set.open}</strong></span><ArrowRight size={20} />
@@ -202,8 +206,8 @@ export function Settlement(props: Props) {
       </div>
       {set.end === 999 && <small>已达 999 层上限</small>}
       {!!set.temp && <p>临时 +{set.temp} 层 · 下回合转为固定 {set.convert} 层</p>}
-      {ref && <div className="fc-reference">策略对照 · {ref.name} → {operatorName(ref.target)} +{ref.extra}
-        <b>本轮 {ref.end} 层 · R15 {ref.last} 层</b></div>}
+      {ref && <div className="fc-reference">不含策略家 {ref.base} 层
+        <b>{strategistInfo(state.strategist.id).name}{set.estimated && '估算'} {ref.extra >= 0 ? '+' : ''}{ref.extra}</b></div>}
       {stack ? Object.entries(set.skillTargets).map(([key, times]) =>
         <span className="fc-cast" key={key}>{operatorName(key)} 开技 <b>{times}</b> 次</span>) :
         <div className="fc-row"><span>吞噬 {sim.marks.filter(m => !m.cancelled).length} 次</span>
@@ -211,6 +215,6 @@ export function Settlement(props: Props) {
           {sim.counts[id] >= egir.power_bond_char_cnt && <span>复活 {sim.results.filter(u => u.revived).length} / {egir.max_free_respawn_cnt}</span>}
         </div>}
     </div>
-    {stack ? <><Sources {...props} /><Forecast {...props} /></> : <Devour {...props} />}
+    {stack ? <><StrategistControls {...props} /><Forecast {...props} /><Sources {...props} /></> : <Devour {...props} />}
   </section>;
 }

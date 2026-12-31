@@ -3,7 +3,7 @@ import test from 'node:test';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import {
   aegir, blank, editPiece, exportJson, orbOnly, pack, place, readCode, reservePiece, sample,
-  shareCode, simulate, stateAt, unpack, type PackedPlan,
+  shareCode, simulate, stateAt, strategistPlan, unpack, type PackedPlan,
 } from '../index';
 
 // 用仓外定稿 library.js 的 pack() 输出生成，不能用本包编码器自行替换。
@@ -12,7 +12,9 @@ const degen = 'char_4116_blkkgt', grey = 'char_367_swllow';
 
 test('接收原型口令；以独立 zlib 验证新口令格式，JSON 和整段命令均可往返', async () => {
   const state = await readCode(original);
-  assert.deepEqual(pack(state), pack(sample('stacks', 3)));
+  assert.deepEqual(state.strategist, { id: '', target: null, perRound: {} });
+  assert.deepEqual(pack(state), pack({ ...sample('stacks', 3), strategist: strategistPlan() }));
+  assert.equal(Object.hasOwn(pack(state), 'strategist'), false);
   assert.equal(simulate(state).sets.skillfulShip.end, 303);
   let s = sample('stacks', 7, '#10');
   s = editPiece(s, 'char_332_archet', { d: 0, lock: true });
@@ -21,6 +23,7 @@ test('接收原型口令；以独立 zlib 验证新口令格式，JSON 和整段
   s.title = '双空弦 <测试> "本地"';
   s.base.preciShip = 1;
   s.events.refresh = 13;
+  s.strategist.perRound = { 11: grey, 12: null, 14: 'char_332_archet:2' };
   const code = await shareCode(s), json = exportJson(s);
   assert.match(code, /^PRTSC1-[a-zA-Z0-9_-]+$/);
   assert.equal(inflateRawSync(Buffer.from(code.slice(7), 'base64url')).toString(), json);
@@ -28,9 +31,29 @@ test('接收原型口令；以独立 zlib 验证新口令格式，JSON 和整段
   assert.doesNotMatch(json, /imageUrl|avatar|base64|file:|prts:|\.html|skillTargets/);
   for (const text of [code, json, `【PRTS叠层阵容 · ${s.title}】复制整段导入：${code}`]) {
     const restored = await readCode(text);
+    assert.deepEqual(restored.strategist, s.strategist);
     assert.deepEqual(pack(restored), pack(s));
     assert.deepEqual(stateAt(restored, '#10', 0).team, stateAt(s, '#10', 0).team);
   }
+  // 默认目标为 null 时，单回合显式跳过（null）经口令往返仍须保留，不与沿用默认混淆
+  const skipOnly = sample('stacks', 3);
+  skipOnly.strategist = { id: 'band_jenga', target: null, perRound: { 4: null } };
+  const skipRestored = await readCode(await shareCode(skipOnly));
+  assert.deepEqual(skipRestored.strategist, { id: 'band_jenga', target: null, perRound: { 4: null } });
+});
+
+test('拒绝未知策略、非整数索引、越界回合、坚雷选手牌、被动选人及吞噬模式带策略', () => {
+  const data = pack(reservePiece(sample('stacks'), grey));
+  const plan = data.strategist!;
+  for (const strategist of [
+    null, [], {}, { ...plan, id: '__proto__' }, { ...plan, target: -1 }, { ...plan, target: 0.5 },
+    { ...plan, target: 9 }, { ...plan, target: '1' }, { ...plan, perRound: [] },
+    { ...plan, id: 'band_emperor' }, { ...plan, id: 'band_takecare', target: null, perRound: { 1: 0 } },
+    ...['0', '-1', '16', '3.5', '02', '3x', 'constructor'].map(key => ({ ...plan, perRound: { [key]: null } })),
+    ...[9, 10, -1, 1.1, false, grey].map(index => ({ ...plan, perRound: { 15: index } })),
+  ]) assert.throws(() => unpack({ ...data, strategist }));
+  assert.throws(() => unpack({ ...pack(sample('aegir')), strategist: { id: 'band_emperor', target: null, perRound: {} } }));
+  assert.equal(unpack({ ...data, strategist: { ...plan, id: 'band_gain', target: 9 } }).strategist.target, grey);
 });
 
 test('外援转职、空阵、非当前阶段布局和同序列版本重算', async () => {

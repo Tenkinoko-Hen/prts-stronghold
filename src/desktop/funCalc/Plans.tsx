@@ -9,6 +9,7 @@ import { exportJson, readCode, shareCode } from './share';
 import { deletePreset, listPresets, savePreset } from './storage';
 import { Battlefield } from './Battlefield';
 import { Avatar, Confirm, IconButton, mapName, names, type Apply } from './controls';
+import { strategistInfo } from './strategists';
 
 type PlanProps = { state: Formation; load: Apply; close(): void };
 
@@ -39,7 +40,7 @@ export function Library({ state, load, save }: Pick<PlanProps, 'state' | 'load'>
     <div className="fc-presets">{options.map(p =>
       <button key={p.id} aria-pressed={p.id === state.preset && p.name === state.title}
         onClick={() => load(sample(state.tool, p.id, state.map, state.phase))}>
-        <strong>{p.name}</strong><small>{p.tag} · {p.detail}</small>
+        <strong>{p.name}</strong><small>{p.tag} · {p.detail}{p.strategist && ` · ${strategistInfo(p.strategist.id).name}`}</small>
         <span className="fc-inline">{p.slots.map(([id]) => <Avatar key={id} id={id} />)}</span>
       </button>)}</div>
   </>;
@@ -72,7 +73,8 @@ function Preview({ state }: { state: Formation }) {
     <div className="fc-row"><strong>{state.title}</strong><small>{names[state.tool]} · R{state.round} · {state.team.length} 人</small></div>
     <Battlefield state={state} />
     <div className="fc-row"><span>{mapName(state.map)} · {state.phase ? '中途' : '首领'}</span>
-      <b>{bondNames[state.bond]} · 回合末 {set.end} 层</b></div>
+      <b>{bondNames[state.bond]} · 回合末{set.estimated && '估算'} {set.end} 层</b></div>
+    {state.tool === 'stacks' && <small>策略家 · {strategistInfo(state.strategist.id).name}</small>}
     {state.tool === 'aegir' && <p>吞噬前 {set.open} 层 → 吞噬后 {set.afterBite} 层 · 存活 {sim.results.filter(standing).length} 人</p>}
     {!!sim.pending.length && <p className="fc-warn">待适配机制未计入结果</p>}
   </>;

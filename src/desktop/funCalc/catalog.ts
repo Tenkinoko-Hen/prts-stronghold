@@ -8,7 +8,9 @@ export type Grade = 0 | 1;
 export type Direction = 0 | 1 | 2 | 3;
 export type Slot = { id: string; p: number; d: Direction; lock: boolean };
 export type Piece = Slot & { elite: Grade; bonus: string; gained: boolean };
-export type Reference = { name: '苏苏洛' | '坚雷'; target: string };
+export const strategistIds = ['', 'band_limit', 'band_prepfin', 'band_gain', 'band_jenga', 'band_takecare', 'band_emperor'] as const;
+export type StrategistId = typeof strategistIds[number];
+export type StrategistPlan = { id: StrategistId; target: string | null; perRound: Record<number, string | null> };
 export const eventLimits = {
   shop: [1, 6], refresh: [0, 99], recruits: [0, 99], spent: [0, 999],
   equipped: [0, 9], fallen: [0, 9], kills: [0, 999], previous: [0, 7],
@@ -23,6 +25,7 @@ export interface Formation {
   round: number;
   bond: string;
   focus: string | null;
+  strategist: StrategistPlan;
   events: Events;
   base: Record<string, number>;
   team: Piece[];

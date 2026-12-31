@@ -244,6 +244,18 @@ html[data-font-scale="xl"] .fc-workspace { --fc-size: 16.5px; }
 .fc-phases b { display: block; font-size: 1.2em; color: var(--text-primary); }
 .fc-reference { border-left: 3px solid var(--accent-endfield); padding: 6px 8px; background: var(--bg-surface); font-size: .94em; }
 .fc-reference b { color: var(--accent-endfield); }
+.fc-strategy > :is(small, .fc-row, .fc-turns) { margin: 7px 10px; }
+.fc-strategy .fc-bar > button:has(.fc-avatar) { padding-block: 2px; }
+.fc-strategy .fc-row .fc-avatar { width: 22px; height: 22px; }
+.fc-strategies, .fc-turns { display: grid; gap: 5px; }
+.fc-turns { grid-template-columns: repeat(auto-fit, minmax(min(100%, 8em), 1fr)); }
+.fc-strategies button, .fc-turns button { justify-content: flex-start; text-align: left; gap: 8px; }
+.fc-strategies .fc-avatar { width: 42px; height: 42px; }
+.fc-strategies small { white-space: pre-line; }
+.fc-turns button[aria-current] { border-left: 3px solid var(--fc-accent); background: var(--fc-soft); }
+.fc-turns button:disabled { color: var(--text-secondary); cursor: not-allowed; background: var(--bg-canvas); }
+.fc-turns strong { min-width: 2.1em; color: var(--fc-accent); }
+.fc-turns button:disabled strong { color: inherit; }
 .fc-cast { color: var(--text-secondary); }
 .fc-workspace .fc-line, .fc-workspace .fc-stats {
   display: grid;

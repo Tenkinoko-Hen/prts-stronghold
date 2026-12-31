@@ -1,9 +1,10 @@
 import {
-  aegir, bondById, bondIds, deployable, eventLimits, fields, mapKey, version,
-  type Direction, type Events, type Formation, type Piece, type Slot,
+  aegir, bondById, bondIds, deployable, eventLimits, fields, mapKey, strategistIds, version,
+  type Direction, type Events, type Formation, type Piece, type Slot, type StrategistPlan,
 } from './catalog';
 import { allowedMember, blank, currentLayouts } from './formations';
 import { capacity, presetById } from './presets';
+import { needsTarget, strategistTargets } from './strategists';
 
 const maxBytes = 32 * 1024;
 const maxEncoded = 16 * 1024;
@@ -25,11 +26,15 @@ export function pack(s: Formation, title = s.title) {
     return c.p * 8 + c.d * 2 + Number(c.lock);
   });
   const layouts: Layout[] = Object.entries(currentLayouts(s)).map(([key, slots]) => [key, cells(slots)]);
+  const { id, target, perRound } = s.strategist;
+  const member = (key: string | null) => key === null ? null : ids.indexOf(key);
   return {
     format: 'PRTSC1', seq: 1, version, tool: s.tool, title: title.trim(), preset: s.preset, round: s.round,
     map: s.map, phase: s.phase, bond: s.bond, focus: s.focus === null ? -1 : ids.indexOf(s.focus),
     base: bondIds.filter(id => s.base[id]).map(id => [id, s.base[id]] as [string, number]),
     events: { ...s.events }, members, seed: cells(s.seed), layouts,
+    ...(id && { strategist: { id, target: member(target),
+      perRound: Object.fromEntries(Object.entries(perRound).map(([r, key]) => [r, member(key)])) } }),
   };
 }
 export type PackedPlan = ReturnType<typeof pack>;
@@ -41,6 +46,26 @@ const int = (v: unknown, min: number, max: number): v is number =>
   typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max;
 const record = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const pair = (v: unknown): v is [string, unknown] => Array.isArray(v) && v.length === 2 && typeof v[0] === 'string';
+
+function decodeStrategy(data: unknown, state: Formation): StrategistPlan {
+  requireField(state.tool === 'stacks' && record(data) && record(data.perRound));
+  const id = strategistIds.find(key => key === data.id);
+  requireField(id);
+  const eligible = strategistTargets(state, id);
+  const decode = (index: unknown) => {
+    if (index === null) return null;
+    requireField(int(index, 0, eligible.length - 1));
+    return eligible[index].id;
+  };
+  const target = decode(data.target);
+  const perRound: StrategistPlan['perRound'] = {};
+  for (const [key, index] of Object.entries(data.perRound)) {
+    requireField(needsTarget(id) && /^(?:[1-9]|1[0-5])$/.test(key));
+    const pick = decode(index);
+    if (pick === null || pick !== target) perRound[+key] = pick;
+  }
+  return { id, target, perRound };
+}
 
 function decodeSlots(values: unknown, team: Piece[], tiles?: string[]): Slot[] {
   requireField(Array.isArray(values) && values.length === team.length);
@@ -103,6 +128,8 @@ export function unpack(d: unknown): Formation {
   const current = state.layouts[mapKey(state.map, state.phase)];
   requireField(current);
   state.team = team.map((c, i) => ({ ...c, ...current[i] }));
+  // 旧口令保留 blank 的无策略配置，不能按预设编号补上新版默认技能。
+  if (Object.hasOwn(d, 'strategist')) state.strategist = decodeStrategy(d.strategist, state);
   return state;
 }
 

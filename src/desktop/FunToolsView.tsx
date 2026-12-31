@@ -1,22 +1,23 @@
 // 青逝痕 Tenkinoko 制作
 import { memo, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { FunToolErrorBoundary } from './FunToolErrorBoundary';
-import { detectFunToolEnvironment, FUN_TOOLS, resolveFunTools, type FunToolDefinition } from './funToolsRegistry';
+import { detectFunToolEnvironment, FUN_TOOLS, resolveFunTools, type FunToolDefinition, type FunToolProps } from './funToolsRegistry';
 import type { TacticalRadioController } from './tacticalRadio';
 
 interface Props {
   visible: boolean;
   radio: TacticalRadioController;
   registry?: readonly FunToolDefinition[];
+  requestedTool?: { id: string; serial: number };
+  dispatchProps?: FunToolProps['dispatchProps'];
 }
 
-interface PanelProps {
+interface PanelProps extends Pick<Props, 'radio' | 'dispatchProps'> {
   tool: ReturnType<typeof resolveFunTools>[number];
   active: boolean;
-  radio: TacticalRadioController;
 }
 
-function ToolContent({ tool, active, radio }: PanelProps) {
+function ToolContent({ tool, active, radio, dispatchProps }: PanelProps) {
   const [failure, setFailure] = useState<Error | null>(null);
   // 事件、异步任务和资源 onError 可主动将失败交给自己的边界。
   const reportError = useCallback((error: unknown) => {
@@ -24,7 +25,7 @@ function ToolContent({ tool, active, radio }: PanelProps) {
   }, []);
   if (failure) throw failure;
   const Entry = tool.entry;
-  return <Entry active={active} radio={radio} reportError={reportError} />;
+  return <Entry active={active} radio={radio} reportError={reportError} dispatchProps={dispatchProps} />;
 }
 
 function ToolPanel(props: PanelProps) {
@@ -49,10 +50,14 @@ function ToolPanel(props: PanelProps) {
   );
 }
 
-export const FunToolsView = memo(function FunToolsView({ visible, radio, registry = FUN_TOOLS }: Props) {
+export const FunToolsView = memo(function FunToolsView({ visible, radio, registry = FUN_TOOLS, requestedTool, dispatchProps }: Props) {
   const [env] = useState(detectFunToolEnvironment);
   const [nativeVersion, setNativeVersion] = useState<string | null>();
-  const [selected, setSelected] = useState<string>();
+  const [selected, setSelected] = useState(requestedTool?.id);
+  const requestedId = requestedTool?.id;
+  useEffect(() => {
+    if (requestedId) setSelected(requestedId);
+  }, [requestedId, requestedTool?.serial]);
   const tools = useMemo(() => resolveFunTools(registry, { ...env, nativeVersion }), [registry, env, nativeVersion]);
   const activeId = tools.find(tool => tool.id === selected)?.id ?? tools[0]?.id;
   const needsVersion = tools.some(tool => tool.minShellVersion !== undefined);
@@ -89,7 +94,9 @@ export const FunToolsView = memo(function FunToolsView({ visible, radio, registr
       {tools.map(tool => (
         tool.minShellVersion !== undefined && nativeVersion === undefined
           ? visible && activeId === tool.id && <div key={tool.id} className="d-fun-message" role="status">正在检查客户端版本…</div>
-          : <ToolPanel key={tool.id} tool={tool} active={visible && activeId === tool.id} radio={radio} />
+          : <ToolPanel key={requestedTool && tool.id === requestedTool.id ? `${tool.id}:${requestedTool.serial}` : tool.id}
+              tool={tool} active={visible && activeId === tool.id} radio={radio}
+              dispatchProps={tool.id === 'dispatch' ? dispatchProps : undefined} />
       ))}
     </div>
   );

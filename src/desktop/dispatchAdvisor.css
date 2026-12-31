@@ -14,6 +14,7 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.d-fun-scroll:has(> .da-main) { padding: 0; }
 .da-main {
   display: flex;
   flex: 1;
@@ -161,17 +162,9 @@
 .da-hud .da-list { max-height: 176px; grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .da-hud .da-details { max-height: 180px; }
 .da-hud .da-empty { min-height: 58px; }
-.d-hud-equip-modes { display: flex; flex: none; gap: 2px; border-left: 3px solid var(--hud2-accent); }
-.d-hud-equip-modes button {
-  padding: 3px 10px;
-  border: 1px solid var(--hud2-border);
-  border-radius: 2px;
-  color: var(--hud2-text-sec);
-  background: var(--hud2-track-bg);
-  font-size: 12px;
-  cursor: pointer;
+@container hud-shell (max-width: 640px) {
+  .d-hud-v2-tabs .d-hud-v2-tab { padding-inline: 3px; }
 }
-.d-hud-equip-modes button[aria-pressed="true"] { color: var(--hud2-accent-fg); background: var(--hud2-accent); font-weight: 700; }
 @container hud-shell (max-width: 560px) {
   .d-hud-v2-body .da-hud { gap: 3px; }
   .d-hud-v2-body .da-hud .da-portrait { flex-direction: column; text-align: center; }

@@ -101,7 +101,7 @@ export function MapGallery({ state, apply }: { state: Formation; apply: Apply })
     const next = stateAt(state, map.code, phase), sim = simulate(next), set = sim.sets[next.bond];
     const bite = state.tool === 'aegir';
     return { map, next, gain: bite ? biteGrowth(sim) : set.delta,
-      summary: bite ? `存活 ${sim.results.filter(standing).length}/${sim.team.length}` : `回合末 ${set.end} 层` };
+      summary: bite ? `存活 ${sim.results.filter(standing).length}/${sim.team.length}` : `回合末${set.estimated ? '估算' : ''} ${set.end} 层` };
   });
   const current = choices.find(c => c.map.code === state.map)!;
   return <>

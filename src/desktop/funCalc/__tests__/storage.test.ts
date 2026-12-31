@@ -12,6 +12,7 @@ const checkStorage = String.raw`function checkStorage(reloaded) {
   const key = 'prts:fun-tool:fun-calculators:seq1:v1:stacks';
   const check = (ok, name) => { if (!ok) throw Error(name); };
   const state = sample('stacks', 7), title = '双空弦 <测试> "本地"';
+  state.strategist.perRound = {12:null, 15:'char_332_archet:2'};
   if (!reloaded) {
     check(!listPresets('stacks').length, 'empty');
     check(savePreset(state, title) === 'saved', 'save');
@@ -23,8 +24,13 @@ const checkStorage = String.raw`function checkStorage(reloaded) {
     return;
   }
   const [restored] = listPresets('stacks');
-  check(restored.title === title && simulate(restored).sets.preciShip.end === 89, 'reload');
+  check(restored.title === title && simulate(restored).sets.preciShip.end === 125, 'reload');
+  check(JSON.stringify(restored.strategist) === JSON.stringify(state.strategist), 'strategy roundtrip');
   const raw = localStorage.getItem(key);
+  const [legacy] = JSON.parse(raw);
+  delete legacy.strategist;
+  localStorage.setItem(key, JSON.stringify([legacy]));
+  check(simulate(listPresets('stacks')[0]).sets.preciShip.end === 89, 'legacy storage without strategy');
   localStorage.setItem(key, '{broken');
   check(!listPresets('stacks').length, 'invalid JSON');
   localStorage.setItem(key, JSON.stringify([null, {}, ...JSON.parse(raw), pack(sample('aegir'))]));

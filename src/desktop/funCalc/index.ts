@@ -1,4 +1,5 @@
 export * from './catalog';
+export * from './strategists';
 export * from './presets';
 export * from './formations';
 export * from './engine';

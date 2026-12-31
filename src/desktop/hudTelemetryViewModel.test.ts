@@ -2865,11 +2865,13 @@ test('computePrepReminders matches 3 self-contained conditions only in prep, exi
 test('HudStripApp v2 shows the waiting seat, prep reminders and ledger, and migrates the old stacks tab', async () => {
   const { default: HudStripApp, HUD_V2_TABS_FULL, HUD_V2_TABS_LITE, resolveHudV2EffectiveTab } = await import('./HudStripApp');
 
-  // Verify Full (7 tabs with 全局跟打) & Lite (4 tabs including 描框预选) contracts
+  // Verify Full (8 tabs with 全局跟打 & 调度) & Lite (4 tabs including 描框预选) contracts
   assert.deepEqual(HUD_V2_TABS_LITE.map(t => t[0]), ['intel', 'telem', 'ledger', 'targets']);
   assert.deepEqual(HUD_V2_TABS_LITE.map(t => t[1]), ['牌池·出怪', '漏兜·DPS', '回合明细', '描框预选']);
-  assert.deepEqual(HUD_V2_TABS_FULL.map(t => t[0]), ['round', 'global', 'equip', 'waves', 'telem', 'ledger', 'targets']);
-  assert.deepEqual(HUD_V2_TABS_FULL.map(t => t[1]), ['本回合跟打', '全局跟打', '出装', '出怪预告', '漏兜·DPS', '回合明细', '描框预选']);
+  assert.deepEqual(HUD_V2_TABS_FULL.map(t => t[0]), ['round', 'global', 'equip', 'dispatch', 'waves', 'telem', 'ledger', 'targets']);
+  assert.deepEqual(HUD_V2_TABS_FULL.map(t => t[1]), ['本回合跟打', '全局跟打', '出装', '调度', '出怪预告', '漏兜·DPS', '回合明细', '描框预选']);
+  assert.equal(resolveHudV2EffectiveTab('dispatch', true), 'intel');
+  assert.equal(resolveHudV2EffectiveTab('dispatch', false), 'dispatch');
   assert.equal(resolveHudV2EffectiveTab('stacks', true), 'intel');
   assert.equal(resolveHudV2EffectiveTab('targets', true), 'targets');
   assert.equal(resolveHudV2EffectiveTab('stacks', false), 'round');

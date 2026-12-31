@@ -3,6 +3,7 @@ import {
   transferOptions, unit, type Direction, type Formation, type Phase, type Piece, type Slot, type Tool,
 } from './catalog';
 import { capacity, defaultBond, defaultPreset, presetById, presetGroups } from './presets';
+import { cleanStrategyTargets, strategistPlan } from './strategists';
 
 const steps = [-10, 1, 10, -1];
 const taxi = (a: number, b: number) => Math.abs(a % 10 - b % 10) + Math.abs(Math.floor(a / 10) - Math.floor(b / 10));
@@ -82,6 +83,7 @@ export function sample(tool: Tool, preset = defaultPreset(tool), map?: string, p
   const seed = snapshot(pieces);
   return {
     tool, preset, title: profile.name, map: code, phase, round: profile.round ?? 8, focus: profile.focus,
+    strategist: strategistPlan(profile.strategist?.id, profile.strategist?.target),
     bond: profile.bond ?? defaultBond(tool), base: byBond(id => profile.base?.[id] ?? 0),
     events: { shop: 5, refresh: 0, recruits: 0, spent: 0, equipped: 0, fallen: 0, kills: 0, previous: 0 },
     team: positioned(pieces, fit(seed, fieldAt(code, phase).tiles)), seed, layouts: {}, reserve: [],
@@ -99,9 +101,10 @@ export function stateAt(s: Formation, map: string, phase: Phase = s.phase): Form
 
 // 换人时保留每张地图其余棋子的已编辑站位。单纯移动/转向只改当前战场。
 function withTeam(s: Formation, team: Piece[]): Formation {
+  const strategist = cleanStrategyTargets({ ...s, team });
   const current = snapshot(team);
   const changed = team.length !== s.seed.length || team.some(c => !s.seed.some(o => o.id === c.id));
-  if (!changed) return { ...s, team };
+  if (!changed) return { ...s, team, strategist };
   const layouts: Formation['layouts'] = {};
   for (const [key, old] of Object.entries(s.layouts)) {
     if (key === mapKey(s.map, s.phase)) continue;
@@ -114,7 +117,7 @@ function withTeam(s: Formation, team: Piece[]): Formation {
     }
     layouts[key] = kept;
   }
-  return { ...s, team, layouts, seed: current };
+  return { ...s, team, layouts, seed: current, strategist };
 }
 
 export function rosterMember(s: Formation, id: string, hand = false) {
@@ -173,6 +176,11 @@ export function reservePiece(s: Formation, id: string): Formation {
   if (s.tool !== 'stacks' || s.reserve.length >= 9 || !allowedMember(s, id, '', true)
     || [...s.team, ...s.reserve].some(c => c.id === id)) return s;
   return { ...s, reserve: [...s.reserve, newPiece(id)] };
+}
+
+export function moveToHand(s: Formation, piece: Piece): Formation {
+  const reserve: Piece[] = [...s.reserve, { ...piece, p: -1, d: 1, lock: false }];
+  return withTeam({ ...s, reserve, focus: piece.id }, s.team.filter(c => c !== piece));
 }
 
 export const clearBoard = (s: Formation) => withTeam({ ...s, focus: null }, []);

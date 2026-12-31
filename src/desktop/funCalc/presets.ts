@@ -1,10 +1,10 @@
-import { aegir, type Direction, type Grade, type Reference, type Tool } from './catalog';
+import { aegir, type Direction, type Grade, type StrategistPlan, type Tool } from './catalog';
 
 type Seed = [id: string, position: number, direction: Direction, elite?: Grade, bonus?: string];
 export interface Preset {
   id: number; tool: Tool | 'both'; name: string; tag: string; detail: string;
   slots: Seed[]; focus: string | null; round?: number; map?: string; cap?: number;
-  base?: Record<string, number>; bond?: string; reference?: Reference; partner?: string; pin?: string;
+  base?: Record<string, number>; bond?: string; strategist?: Pick<StrategistPlan, 'id' | 'target'>; partner?: string; pin?: string;
 }
 
 // 编号是 PRTSC1 持久化协议的一部分。格位按原阵迁移顺序列出，与目录展示顺序无关。
@@ -24,23 +24,23 @@ export const presets: Preset[] = [
     base: { egirShip: 57 }, slots: [[mizuki, 11, 3], [deep, 24, 1], [ulpia, 14, 2]] },
   { id: 2, tool: 'both', name: '空阵容', tag: '自定义', detail: '从零编排', focus: null, round: 1, slots: [] },
   { id: 3, tool: 'stacks', name: '双华法琳 · 霍尔海雅', tag: '灵巧', detail: '普通与精锐同时供层',
-    round: 14, focus: heyak, bond: 'skillfulShip', reference: { name: '坚雷', target: heyak },
+    round: 14, focus: heyak, bond: 'skillfulShip', strategist: { id: 'band_limit', target: heyak },
     slots: [[warfarin, 1, 2, 1], [heyak, 11, 1, 1, 'skillfulShip'], [qiubai, 20, 1], [amiya, 10, 1, 1],
       [mon3tr, 0, 2, 1], [viviana, 2, 3, 1, 'skillfulShip'], ['char_1027_greyy2', 22, 3],
       [`${warfarin}:2`, 12, 3], [`${amiya}:2`, 21, 0, 1]] },
   { id: 4, tool: 'stacks', name: '佩佩 · 仇白空间传导', tag: '灵巧', detail: '佩佩为身后的仇白叠层',
-    round: 10, focus: pepe, bond: 'skillfulShip', cap: 8, reference: { name: '坚雷', target: pepe },
+    round: 10, focus: pepe, bond: 'skillfulShip', cap: 8, strategist: { id: 'band_limit', target: pepe },
     slots: [[warfarin, 10, 1], [qiubai, 11, 1], [pepe, 12, 1], [amiya, 22, 0], [mon3tr, 21, 0], [silver, 2, 2]] },
   { id: 5, tool: 'stacks', name: '谢拉格仇白 · 银灰双阿米娅', tag: '谢拉格', detail: '仇白转职 · 预设激活',
-    round: 12, focus: qiubai, bond: 'kjeragShip', partner: silver, cap: 8,
+    round: 12, focus: qiubai, bond: 'kjeragShip', partner: silver, cap: 8, strategist: { id: 'band_emperor', target: null },
     slots: [[warfarin, 1, 2, 1], [qiubai, 11, 1, 1, 'kjeragShip'], [amiya, 10, 1, 1], [silver, 12, 3, 1],
       [`${amiya}:2`, 21, 0, 1]] },
   { id: 6, tool: 'stacks', name: '谢拉格锏 · 部署与开技', tag: '谢拉格', detail: '部署与开技分别叠满',
-    round: 14, focus: degen, bond: 'kjeragShip',
+    round: 14, focus: degen, bond: 'kjeragShip', strategist: { id: 'band_emperor', target: null },
     slots: [[warfarin, 1, 2, 1], [degen, 11, 1, 1], [amiya, 10, 1, 1], [mon3tr, 0, 2, 1],
       [viviana, 3, 3, 1], [silver, 12, 3, 1], ['char_199_yak', 23, 3], [`${amiya}:2`, 21, 0, 1]] },
   { id: 7, tool: 'stacks', name: '双空弦 · 帕拉斯混叠阵', tag: '精准', detail: '双精锐空弦相向 · 帕拉斯转精准',
-    round: 11, focus: archet, cap: 8, bond: 'preciShip', reference: { name: '苏苏洛', target: pallas },
+    round: 11, focus: archet, cap: 8, bond: 'preciShip', strategist: { id: 'band_prepfin', target: pallas },
     slots: [[warfarin, 1, 2, 1], [pallas, 10, 1, 1, 'preciShip'], [archet, 11, 1, 1], [amiya, 21, 0, 1],
       [`${archet}:2`, 12, 3, 1]] },
   { id: 8, tool: 'aegir', name: '一字长蛇阵', tag: '基础教学', detail: '链路定理', base: { egirShip: 60 }, focus: clem,

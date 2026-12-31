@@ -41,7 +41,7 @@ function HudSession({ context, hud }: Props) {
       </>}
       <button className="da-end" onClick={open}>完整推演<ChevronRight /></button>
     </div>
-    {failed && <div role="status">未能打开主窗，请从卫戍图鉴进入调度推演。</div>}
+    {failed && <div role="status">未能打开主窗，请从趣味工具进入调度推演。</div>}
     {error ? <div className="da-empty">{error}</div> : panel === 'bans' ? <>
       <BanDetails model={model} /><button onClick={close}><X />返回推演</button>
     </> : <>

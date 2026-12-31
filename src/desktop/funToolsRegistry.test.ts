@@ -9,6 +9,17 @@ import { FUN_TOOLS, resolveFunTools, type FunToolDefinition } from './funToolsRe
 
 const desktop = { platform: 'desktop', capabilities: ['canvas'], nativeVersion: '3.10.0' } as const;
 
+test('调度推演只在桌面按需加载，排在存储和计算器之间', () => {
+  const tools = resolveFunTools(FUN_TOOLS, desktop);
+  assert.deepEqual(tools.map(t => t.id), ['radio', 'storage', 'dispatch', 'calculators']);
+  assert.equal(tools[2].name, '调度推演');
+  assert.equal(tools[2].keepAliveInBackground, false);
+  assert.equal(typeof tools[2].entry.retryLoad, 'function');
+  for (const platform of ['mobile', 'web'] as const) {
+    assert.ok(!resolveFunTools(FUN_TOOLS, { ...desktop, platform }).some(t => t.id === 'dispatch'));
+  }
+});
+
 test('calculators are disposable, desktop only and require neither a native bridge capability nor a version check', () => {
   for (const nativeVersion of ['3.2.5', '3.25.0', undefined]) {
     const tool = resolveFunTools(FUN_TOOLS, { platform: 'desktop', capabilities: [], nativeVersion }).find(t => t.id === 'calculators')!;
@@ -59,8 +70,14 @@ import { flushSync } from 'react-dom';
 import { useBattleBanSync } from './battleBanSync';
 import { useTacticalRadio } from './tacticalRadio';
 import { FunToolsView } from './FunToolsView';
+import { getActiveSeasonCatalog } from '../data/seasonCatalog';
+import { parseHudDispatch } from './hudCommandBridge';
+import HudStripApp from './HudStripApp';
+import { buildHudDemoPreview } from './demo/hudDemoFixture';
 import { FUN_TOOLS, createFunToolStorage, lazyFunTool } from './funToolsRegistry';
 import './desktop.css';
+import './battleReports.css';
+import './frameControls.css';
 import './closureTheme.css';
 import './terminalThemes.css';
 import '../shared/fontScale.css';
@@ -100,19 +117,24 @@ window.runChecks = async () => {
       migrateRoot: unused, openDir: unused, clearCache: unused, cleanCDriveResidues: unused,
     },
   };
-  function Host({visible, registry}) {
+  const context = {catalog:getActiveSeasonCatalog(), report:null, raw:null, targets:[]};
+  const received = [];
+  const onConsumed = request => received.push(request.item);
+  const jumps = ['phone', 'record'].map(item => parseHudDispatch({type:'open-dispatch', item}));
+  function Host({visible, registry, requestedTool}) {
     const {sync: banSync} = useBattleBanSync(() => {}, {externalFeed:null});
     const radio = useTacticalRadio({report:null, banSync, poolTargetKeys:new Set(), isLiveReport:false});
-    return <main><b id="host">Host</b><FunToolsView visible={visible} radio={radio} registry={registry}/></main>;
+    return <main><b id="host">Host</b><FunToolsView visible={visible} radio={radio} registry={registry}
+      dispatchProps={{context, request:requestedTool && jumps[requestedTool.serial-1], onConsumed}} requestedTool={requestedTool}/></main>;
   }
   const root = createRoot(get('#root'));
-  const render = (visible, registry) => flushSync(() => root.render(<Host {...{visible, registry}}/>));
+  const render = (visible, registry, requestedTool) => flushSync(() => root.render(<Host {...{visible, registry, requestedTool}}/>));
   const tabs = () => Array.from(document.querySelectorAll('.d-fun-tabs button'));
   const select = index => flushSync(() => tabs()[index].click());
   render(true);
   await wait(() => get('.d-radio-console'), 'radio missing');
   const radio = get('.d-radio-console');
-  check(tabs().length === 3 && !overviewReads && !get('.fc-workspace'), 'unexpected production tool or eager mount');
+  check(tabs().length === 4 && !overviewReads && !get('.fc-workspace,.da-main'), 'unexpected production tool or eager mount');
   get('.d-radio-subtabs button:nth-child(2)').click();
   select(1);
   await wait(() => get('.d-storage-mgr-path')?.textContent === 'Example', 'storage missing');
@@ -126,8 +148,45 @@ window.runChecks = async () => {
   await wait(() => overviewReads === 2, 'storage not refreshed');
   select(0);
   check(!get('.d-storage-mgr') && radio.offsetHeight && get('.d-radio-subtabs button:nth-child(2)').ariaSelected === 'true', 'radio state lost');
-  select(2);
+  render(true, undefined, {id:'dispatch', serial:1});
+  await wait(() => get('.da-main .da-items [aria-label="简易通讯机"][aria-pressed="true"]') && received.length, 'dispatch jump failed');
+  const panel = get('.da-main');
+  render(true, undefined, {id:'dispatch', serial:2});
+  await wait(() => !panel.isConnected && get('.da-main .da-items [aria-label="人事部记录"][aria-pressed="true"]')
+    && received.length === 2, 'second jump did not reset dispatch');
+  select(3);
+  render(true, undefined, {id:'dispatch', serial:2});
+  check(!get('.da-main') && radio.isConnected && received.join() === 'phone,record', 'replayed consumed request or leaked panel');
   await wait(() => get('.fc-workspace'), 'lazy calculators missing');
+  const click = selector => flushSync(() => get(selector).click());
+  const choose = (selector, text) => flushSync(() => Array.from(document.querySelectorAll(selector))
+    .find(el => el.textContent.includes(text)).click());
+  const total = () => get('.fc-total strong').textContent;
+  check(total() === '437' && get('.fc-reference').textContent.includes('303'), 'default strategist');
+  click('.fc-strategy button[aria-expanded]');
+  click('.fc-turns button');
+  choose('.fc-dialog button', '本回合不用');
+  check(total() === '303', 'turn skip');
+  click('button[aria-label="撤销"]');
+  check(total() === '437', 'undo strategy');
+  click('button[aria-label="重做"]');
+  check(total() === '303', 'redo strategy');
+  click('button[aria-label="选择策略家"]');
+  choose('.fc-strategies button', '华法琳');
+  check(total() === '312' && get('.fc-summary').innerText.includes('命中估算') &&
+    !get('button[aria-label="默认触发目标"]'), 'passive estimate');
+  click('button[aria-label="选择策略家"]');
+  choose('.fc-strategies button', '但书');
+  click('button[aria-label="默认触发目标"]');
+  choose('.fc-dialog .fc-choices button', '霍尔海雅');
+  check(total() === '312' && get('.fc-turns button:last-child').disabled, 'cooldown');
+  click('.fc-turns button');
+  choose('.fc-dialog button', '本回合不用');
+  check(total() === '303' && !get('.fc-turns button:last-child').disabled, 'delayed cooldown');
+  choose('.fc-modes button', '阿戈尔');
+  check(!get('.fc-strategy') && get('.fc-bite'), 'strategy leaked into Aegir');
+  choose('.fc-modes button', '叠层');
+  check(total() === '303' && get('.fc-strategy').innerText.includes('但书'), 'lost strategy on return');
   get('.fc-workspace button[aria-label="阵容预设"]').click();
   await wait(() => get('.fc-dialog[open]'), 'calculator dialog missing');
   select(0);
@@ -182,6 +241,35 @@ window.runChecks = async () => {
   }
   root.unmount();
   check(cleanups === mounts && !radio.isConnected, 'leaked on root unmount');
+  const hud = createRoot(get('#root'));
+  const previewState = buildHudDemoPreview('leak_r8').previewState;
+  previewState.guide = {round:8, compTitle:'', paceTip:''};
+  for (const scale of ['sm', 'md', 'lg']) {
+    flushSync(() => hud.render(<HudStripApp previewState={previewState} previewScale={scale}
+      initialExpanded ribbonV2 initialRibbonTab="equip"/>));
+    const shell = get('.d-hud-v2-shell'), nav = get('.d-hud-v2-tabs');
+    const buttons = Array.from(nav.querySelectorAll('button'));
+    check(buttons.length === 8 && buttons[3].textContent === '调度', 'full HUD tabs');
+    for (const theme of ['endfield', 'closure', 'protocol', 'ursus']) {
+      get('.d-hud-v2-root').dataset.theme = theme;
+      for (const width of [560, 640, 680, 820]) {
+        shell.style.width = width + 'px';
+        const box = nav.getBoundingClientRect();
+        for (const btn of buttons) {
+          const r = btn.getBoundingClientRect();
+          check(r.width > 0 && r.height >= 20 && r.left >= box.left - 1 && r.right <= box.right + 1 &&
+            r.bottom <= box.bottom + 1 && btn.scrollWidth <= btn.clientWidth + 1 &&
+            getComputedStyle(btn).pointerEvents !== 'none', 'HUD clipped ' + width + '/' + scale + '/' + btn.textContent);
+        }
+      }
+    }
+    flushSync(() => buttons[3].click());
+    await wait(() => get('.da-hud'), 'HUD dispatch without lineup');
+    check(!get('.d-hud-v2-body.is-guide-locked'), 'dispatch scroll locked');
+    flushSync(() => buttons[2].click());
+    check(!get('.da-hud') && get('.d-hud-v2-body').innerText.includes('请先在主窗口锁定阵容'), 'equipment fallback');
+  }
+  hud.unmount();
   return 'fun-tools-ok';
 };
 `;
@@ -196,6 +284,7 @@ test('isolates saves and React failures, retries lazy tools and unmounts only in
     buildSync({
       stdin: { contents: renderer, loader: 'tsx', resolveDir: import.meta.dirname },
       bundle: true, outfile: join(dir, 'ui.js'), format: 'esm', jsx: 'automatic',
+      loader: { '.webp': 'file', '.png': 'file' },
       define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env': '{}' },
     });
     writeFileSync(join(dir, 'index.html'), '<meta charset="utf-8"><link rel="stylesheet" href="ui.css"><div id="root"></div><script type="module" src="ui.js"></script>');
@@ -210,7 +299,7 @@ test('isolates saves and React failures, retries lazy tools and unmounts only in
       app.whenReady().then(async () => {
         session.defaultSession.webRequest.onBeforeRequest((d, cb) => cb({cancel: /^https?:/.test(d.url)}));
         stage = 'window';
-        const win = new BrowserWindow({show:false, width:680, height:760,
+        const win = new BrowserWindow({show:false, width:840, height:760,
           webPreferences:{offscreen:true, backgroundThrottling:false}});
         win.webContents.on('render-process-gone', (_, details) => { console.error(details); app.exit(1); });
         win.webContents.on('console-message', (_, d) => { if (d.level === 'error') console.error(d.message); });

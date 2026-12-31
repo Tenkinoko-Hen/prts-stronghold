@@ -119,7 +119,6 @@ const EMPTY_STRING_LIST: string[] = [];
 const BattleReportsView = lazy(() => import('./desktop/BattleReportsView'));
 const LineupWorkshopView = lazy(() => import('./desktop/LineupWorkshopView'));
 const PactEncyclopediaHub = lazy(() => import('./components/PactEncyclopediaHub').then(m => ({ default: m.PactEncyclopediaHub })));
-const DispatchAdvisorView = lazy(() => import('./desktop/DispatchAdvisorView'));
 const FunToolsView = lazy(() => import('./desktop/FunToolsView').then(m => ({ default: m.FunToolsView })));
 const MumuDrawerApp = lazy(() => import('./desktop/MumuDrawerApp'));
 const ImageLightboxModal = lazy(() => import('./components/ImageLightboxModal').then(m => ({ default: m.ImageLightboxModal })));
@@ -1131,7 +1130,7 @@ export default function App() {
           void desktopAPI?.windowLayout?.setMode('wide');
         }
         setDispatchRequest(prev => ({ serial: prev.serial + 1, selection }));
-        openReference('dispatch');
+        switchDomain('fun');
         return;
       }
       if (action.type === 'select-comp') {
@@ -1153,7 +1152,7 @@ export default function App() {
         void scanWindow();
       }
     });
-  }, [clearBans, handleManualRound, handleSelectCompId, openReference, scanWindow]);
+  }, [clearBans, handleManualRound, handleSelectCompId, switchDomain, scanWindow]);
 
   useEffect(() => {
     if (isMumuDemo || windowMode === 'mumu-drawer') return;
@@ -1984,12 +1983,6 @@ export default function App() {
               visible={windowMode !== 'mumu-drawer' && activeDomain === 'reference'}
               activeTab={referenceTab}
               onChangeTab={setReferenceTab}
-              dispatchContext={PRODUCT_BRAND.mode === 'full' ? {
-                label: '调度推演',
-                content: <DispatchAdvisorView key={dispatchRequest.serial} request={dispatchRequest.selection}
-                  onConsumed={consumeDispatchRequest} context={{ catalog: seasonCatalog, targets: shopOverlay.resolvedTargets,
-                    ...dispatchFeed(latestFeed, isLiveMatch ? dispatchReport : null) }} />,
-              } : undefined}
               selectedCompId={selectedCompId}
               onSelectCompId={setSelectedCompId}
               bannedCovenants={banState.bannedCovenants}
@@ -2012,6 +2005,10 @@ export default function App() {
             <FunToolsView
               visible={windowMode !== 'mumu-drawer' && activeDomain === 'fun'}
               radio={tacticalRadio}
+              requestedTool={dispatchRequest.serial ? { id: 'dispatch', serial: dispatchRequest.serial } : undefined}
+              dispatchProps={{ request: dispatchRequest.selection, onConsumed: consumeDispatchRequest,
+                context: { catalog: seasonCatalog, targets: shopOverlay.resolvedTargets,
+                  ...dispatchFeed(latestFeed, isLiveMatch ? dispatchReport : null) } }}
             />
           </Suspense>
         </DomainKeepAlivePanel>

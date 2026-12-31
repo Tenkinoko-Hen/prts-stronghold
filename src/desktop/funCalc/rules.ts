@@ -1,14 +1,16 @@
 import {
   active, belongs, bondById, bondIds, byBond, classify, effects, equipped, position, reserveTrigger, traits, unit,
-  type BattleParams, type Formation, type Piece, type Reference, type Rule,
+  type BattleParams, type Formation, type Piece, type Rule,
 } from './catalog';
 import { frontPosition, target } from './formations';
 import { presetById } from './presets';
+import { takeCareAmount, type strategyTurn } from './strategists';
 
 type Stage = 'enter' | 'rest' | 'devour' | 'fight';
 type Contribution = { source: string; note: string; value: number; phase: Stage };
 export interface BondSet {
   on: boolean; forced: boolean; start: number; enter: number; rest: number; devour: number; fight: number;
+  estimated: boolean;
   temp: number; convert: number; skillTargets: Record<string, number>; rows: Contribution[];
   entered: number; open: number; afterBite: number; end: number; delta: number;
 }
@@ -20,7 +22,7 @@ const recipients = (c: Piece, ids?: string) => !ids || ids === 'SELF'
 const near = (a: Piece, b: Piece) =>
   Math.max(Math.abs(a.p % 10 - b.p % 10), Math.abs(Math.floor(a.p / 10) - Math.floor(b.p / 10))) === 1;
 
-function context(state: Formation, reference?: Reference) {
+function context(state: Formation, strategy: ReturnType<typeof strategyTurn>) {
   const { team, reserve: hand } = state;
   const counts = classify(team, hand), preset = presetById.get(state.preset)!;
   const sets = byBond<BondSet>(id => {
@@ -28,7 +30,7 @@ function context(state: Formation, reference?: Reference) {
     // 谢拉格仇白预设要求转职与搭档同时在场，卸下或撤人即按正常人数计算。
     const forced = !enabled && id === preset.bond && !!preset.partner
       && team.some(c => c.id === preset.focus && c.bonus === id) && team.some(c => c.id === preset.partner);
-    return { on: enabled || forced, forced, start: state.base[id], enter: 0, rest: 0, devour: 0, fight: 0, temp: 0,
+    return { on: enabled || forced, forced, estimated: false, start: state.base[id], enter: 0, rest: 0, devour: 0, fight: 0, temp: 0,
       convert: 0, skillTargets: {}, rows: [], entered: 0, open: 0, afterBite: 0, end: 0, delta: 0 };
   });
   function add(id: string, phase: Stage, source: string, note: string, value: number, unconditional = false) {
@@ -39,11 +41,11 @@ function context(state: Formation, reference?: Reference) {
     if (old) old.value += value;
     else set.rows.push({ source, note, value, phase });
   }
-  return { state, team, hand, counts, sets, add, reference };
+  return { state, team, hand, counts, sets, add, strategy };
 }
 type Context = ReturnType<typeof context>;
 
-function restEffects({ state, team, hand, sets, counts, add, reference }: Context) {
+function restEffects({ state, team, hand, sets, counts, add, strategy }: Context) {
   const e = state.events, owned = [...team, ...hand];
   const upgrades: Record<string, number> = {};
   const newCount = Math.max(e.recruits, owned.filter(c => c.gained).length);
@@ -100,7 +102,10 @@ function restEffects({ state, team, hand, sets, counts, add, reference }: Contex
       case 'FRONT_SAME_EFFECT_PREP_FIN': {
         const front = target(c, team);
         if (front) for (const other of traits(front)) {
-          if (other.event === 'PREP_FIN' && other.kind !== kind) apply(c, other, stage, '复制' + unit(front.id).name);
+          if (other.event === 'PREP_FIN' && other.kind !== kind) {
+            const copy = '复制' + unit(front.id).name;
+            apply(c, other, stage, label === '休整结束时' ? copy : `${label} · ${copy}`);
+          }
         }
         return;
       }
@@ -117,6 +122,11 @@ function restEffects({ state, team, hand, sets, counts, add, reference }: Contex
   }
   for (const c of team) for (const r of traits(c)) if (r.event === 'PREP_START') apply(c, r, 'enter', '进入休整时');
   for (const c of owned) if (c.gained) recruit(c, 'rest', '本回合获得');
+  const chosen = owned.find(c => c.id === strategy.target);
+  if (chosen && strategy.id === 'band_gain') recruit(chosen, 'rest', '铃兰 · 御守之力');
+  if (chosen && strategy.id === 'band_jenga') {
+    for (const id of recipients(chosen)) add(id, 'rest', chosen.id, '但书 · 条文修正', 9);
+  }
   // 主动刷新先于休整结束，不能让手牌顺序改变夏栎、星源看到的最高层盟约。
   if (e.refresh) for (const c of owned) for (const r of restTraits(c)) {
     if (r.event === 'REFRESH_SHOP') apply(c, r, 'rest', '主动刷新');
@@ -124,7 +134,7 @@ function restEffects({ state, team, hand, sets, counts, add, reference }: Contex
   for (const c of owned) for (const r of restTraits(c)) {
     if (r.event === 'PREP_FIN') {
       apply(c, r, 'rest', '休整结束时');
-      if (reference?.target === c.id && reference.name === '苏苏洛') apply(c, r, 'rest', '强制休整');
+      if (strategy.id === 'band_prepfin' && chosen === c) apply(c, r, 'rest', '苏苏洛 · 强制休整');
     }
     if (r.kind === 'ADD_ACTIVATED_BOND_BY_ALIVE_CHAR') apply(c, r, 'fight', '战斗结束时');
   }
@@ -141,12 +151,28 @@ const labels: Record<string, string> = {
   enemy_abflag_inrange: '冻结', enemy_epbreak_inrange: '元素爆发', battlestart: '开战',
 };
 
-function battleEffects({ state, team, hand, sets, counts, add, reference }: Context) {
+function takeCare({ state, team, sets, add }: Context) {
+  const amount = takeCareAmount(state.events.shop);
+  // 每阶只取同一名代表的全部盟约，不能把同阶不同人并起来当成一次命中。
+  for (const tier of new Set(team.map(c => unit(c.id).tier))) {
+    const group = team.filter(c => unit(c.id).tier === tier);
+    const representative = group.find(c => belongs(c, state.bond)) ?? group[0];
+    for (const id of recipients(representative)) {
+      if (!sets[id].on) continue;
+      const certain = group.every(c => belongs(c, id));
+      if (!certain) sets[id].estimated = true;
+      const note = certain ? '同阶均命中' : '随机代表 · 以命中估算';
+      add(id, 'fight', 'band_takecare', `开战 · ${tier} 阶 · ${note}`, amount);
+    }
+  }
+}
+
+function battleEffects({ state, team, hand, sets, counts, add, strategy }: Context) {
   const abilities = team.flatMap(owner => traits(owner).filter(t => t.event === 'IN_BATTLE').map(t => ({ ...t, owner })));
   for (const c of team) {
     const extras: { source: string; n: number }[] = [];
     const grants = new Map<string, { source: string; x: BattleParams; copies: number }>();
-    let rate = 100, flat = reference?.target === c.id && reference.name === '坚雷' ? state.round : 0;
+    let rate = 100, flat = strategy.id === 'band_limit' && strategy.target === c.id ? state.round : 0;
     for (const { kind, p, given, owner } of abilities) {
       const front = frontPosition(owner.p, owner.d) === c.p;
       if (kind === 'boost') {
@@ -196,9 +222,10 @@ function battleEffects({ state, team, hand, sets, counts, add, reference }: Cont
   }
 }
 
-export function applyRules(state: Formation, reference?: Reference) {
-  const ctx = context(state, reference);
+export function applyRules(state: Formation, strategy: ReturnType<typeof strategyTurn>) {
+  const ctx = context(state, strategy);
   const upgrades = restEffects(ctx);
+  if (strategy.id === 'band_takecare') takeCare(ctx);
   battleEffects(ctx);
   return { ...ctx, upgrades };
 }

@@ -192,16 +192,6 @@ html[data-theme="ursus"] .pe-tactical-shell::after {
   border-color: #00e5ff;
 }
 
-.pe-header .pe-tab.pe-dispatch-tab[aria-selected='true'] {
-  color: var(--accent-endfield-fg);
-  background: var(--accent-endfield);
-  border-color: var(--accent-endfield);
-}
-
-.pe-header-right:empty {
-  display: none;
-}
-
 .pe-tab-count {
   font-family: var(--font-mono, "MiSans", sans-serif);
   font-size: 10px;

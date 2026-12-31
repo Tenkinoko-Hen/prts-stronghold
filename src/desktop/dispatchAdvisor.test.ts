@@ -23,7 +23,7 @@ register(`data:text/javascript,${encodeURIComponent(`
 `)}`, import.meta.url);
 const { default: Main, useDispatch, useDispatchMatch, Results, RosterEmpty } = await import('./DispatchAdvisorView');
 const { default: HudPanel } = await import('./HudDispatchPanel');
-const { default: HudStrip } = await import('./HudStripApp');
+const { default: HudStrip, HUD_V2_TABS_FULL, resolveHudV2EffectiveTab } = await import('./HudStripApp');
 const { PactEncyclopediaHub } = await import('../components/PactEncyclopediaHub');
 
 const catalog = getActiveSeasonCatalog();
@@ -378,24 +378,28 @@ test('主窗与 HUD 真实渲染同池；新局不重放旧选择，局外不伪
   assert.match(renderToStaticMarkup(createElement(Main, { context: { ...ctx, report: null } })), /手动推演/);
 });
 
-test('图鉴插槽只在桌面生效；无阵容保留出装提示，Lite 无调度入口', () => {
+test('图鉴不含调度；完整版 HUD 可不锁阵直接打开调度，Lite 拒绝恢复调度页', () => {
   const props = { activeTab: 'weapons' as const, bannedCovenants: [], selectedMapId: 'bf-01', stageMode: '道中' as const,
     selectedPlacement: null, onChangeTab() {}, onSelectMapId() {}, onChangeStageMode() {}, onSelectCompId() {},
     onSelectPlacement() {}, onOpenImage() {} };
   assert.doesNotMatch(renderToStaticMarkup(createElement(PactEncyclopediaHub, props)), /调度推演/);
-  const desktop = renderToStaticMarkup(createElement(PactEncyclopediaHub, { ...props, activeTab: 'dispatch',
-    dispatchContext: { label: '调度推演', content: '推演内容' } }));
-  assert.match(desktop, /调度推演[\s\S]*推演内容/);
-  assert.doesNotMatch(desktop, /pe-search-input/);
+  assert.deepEqual(HUD_V2_TABS_FULL.map(([, label]) => label),
+    ['本回合跟打', '全局跟打', '出装', '调度', '出怪预告', '漏兜·DPS', '回合明细', '描框预选']);
+  assert.equal(resolveHudV2EffectiveTab('dispatch', false), 'dispatch');
+  assert.equal(resolveHudV2EffectiveTab('dispatch', true), 'intel');
   const previewState = buildHudDemoPreview('leak_r8')!.previewState;
   previewState.guide = { round: 8, compTitle: '', paceTip: '' };
-  const render = () => renderToStaticMarkup(createElement(HudStrip, {
-    previewState, ribbonV2: true, initialExpanded: true, initialRibbonTab: 'equip',
+  const render = (initialRibbonTab: 'equip' | 'dispatch') => renderToStaticMarkup(createElement(HudStrip, {
+    previewState, ribbonV2: true, initialExpanded: true, initialRibbonTab,
   }));
-  assert.match(render(), /阵容出装[\s\S]*调度道具[\s\S]*请先在主窗口锁定阵容/);
+  const equip = render('equip'), dispatch = render('dispatch');
+  assert.match(equip, /请先在主窗口锁定阵容/);
+  assert.doesNotMatch(equip, /调度道具|d-hud-equip-modes/);
+  assert.match(dispatch, /aria-selected="true"[^>]*>调度<\/button>/);
+  assert.doesNotMatch(dispatch, /请先在主窗口锁定阵容|is-guide-locked/);
   const previous = PRODUCT_BRAND.mode;
   try {
     PRODUCT_BRAND.mode = 'telemetry';
-    assert.doesNotMatch(render(), /调度道具|调度推演/);
+    assert.doesNotMatch(render('dispatch'), />调度<\/button>|调度推演/);
   } finally { PRODUCT_BRAND.mode = previous; }
 });
